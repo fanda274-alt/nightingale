@@ -13,70 +13,28 @@ import {
   SEGMENT_LINGER,
   WORD_HIGHLIGHT_LEAD,
 } from '@/features/playback/utils/lyrics-gap';
+import { useLocale } from '@/i18n';
 import { cn } from '@/shared/utils/cn';
 import type { AppConfig } from '@/types/AppConfig';
 import type { Segment, Word } from '@/types/Transcript';
 
-type WordStyle = {
-  rgb: string;
-  opacity: number;
-};
-
-const STYLES = {
-  unsung: { rgb: 'rgb(255,255,255)', opacity: 0.5 },
-  unsungEstimated: { rgb: 'rgb(255,200,100)', opacity: 0.4 },
-  sung: { rgb: 'rgb(255,255,255)', opacity: 1.0 },
-  nextLine: { rgb: 'rgb(255,255,255)', opacity: 0.35 },
-  nextLineEstimated: { rgb: 'rgb(255,200,100)', opacity: 0.25 },
-} as const;
-
-const unsungStyle = (word: Word): WordStyle =>
-  word.estimated === true ? STYLES.unsungEstimated : STYLES.unsung;
-
-const nextLineStyle = (word: Word): WordStyle =>
-  word.estimated === true ? STYLES.nextLineEstimated : STYLES.nextLine;
-
-function lerp(a: number, b: number, t: number) {
-  return a + (b - a) * t;
-}
-
-function interpolateStyle(from: WordStyle, to: WordStyle, t: number): WordStyle {
-  const p = Math.max(0, Math.min(1, t));
-  if (from.rgb === to.rgb) {
-    return { rgb: to.rgb, opacity: lerp(from.opacity, to.opacity, p) };
-  }
-  const fm = from.rgb.match(/\d+/g);
-  const tm = to.rgb.match(/\d+/g);
-  if (fm === null || tm === null) {
-    return to;
-  }
-  const r = Math.round(lerp(+fm[0], +tm[0], p));
-  const g = Math.round(lerp(+fm[1], +tm[1], p));
-  const b = Math.round(lerp(+fm[2], +tm[2], p));
-  return {
-    rgb: `rgb(${r},${g},${b})`,
-    opacity: lerp(from.opacity, to.opacity, p),
-  };
-}
-
 // --- Per-frame DOM updates (called via rAF subscriber, no React re-renders) ---
 
-function computeWordStyle(word: Word, time: number, isActive: boolean): WordStyle {
-  const base = unsungStyle(word);
+function wordFill(word: Word, time: number, isActive: boolean): number {
   if (!isActive) {
-    return base;
+    return 0;
   }
 
   const wStart = word.start - WORD_HIGHLIGHT_LEAD;
   const wEnd = word.end - WORD_HIGHLIGHT_LEAD;
 
   if (time >= wEnd) {
-    return STYLES.sung;
+    return 1;
   }
-  if (time >= wStart) {
-    return interpolateStyle(base, STYLES.sung, (time - wStart) / (wEnd - wStart));
+  if (time <= wStart) {
+    return 0;
   }
-  return base;
+  return (time - wStart) / (wEnd - wStart);
 }
 
 function updateWordSpans(
@@ -90,9 +48,8 @@ function updateWordSpans(
     if (!span) {
       continue;
     }
-    const s = computeWordStyle(words[i], time, isActive);
-    span.style.color = s.rgb;
-    span.style.opacity = String(s.opacity);
+    const percent = wordFill(words[i], time, isActive) * 100;
+    span.style.setProperty('--lyric-fill', `${percent.toFixed(1)}%`);
   }
 }
 
@@ -114,25 +71,29 @@ function updateCountdown(el: HTMLSpanElement | null, showCountdown: boolean, tim
 type WordTokenProps = {
   word: Word;
   hasReading: boolean;
+  reading: string | null;
   isLast: boolean;
   readingClass: string;
   refSetter?: (el: HTMLSpanElement | null) => void;
-  style: WordStyle;
 };
 
-function WordToken({ word, hasReading, isLast, readingClass, refSetter, style }: WordTokenProps) {
+function WordToken({ word, hasReading, reading, isLast, readingClass, refSetter }: WordTokenProps) {
   return (
-    <span
-      ref={refSetter}
-      className={hasReading ? 'inline-flex flex-col items-center leading-tight' : undefined}
-      style={{ color: style.rgb, opacity: style.opacity }}
-    >
+    <span className={hasReading ? 'inline-flex flex-col items-center leading-tight' : undefined}>
       {hasReading && (
-        <span className={`block leading-tight font-medium opacity-80 ${readingClass}`}>
-          {word.reading ?? '\u00A0'}
+        <span className={`block leading-tight font-medium text-white/80 ${readingClass}`}>
+          {reading ?? '\u00A0'}
         </span>
       )}
-      <span>{word.word}</span>
+      <span
+        ref={refSetter}
+        className={cn(
+          'lyric-word bg-clip-text text-transparent',
+          word.estimated === true && 'lyric-word-estimated',
+        )}
+      >
+        {word.word}
+      </span>
       {!hasReading && !isLast ? ' ' : ''}
     </span>
   );
@@ -177,7 +138,15 @@ const lineClass = (
 
 // --- Component ---
 
-const hasReading = (word: Word): boolean => typeof word.reading === 'string' && word.reading !== '';
+const HANGUL = /\p{Script=Hangul}/u;
+
+/** Korean readers don't need romanized Hangul, so only other scripts keep their reading. */
+const readingFor = (word: Word, readsHangul: boolean): string | null =>
+  typeof word.reading === 'string' &&
+  word.reading !== '' &&
+  !(readsHangul && HANGUL.test(word.word))
+    ? word.reading
+    : null;
 
 const wordKey = (word: Word): string => `${word.start}-${word.end}-${word.word}`;
 
@@ -243,8 +212,9 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
   const { segments, romanizationMode } = props;
   const { vertical, horizontal } = lyricPositions(props);
   const scale = clampPlaybackScale(props.scale);
-  const currentFontSize = `clamp(${1.35 * scale}rem, min(${7 * scale}svh, ${4 * scale}vw), ${2.5 * scale}rem)`;
-  const nextFontSize = `clamp(${0.9 * scale}rem, min(${4.5 * scale}svh, ${2.8 * scale}vw), ${1.5 * scale}rem)`;
+  const currentFontSize = `clamp(${1.35 * scale}rem, min(${7 * scale}svh, ${4 * scale}vw), ${4 * scale}rem)`;
+  const nextFontSize = `clamp(${0.9 * scale}rem, min(${4.5 * scale}svh, ${2.8 * scale}vw), ${2.4 * scale}rem)`;
+  const readsHangul = useLocale() === 'ko';
   const { isPlaying, paused } = usePlaybackTransportState();
   const { subscribe, getCurrentTime } = usePlaybackTransportActions();
   const animate = isPlaying && !paused;
@@ -352,6 +322,7 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
   const nextSeg = segIdx + 1 < segments.length ? segments[segIdx + 1] : null;
 
   const readingDisabled = romanizationMode === 'disabled';
+  const hasReading = (word: Word) => readingFor(word, readsHangul) !== null;
   const segHasReading = !readingDisabled && seg.words.some(hasReading);
   const nextHasReading = !readingDisabled && (nextSeg?.words.some(hasReading) ?? false);
 
@@ -365,7 +336,7 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
     >
       <div
         ref={containerRef}
-        className="relative max-w-full rounded-lg bg-black/40 px-3 py-2 sm:px-5 sm:py-2.5"
+        className="relative max-w-full rounded-lg bg-black/55 px-3 py-2 sm:px-5 sm:py-2.5"
         style={{ display: 'none' }}
       >
         <span ref={countdownRef} className={COUNTDOWN_CLASS} style={{ display: 'none' }} />
@@ -384,12 +355,12 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
                 key={wordKey(word)}
                 word={word}
                 hasReading={segHasReading}
+                reading={readingFor(word, readsHangul)}
                 isLast={wi === seg.words.length - 1}
                 readingClass="text-[0.4em]"
                 refSetter={(el) => {
                   wordRefs.current[wi] = el;
                 }}
-                style={STYLES.unsung}
               />
             ))}
           </p>
@@ -399,11 +370,16 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
       {nextSeg && (
         <div
           ref={nextContainerRef}
-          className="max-w-full rounded-md bg-black/25 px-3 py-1.5 sm:px-4"
+          className="max-w-full rounded-md bg-black/40 px-3 py-1.5 sm:px-4"
           style={{ display: 'none' }}
         >
           <p
-            className={lineClass(nextHasReading, 'leading-tight', 'gap-x-2 gap-y-0.5', horizontal)}
+            className={lineClass(
+              nextHasReading,
+              'leading-tight font-semibold opacity-80',
+              'gap-x-2 gap-y-0.5',
+              horizontal,
+            )}
             style={{ fontSize: nextFontSize }}
           >
             {nextSeg.words.map((word, wi) => (
@@ -411,9 +387,9 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
                 key={wordKey(word)}
                 word={word}
                 hasReading={nextHasReading}
+                reading={readingFor(word, readsHangul)}
                 isLast={wi === nextSeg.words.length - 1}
                 readingClass="text-[0.467em]"
-                style={nextLineStyle(word)}
               />
             ))}
           </p>

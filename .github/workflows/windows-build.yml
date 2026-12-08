@@ -1,0 +1,54 @@
+name: Windows build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [korean-karaoke]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Windows installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.2.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        working-directory: client
+        run: pnpm install --frozen-lockfile
+
+      # This build is unsigned and must not be replaced by upstream releases,
+      # so updater artifacts and the upstream update feed are switched off.
+      - name: Build installer
+        working-directory: client
+        shell: bash
+        env:
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: |
+          echo '{"bundle":{"createUpdaterArtifacts":false},"plugins":{"updater":{"endpoints":[]}}}' > "$RUNNER_TEMP/fork.conf.json"
+          pnpm tauri build --bundles nsis --config "$RUNNER_TEMP/fork.conf.json"
+
+      - name: Publish installer
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-build-${{ github.run_number }}
+          name: Windows build ${{ github.run_number }}
+          body: Korean karaoke build (rhythm scoring, karaoke-style lyrics, Korean menus) from ${{ github.sha }}.
+          files: target/release/bundle/nsis/*-setup.exe
+          make_latest: true

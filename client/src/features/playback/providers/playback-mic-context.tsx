@@ -20,6 +20,7 @@ import {
 } from '@/features/playback/hooks/use-pitch-scoring';
 import { usePlaybackConfigPersist } from '@/features/playback/hooks/use-playback-config-persist';
 import { DEFAULT_MIC_LATENCY_COMPENSATION_SEC } from '@/features/playback/lib/pitch/constants';
+import type { ScoreBreakdown } from '@/features/playback/lib/pitch/rhythm';
 import type { PitchSeries } from '@/features/playback/lib/pitch/state';
 import { t } from '@/i18n';
 import { defaultPlayerColor, type PlayerColor } from '@/shared/player-colors';
@@ -36,8 +37,8 @@ export type PlaybackPlayerMicState = {
   microphoneId: string | null;
   color: PlayerColor;
   micName: string;
-  pitchScore: number | null;
-  rawScore: number;
+  liveScores: ScoreBreakdown | null;
+  scores: ScoreBreakdown;
   series: PitchSeries;
   micCaptureActive: boolean;
   micPitchActive: boolean;
@@ -53,8 +54,8 @@ export type PlaybackMicState = {
   micMonitorUserEnabled: boolean;
   selectedMicId: string | null;
   micName: string;
-  pitchScore: number | null;
-  rawScore: number;
+  liveScores: ScoreBreakdown | null;
+  scores: ScoreBreakdown;
   series: PitchSeries;
   micCaptureActive: boolean;
   micPitchActive: boolean;
@@ -193,7 +194,7 @@ function usePlayerMic({
     active: micPitchActive,
     error: micPitchError,
   } = useMicPitch(player.id, shouldTrackPitch);
-  const { series, score } = usePitchScoring(
+  const { series, scores } = usePitchScoring(
     { ...source, isReady: source.isReady && player.present },
     latestPitch,
     latencySec,
@@ -203,8 +204,8 @@ function usePlayerMic({
   return {
     ...player,
     micName: '',
-    pitchScore: micReady ? score : null,
-    rawScore: score,
+    liveScores: micReady ? scores : null,
+    scores,
     series,
     micCaptureActive,
     micPitchActive,
@@ -221,8 +222,8 @@ function namePlayer(player: InternalPlayerMicState, devices: readonly MicDevice[
     microphoneId: player.microphoneId,
     color: player.color,
     micName: device?.label ?? player.microphoneId ?? t('settings.microphone.default'),
-    pitchScore: player.pitchScore,
-    rawScore: player.rawScore,
+    liveScores: player.liveScores,
+    scores: player.scores,
     series: player.series,
     micCaptureActive: player.micCaptureActive,
     micPitchActive: player.micPitchActive,
@@ -257,8 +258,8 @@ function micState(input: MicStateInput): PlaybackMicState {
       micMonitorUserEnabled: input.micMonitorUserEnabled,
       selectedMicId: primary.microphoneId,
       micName: primary.micName,
-      pitchScore: primary.pitchScore,
-      rawScore: primary.rawScore,
+      liveScores: primary.liveScores,
+      scores: primary.scores,
       series: primary.series,
       micCaptureActive: primary.micCaptureActive,
       micPitchActive: primary.micPitchActive,
@@ -273,8 +274,8 @@ function micState(input: MicStateInput): PlaybackMicState {
     micMonitorUserEnabled: input.micMonitorUserEnabled,
     selectedMicId: primary.microphoneId,
     micName: primary.micName,
-    pitchScore: primary.pitchScore,
-    rawScore: primary.rawScore,
+    liveScores: primary.liveScores,
+    scores: primary.scores,
     series: primary.series,
     micCaptureActive: primary.micCaptureActive,
     micPitchActive: primary.micPitchActive,

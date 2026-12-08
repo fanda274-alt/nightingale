@@ -409,6 +409,8 @@
   "playback.result.nextSong": "下一首",
   "playback.result.scoreLabel": "分数 {{score}}",
   "playback.result.startNextSong": "开始下一首",
+  "playback.scores.pitch": "音准",
+  "playback.scores.rhythm": "节奏",
   "playback.shader.compileError": "着色器编译失败",
   "playback.shader.createError": "无法创建 WebGL 着色器",
   "playback.shader.webglUnavailable": "WebGL 不可用",

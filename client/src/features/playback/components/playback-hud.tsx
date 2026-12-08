@@ -10,6 +10,7 @@ import { forwardRef, memo, useEffect, useRef, useState, type ReactNode } from 'r
 
 import type { MicDevice } from '@/features/microphone/queries/use-mic-devices';
 import { usePlaybackConfigPersist } from '@/features/playback/hooks/use-playback-config-persist';
+import type { ScoreBreakdown } from '@/features/playback/lib/pitch/rhythm';
 import { FLAVORS, videoFlavorLabel, type VideoFlavor } from '@/features/playback/lib/video-flavor';
 import {
   usePlaybackMicActions,
@@ -41,6 +42,7 @@ import { LiveStars } from './live-stars';
 import { HudSetting, HudSettingValue, ShortcutKeys } from './playback-hud-setting';
 import { PlaybackTransportControls } from './playback-transport-controls';
 import { PlaybackVolumeControl } from './playback-volume-control';
+import { ScoreBreakdownLine } from './score-breakdown';
 import { isPixabayTheme, themeKey, themeName, type PlaybackTheme } from './theme';
 
 const SkipButton = forwardRef<HTMLButtonElement, { label: string; onClick: () => void }>(
@@ -505,12 +507,27 @@ function PlayerScore({
   player: PlaybackPlayerMicState;
   players: PlaybackPlayerMicState[];
 }) {
+  const total = player.liveScores?.total ?? null;
+
   return (
     <div className="flex flex-col items-end gap-0.5">
-      <LiveStars score={player.pitchScore} size="sm" />
-      <span className={`whitespace-nowrap ${scoreTextClass(player.pitchScore)}`}>
-        {playerDisplayName(player, players)}: {player.pitchScore ?? '--'}
+      <LiveStars score={total} size="sm" />
+      <span className={`whitespace-nowrap ${scoreTextClass(total)}`}>
+        {playerDisplayName(player, players)}: {total ?? '--'}
       </span>
+      <ScoreBreakdownLine scores={player.liveScores} className="text-xs text-white/70" />
+    </div>
+  );
+}
+
+function SoloScore({ scores }: { scores: ScoreBreakdown | null }) {
+  const total = scores?.total ?? null;
+
+  return (
+    <div className="flex flex-col items-end gap-0.5">
+      <LiveStars score={total} />
+      <div className={scoreTextClass(total)}>{total ?? '--'}</div>
+      <ScoreBreakdownLine scores={scores} className="text-xs text-white/70 md:text-sm" />
     </div>
   );
 }
@@ -566,7 +583,7 @@ function PlaybackHudImpl({
   const {
     devices,
     selectedMicId,
-    pitchScore,
+    liveScores,
     micUserEnabled,
     micName,
     micMonitorUserEnabled,
@@ -668,10 +685,7 @@ function PlaybackHudImpl({
             {multiplayer ? (
               <MultiplayerScores players={players} />
             ) : (
-              <div className="flex flex-col items-end gap-0.5">
-                <LiveStars score={pitchScore} />
-                <div className={scoreTextClass(pitchScore)}>{pitchScore ?? '--'}</div>
-              </div>
+              <SoloScore scores={liveScores} />
             )}
             <div className="my-1.5 hidden h-px w-full bg-white/20 sm:block" aria-hidden="true" />
           </div>

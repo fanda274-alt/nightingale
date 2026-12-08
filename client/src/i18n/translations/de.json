@@ -409,6 +409,8 @@
   "playback.result.nextSong": "Nächstes Lied",
   "playback.result.scoreLabel": "Punkte {{score}}",
   "playback.result.startNextSong": "Nächstes Lied starten",
+  "playback.scores.pitch": "Tonhöhe",
+  "playback.scores.rhythm": "Rhythmus",
   "playback.shader.compileError": "Shader-Kompilierung fehlgeschlagen",
   "playback.shader.createError": "WebGL-Shader konnte nicht erstellt werden",
   "playback.shader.webglUnavailable": "WebGL ist nicht verfügbar",

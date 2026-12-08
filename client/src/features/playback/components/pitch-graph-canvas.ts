@@ -39,8 +39,8 @@ type RenderPitchGraphInput = {
   notes: PitchGraphNotes;
 };
 
-const BASE_DISPLAY_WIDTH = 400;
-const BASE_DISPLAY_HEIGHT = 44;
+const BASE_DISPLAY_WIDTH = 600;
+const BASE_DISPLAY_HEIGHT = 72;
 const REFERENCE_HEIGHT = 1080;
 const MIN_DISPLAY_SCALE = 0.85;
 

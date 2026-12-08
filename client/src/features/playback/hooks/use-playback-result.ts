@@ -9,6 +9,7 @@ import {
   usePlaybackQueueQuery,
   useStartNextPlaybackQueueSong,
 } from '@/features/playback-queue/use-playback-queue';
+import type { ScoreBreakdown } from '@/features/playback/lib/pitch/rhythm';
 import {
   usePlaybackMicState,
   usePlaybackTranscriptActions,
@@ -29,13 +30,14 @@ export type PlaybackPlayerResult = {
   profile: string | null;
   color: PlayerColor;
   score: number;
+  breakdown: ScoreBreakdown;
 };
 
 type FinalResultsInput = {
   multiplayer: boolean;
   players: ReturnType<typeof usePlaybackMicState>['players'];
   activeProfile: string | null;
-  soloScore: number;
+  soloScores: ScoreBreakdown;
 };
 
 function buildFinalResults(input: FinalResultsInput): PlaybackPlayerResult[] {
@@ -45,7 +47,8 @@ function buildFinalResults(input: FinalResultsInput): PlaybackPlayerResult[] {
         id: 'solo',
         profile: input.activeProfile,
         color: defaultPlayerColor(0),
-        score: input.soloScore,
+        score: input.soloScores.total,
+        breakdown: input.soloScores,
       },
     ];
   }
@@ -53,7 +56,8 @@ function buildFinalResults(input: FinalResultsInput): PlaybackPlayerResult[] {
     id: player.id,
     profile: player.profile,
     color: player.color,
-    score: player.rawScore,
+    score: player.scores.total,
+    breakdown: player.scores,
   }));
 }
 
@@ -88,14 +92,14 @@ export function usePlaybackResult(
 
   const { isFinished, masterVolume } = usePlaybackTransportState();
   const { handleExit } = usePlaybackTransportActions();
-  const { rawScore, players: micPlayers, multiplayer } = usePlaybackMicState();
+  const { scores, players: micPlayers, multiplayer } = usePlaybackMicState();
   const { skipOutroPending } = usePlaybackTranscriptState();
   const { clearSkipOutroPending } = usePlaybackTranscriptActions();
 
   const [showResult, setShowResult] = useState(false);
   const [results, setResults] = useState<PlaybackPlayerResult[]>([]);
   const micPlayersRef = useLatestRef(micPlayers);
-  const scoreRef = useLatestRef(rawScore);
+  const scoresRef = useLatestRef(scores);
   const masterVolumeRef = useLatestRef(masterVolume);
   const finishHandledRef = useRef(false);
 
@@ -111,7 +115,7 @@ export function usePlaybackResult(
       multiplayer,
       players: micPlayersRef.current,
       activeProfile: profileData?.active ?? null,
-      soloScore: scoreRef.current,
+      soloScores: scoresRef.current,
     });
     const shouldShowResult =
       multiplayer || queuePlayback || finalResults.some((result) => result.score > 0);
@@ -152,7 +156,7 @@ export function usePlaybackResult(
     profilesLoading,
     queryClient,
     queuePlayback,
-    scoreRef,
+    scoresRef,
     skipOutroPending,
   ]);
 

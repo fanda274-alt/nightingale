@@ -4,7 +4,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { PlaybackPlayer } from '@/bridge/playback-session';
 import { useDialogNav } from '@/features/menu/hooks/use-dialog-nav';
 import { MultiplayerSetupDialog } from '@/features/playback/components/dialogs/multiplayer-setup';
+import { ScoreBreakdownLine } from '@/features/playback/components/score-breakdown';
 import type { PlaybackPlayerResult } from '@/features/playback/hooks/use-playback-result';
+import { EMPTY_SCORES } from '@/features/playback/lib/pitch/rhythm';
 import { playerDisplayName } from '@/features/playback/utils/player-display-name';
 import { topScoresForSong } from '@/features/playback/utils/result';
 import { t } from '@/i18n';
@@ -43,6 +45,7 @@ const EMPTY_RESULT: PlaybackPlayerResult = {
   profile: null,
   color: defaultPlayerColor(0),
   score: 0,
+  breakdown: EMPTY_SCORES,
 };
 
 type Props = {
@@ -92,11 +95,17 @@ function MultiplayerResults({ results }: { results: PlaybackPlayerResult[] }) {
                 </div>
               </TableCell>
               <TableCell>
-                <div className="flex items-center justify-end gap-3">
-                  <Stars score={result.score} size="sm" />
-                  <span className="min-w-8 text-right font-semibold tabular-nums">
-                    {result.score}
-                  </span>
+                <div className="flex flex-col items-end gap-1">
+                  <div className="flex items-center justify-end gap-3">
+                    <Stars score={result.score} size="sm" />
+                    <span className="min-w-8 text-right font-semibold tabular-nums">
+                      {result.score}
+                    </span>
+                  </div>
+                  <ScoreBreakdownLine
+                    scores={result.breakdown}
+                    className="text-xs text-muted-foreground"
+                  />
                 </div>
               </TableCell>
             </TableRow>
@@ -118,6 +127,10 @@ function SoloResults({ result, board }: { result: PlaybackPlayerResult; board: S
           {result.score}
         </p>
         <Stars score={result.score} size="lg" className="mt-1" />
+        <ScoreBreakdownLine
+          scores={result.breakdown}
+          className="mt-2 text-sm text-muted-foreground"
+        />
       </div>
 
       {board.length > 0 ? (
