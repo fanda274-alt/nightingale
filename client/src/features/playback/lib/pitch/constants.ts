@@ -23,6 +23,8 @@ export const ENTRY_LATE_WINDOW_SEC = 0.45;
 export const ENTRY_ON_TIME_SEC = 0.12;
 export const ENTRY_CARRIED_OVER_CREDIT = 0.5;
 export const SHORT_REST_MAX_SEC = 2.5;
+export const FULL_WEIGHT_PHRASE_SEC = 1;
+export const SEEK_JUMP_SEC = 0.5;
 
 export const RHYTHM_ENTRY_WEIGHT = 0.7;
 export const TOTAL_RHYTHM_WEIGHT = 0.3;

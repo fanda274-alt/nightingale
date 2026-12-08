@@ -30,11 +30,12 @@ export type PitchScoringSource = {
   isReady: boolean;
   duration: number;
   getReferenceBuffer: () => AudioBuffer | null;
+  getVocalsBuffer: () => AudioBuffer | null;
   subscribe: (fn: TimeSubscriber) => () => void;
 };
 
 export function usePitchScoring(
-  { isReady, duration, getReferenceBuffer, subscribe }: PitchScoringSource,
+  { isReady, duration, getReferenceBuffer, getVocalsBuffer, subscribe }: PitchScoringSource,
   micPitch: number | null,
   latencyCompensationSec = DEFAULT_MIC_LATENCY_COMPENSATION_SEC,
 ) {
@@ -42,7 +43,7 @@ export function usePitchScoring(
   const scratchRef = useRef(new Float32Array(PITCH_WINDOW_SAMPLES));
   const bufferRef = useRef(new PitchStateBuffer());
   const scoringRef = useRef(new PitchScoring(1));
-  const rhythmRef = useRef(new RhythmScoring([]));
+  const rhythmRef = useRef<RhythmScoring | null>(null);
   const referenceTrackRef = useRef<ReferencePitchTrack | null>(null);
   const micPitchRef = useLatestRef(micPitch);
   const latencyRef = useLatestRef(
@@ -74,13 +75,14 @@ export function usePitchScoring(
     bufferRef.current.setOctaveAnchor(track?.octaveAnchorSemitone ?? null);
     referenceTrackRef.current = track;
     scoringRef.current = new PitchScoring(track?.singableTime ?? duration);
-    rhythmRef.current = new RhythmScoring(
-      track ? referencePhrases(track.pitches, track.intervalSec) : [],
-    );
+    rhythmRef.current =
+      track && getVocalsBuffer()
+        ? new RhythmScoring(referencePhrases(track.pitches, track.intervalSec))
+        : null;
 
     setSeries(bufferRef.current.snapshot());
     setScores(EMPTY_SCORES);
-  }, [isReady, duration, getReferenceBuffer]);
+  }, [isReady, duration, getReferenceBuffer, getVocalsBuffer]);
 
   useEffect(() => {
     if (!isReady) {
@@ -100,14 +102,14 @@ export function usePitchScoring(
 
       bufferRef.current.tryPush(refHz, mp, sim, t);
       scoringRef.current.accumulate(t, refHz, mp, sim);
-      rhythmRef.current.accumulate(referenceTime, mp !== null);
+      rhythmRef.current?.accumulate(referenceTime, mp !== null);
 
       const snapshot = bufferRef.current.snapshot();
       snapshot.referenceTrack = track;
       snapshot.referenceTime = referenceTime;
       snapshot.currentTime = t;
       setSeries(snapshot);
-      const next = combineScores(scoringRef.current.score(), rhythmRef.current.score());
+      const next = combineScores(scoringRef.current.score(), rhythmRef.current?.score() ?? null);
       setScores((previous) => (sameScores(previous, next) ? previous : next));
     };
 

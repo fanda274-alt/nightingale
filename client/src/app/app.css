@@ -183,8 +183,8 @@
 
 @layer components {
   .lyric-word {
-    --lyric-sung: #38bdf8;
-    --lyric-unsung: #fff;
+    --lyric-sung: var(--color-sky-400);
+    --lyric-unsung: var(--color-white);
 
     background-image: linear-gradient(
       to right,
@@ -195,7 +195,7 @@
   }
 
   .lyric-word-estimated {
-    --lyric-unsung: #ffd48c;
+    --lyric-unsung: var(--color-amber-200);
   }
 
   .song-table-shell {

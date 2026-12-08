@@ -3,9 +3,11 @@ import {
   ENTRY_EARLY_WINDOW_SEC,
   ENTRY_LATE_WINDOW_SEC,
   ENTRY_ON_TIME_SEC,
+  FULL_WEIGHT_PHRASE_SEC,
   REFERENCE_MIN_PHRASE_SEC,
   REFERENCE_MIN_REST_SEC,
   RHYTHM_ENTRY_WEIGHT,
+  SEEK_JUMP_SEC,
   SHORT_REST_MAX_SEC,
   SINGER_MIN_NOTE_SEC,
   SINGER_MIN_REST_SEC,
@@ -18,18 +20,24 @@ export type Phrase = {
   end: number;
 };
 
-/** Scores on the 0–1000 scale; `total` blends pitch and rhythm. */
+/**
+ * Scores on the 0–1000 scale. `rhythm` is null when the song has no separated
+ * vocal phrases to time against; `total` is then the pitch score alone.
+ */
 export type ScoreBreakdown = {
   total: number;
   pitch: number;
-  rhythm: number;
+  rhythm: number | null;
 };
 
-export const EMPTY_SCORES: ScoreBreakdown = { total: 0, pitch: 0, rhythm: 0 };
+export const EMPTY_SCORES: ScoreBreakdown = { total: 0, pitch: 0, rhythm: null };
 
-export function combineScores(pitch: number, rhythm: number): ScoreBreakdown {
+export function combineScores(pitch: number, rhythm: number | null): ScoreBreakdown {
   return {
-    total: Math.round(pitch * (1 - TOTAL_RHYTHM_WEIGHT) + rhythm * TOTAL_RHYTHM_WEIGHT),
+    total:
+      rhythm === null
+        ? pitch
+        : Math.round(pitch * (1 - TOTAL_RHYTHM_WEIGHT) + rhythm * TOTAL_RHYTHM_WEIGHT),
     pitch,
     rhythm,
   };
@@ -106,8 +114,8 @@ class SingerVoicing {
     return hasPitch ? changedAt : null;
   }
 
-  reset(): void {
-    this.voiced = false;
+  seed(hasPitch: boolean): void {
+    this.voiced = hasPitch;
     this.changeSince = null;
   }
 }
@@ -132,6 +140,8 @@ type Position = {
 export class RhythmScoring {
   private readonly phrases: readonly Phrase[];
   private readonly phraseTime: number;
+  private readonly weights: readonly number[];
+  private readonly totalWeight: number;
   private readonly singer = new SingerVoicing();
   private readonly contributions: Contribution[] = [];
   private readonly carriedIn: boolean[];
@@ -145,20 +155,29 @@ export class RhythmScoring {
   constructor(phrases: readonly Phrase[]) {
     this.phrases = phrases;
     this.phraseTime = phrases.reduce((sum, phrase) => sum + (phrase.end - phrase.start), 0);
+    this.weights = phrases.map((phrase) =>
+      Math.min(1, (phrase.end - phrase.start) / FULL_WEIGHT_PHRASE_SEC),
+    );
+    this.totalWeight = this.weights.reduce((sum, weight) => sum + weight, 0);
     this.carriedIn = phrases.map(() => false);
   }
 
   accumulate(referenceTime: number, hasPitch: boolean): void {
+    const seeked = referenceTime < this.lastTime || referenceTime - this.lastTime > SEEK_JUMP_SEC;
     if (referenceTime < this.lastTime) {
       this.rewind(referenceTime);
     }
 
-    const dt = Math.min(0.1, Math.max(0, referenceTime - this.lastTime));
+    const dt = seeked ? 0 : referenceTime - this.lastTime;
     this.lastTime = referenceTime;
 
-    const entry = this.singer.update(referenceTime, hasPitch);
-    if (entry !== null) {
-      this.entries.push(entry);
+    if (seeked) {
+      this.singer.seed(hasPitch);
+    } else {
+      const entry = this.singer.update(referenceTime, hasPitch);
+      if (entry !== null) {
+        this.entries.push(entry);
+      }
     }
 
     const position = this.positionAt(referenceTime);
@@ -169,7 +188,7 @@ export class RhythmScoring {
       }
     }
 
-    const held = this.heldDelta(dt, position);
+    const held = this.heldDelta(dt, position, hasPitch);
     if (held !== 0) {
       this.heldEarned += held;
       this.contributions.push({ time: referenceTime, entry: 0, held, judgedPhrase: null });
@@ -178,24 +197,24 @@ export class RhythmScoring {
     this.judgeEntries(referenceTime);
   }
 
-  score(): number {
-    if (this.phrases.length === 0 || this.phraseTime <= 0) {
-      return 0;
+  score(): number | null {
+    if (this.totalWeight <= 0 || this.phraseTime <= 0) {
+      return null;
     }
-    const entryPart = this.entryEarned / this.phrases.length;
+    const entryPart = this.entryEarned / this.totalWeight;
     const heldPart = Math.max(0, this.heldEarned) / this.phraseTime;
     const value = RHYTHM_ENTRY_WEIGHT * entryPart + (1 - RHYTHM_ENTRY_WEIGHT) * heldPart;
     return Math.round(Math.min(1000, Math.max(0, value * 1000)));
   }
 
-  private heldDelta(dt: number, position: Position): number {
-    if (dt <= 0 || !this.singer.voiced) {
+  private heldDelta(dt: number, position: Position, hasPitch: boolean): number {
+    if (dt <= 0) {
       return 0;
     }
     if (position.inside) {
-      return dt;
+      return this.singer.voiced || hasPitch ? dt : 0;
     }
-    return position.shortRest ? -dt : 0;
+    return position.shortRest && hasPitch ? -dt : 0;
   }
 
   private positionAt(time: number): Position {
@@ -219,10 +238,10 @@ export class RhythmScoring {
   private judgeEntries(time: number): void {
     while (
       this.nextJudged < this.phrases.length &&
-      time > this.phrases[this.nextJudged].start + ENTRY_LATE_WINDOW_SEC
+      time > this.phrases[this.nextJudged].start + ENTRY_LATE_WINDOW_SEC + SINGER_MIN_NOTE_SEC
     ) {
       const index = this.nextJudged;
-      const credit = this.entryCreditFor(index);
+      const credit = this.entryCreditFor(index) * this.weights[index];
       this.entryEarned += credit;
       this.contributions.push({ time, entry: credit, held: 0, judgedPhrase: index });
       this.nextJudged++;
@@ -231,19 +250,16 @@ export class RhythmScoring {
 
   private entryCreditFor(index: number): number {
     const start = this.phrases[index].start;
-    let best: number | null = null;
+    let best = this.carriedIn[index] ? ENTRY_CARRIED_OVER_CREDIT : 0;
 
     for (const entry of this.entries) {
       const offset = entry - start;
       if (offset >= -ENTRY_EARLY_WINDOW_SEC && offset <= ENTRY_LATE_WINDOW_SEC) {
-        best = Math.max(best ?? 0, entryCredit(offset));
+        best = Math.max(best, entryCredit(offset));
       }
     }
 
-    if (best !== null) {
-      return best;
-    }
-    return this.carriedIn[index] ? ENTRY_CARRIED_OVER_CREDIT : 0;
+    return best;
   }
 
   private rewind(time: number): void {
@@ -266,8 +282,6 @@ export class RhythmScoring {
       this.carriedIn[i] = false;
     }
     this.entries = this.entries.filter((entry) => entry < time);
-    this.singer.reset();
     this.cursor = 0;
-    this.lastTime = time;
   }
 }

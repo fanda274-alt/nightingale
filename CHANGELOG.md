@@ -17,8 +17,8 @@ below.
 
 - Added support for multiple song sources: combine a local folder with Plex, Jellyfin, and Navidrome, with per-source status and filtering while duplicate tracks stay separate.
 - Added French as an interface language.
-- Added Korean as an interface language. With Korean selected, Korean lyrics no longer show romanization above the Hangul.
-- Singing is now scored for rhythm as well as pitch. Coming in on time at the start of each phrase and resting where the song rests earn a rhythm score, and the total blends pitch (70%) and rhythm (30%). The live score and the results screen show both.
+- Added Korean as an interface language.
+- Singing is now scored for rhythm as well as pitch. Coming in on time at the start of each phrase and resting where the song rests earn a rhythm score, and the total blends pitch (70%) and rhythm (30%). The live score and the results screen show both. Songs without separated vocals are scored on pitch alone, and scores saved before this change were pitch-only.
 - Added an experimental "Wav2Vec2-BERT Two-Pass Alignment" lyric timing option for English songs. It splits each song at natural pauses and re-times each chunk with a second model, falling back to the usual WhisperX timing wherever that model isn't confident or a song has no safe pause structure.
 - Playback now has matching sliders for overall volume and guide vocals, plus pickers for microphone, background theme and video flavor, a monitor toggle, and a play/pause button, shown compactly with a single click to reveal the full controls and another to hide them for an uncluttered screen, with Nightingale remembering which of the three you left them in, with keyboard shortcuts shown as key caps beside each control. On touch screens these replace the old block of large on-screen buttons. Your choices carry over to future songs, and overall volume also controls the final score sound.
 - Songs in `.aiff` and `.aif` files are now picked up from your library like any other audio format.
@@ -28,7 +28,7 @@ below.
 
 ### Improvements
 
-- Lyrics are easier to read: sung words fill in with color from left to right like a karaoke machine, words still to sing stay bright white with an outline, the next line is clearer, lyrics grow larger on big screens, and the pitch graph is bigger.
+- Lyrics are easier to read: sung words fill in with color from left to right like a karaoke machine, words still to sing stay bright white with a shadow, the next line is clearer, lyrics can grow larger, and the pitch graph is taller.
 - A small blue hint now appears on the profile picture and next to “Re-run Setup” for existing installs that should re-run setup to pick up the new analysis optimizations. It disappears for good once setup is run again.
 - Playback now requests a screen wake lock while a song is actively playing, so mobile and desktop browsers stop dimming or locking the screen mid-song. The lock releases on pause, on song end, and when the tab is backgrounded, and is re-requested automatically once the tab is visible again while still playing. No effect where the browser doesn't support the Wake Lock API. Check [caniuse](https://caniuse.com/wake-lock) for capabilities.
 

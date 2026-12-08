@@ -13,7 +13,6 @@ import {
   SEGMENT_LINGER,
   WORD_HIGHLIGHT_LEAD,
 } from '@/features/playback/utils/lyrics-gap';
-import { useLocale } from '@/i18n';
 import { cn } from '@/shared/utils/cn';
 import type { AppConfig } from '@/types/AppConfig';
 import type { Segment, Word } from '@/types/Transcript';
@@ -48,8 +47,10 @@ function updateWordSpans(
     if (!span) {
       continue;
     }
-    const percent = wordFill(words[i], time, isActive) * 100;
-    span.style.setProperty('--lyric-fill', `${percent.toFixed(1)}%`);
+    const fill = `${(wordFill(words[i], time, isActive) * 100).toFixed(1)}%`;
+    if (span.style.getPropertyValue('--lyric-fill') !== fill) {
+      span.style.setProperty('--lyric-fill', fill);
+    }
   }
 }
 
@@ -71,18 +72,17 @@ function updateCountdown(el: HTMLSpanElement | null, showCountdown: boolean, tim
 type WordTokenProps = {
   word: Word;
   hasReading: boolean;
-  reading: string | null;
   isLast: boolean;
   readingClass: string;
   refSetter?: (el: HTMLSpanElement | null) => void;
 };
 
-function WordToken({ word, hasReading, reading, isLast, readingClass, refSetter }: WordTokenProps) {
+function WordToken({ word, hasReading, isLast, readingClass, refSetter }: WordTokenProps) {
   return (
     <span className={hasReading ? 'inline-flex flex-col items-center leading-tight' : undefined}>
       {hasReading && (
         <span className={`block leading-tight font-medium text-white/80 ${readingClass}`}>
-          {reading ?? '\u00A0'}
+          {word.reading ?? '\u00A0'}
         </span>
       )}
       <span
@@ -138,15 +138,7 @@ const lineClass = (
 
 // --- Component ---
 
-const HANGUL = /\p{Script=Hangul}/u;
-
-/** Korean readers don't need romanized Hangul, so only other scripts keep their reading. */
-const readingFor = (word: Word, readsHangul: boolean): string | null =>
-  typeof word.reading === 'string' &&
-  word.reading !== '' &&
-  !(readsHangul && HANGUL.test(word.word))
-    ? word.reading
-    : null;
+const hasReading = (word: Word): boolean => typeof word.reading === 'string' && word.reading !== '';
 
 const wordKey = (word: Word): string => `${word.start}-${word.end}-${word.word}`;
 
@@ -212,9 +204,8 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
   const { segments, romanizationMode } = props;
   const { vertical, horizontal } = lyricPositions(props);
   const scale = clampPlaybackScale(props.scale);
-  const currentFontSize = `clamp(${1.35 * scale}rem, min(${7 * scale}svh, ${4 * scale}vw), ${4 * scale}rem)`;
-  const nextFontSize = `clamp(${0.9 * scale}rem, min(${4.5 * scale}svh, ${2.8 * scale}vw), ${2.4 * scale}rem)`;
-  const readsHangul = useLocale() === 'ko';
+  const currentFontSize = `clamp(${1.35 * scale}rem, min(${5.6 * scale}svh, ${4 * scale}vw), ${4 * scale}rem)`;
+  const nextFontSize = `clamp(${0.9 * scale}rem, min(${3.4 * scale}svh, ${2.8 * scale}vw), ${2.4 * scale}rem)`;
   const { isPlaying, paused } = usePlaybackTransportState();
   const { subscribe, getCurrentTime } = usePlaybackTransportActions();
   const animate = isPlaying && !paused;
@@ -322,7 +313,6 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
   const nextSeg = segIdx + 1 < segments.length ? segments[segIdx + 1] : null;
 
   const readingDisabled = romanizationMode === 'disabled';
-  const hasReading = (word: Word) => readingFor(word, readsHangul) !== null;
   const segHasReading = !readingDisabled && seg.words.some(hasReading);
   const nextHasReading = !readingDisabled && (nextSeg?.words.some(hasReading) ?? false);
 
@@ -336,7 +326,7 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
     >
       <div
         ref={containerRef}
-        className="relative max-w-full rounded-lg bg-black/55 px-3 py-2 sm:px-5 sm:py-2.5"
+        className="relative max-w-full rounded-lg bg-black/60 px-3 py-2 sm:px-5 sm:py-2.5"
         style={{ display: 'none' }}
       >
         <span ref={countdownRef} className={COUNTDOWN_CLASS} style={{ display: 'none' }} />
@@ -355,7 +345,6 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
                 key={wordKey(word)}
                 word={word}
                 hasReading={segHasReading}
-                reading={readingFor(word, readsHangul)}
                 isLast={wi === seg.words.length - 1}
                 readingClass="text-[0.4em]"
                 refSetter={(el) => {
@@ -387,7 +376,6 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
                 key={wordKey(word)}
                 word={word}
                 hasReading={nextHasReading}
-                reading={readingFor(word, readsHangul)}
                 isLast={wi === nextSeg.words.length - 1}
                 readingClass="text-[0.467em]"
               />

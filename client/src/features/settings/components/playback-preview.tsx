@@ -91,19 +91,21 @@ export function PlaybackPreview({
           transformOrigin: hudPosition === 'bottom' ? 'center bottom' : 'center top',
         }}
       >
-        <svg viewBox="0 0 400 44" className="block w-full" aria-hidden="true">
-          <path
-            d="M4 26 C45 12 70 14 105 24 S170 35 205 20 S270 8 310 22 S360 33 396 16"
-            fill="none"
-            stroke="rgb(128 179 255 / 0.65)"
-            strokeWidth="3"
-          />
-          <path
-            d="M4 31 C42 28 70 19 105 25 S165 39 207 24 S269 12 310 20 S360 28 396 14"
-            fill="none"
-            stroke="rgb(80 230 110 / 0.9)"
-            strokeWidth="4"
-          />
+        <svg viewBox="0 0 400 72" className="block w-full" aria-hidden="true">
+          <g transform="translate(0 14)">
+            <path
+              d="M4 26 C45 12 70 14 105 24 S170 35 205 20 S270 8 310 22 S360 33 396 16"
+              fill="none"
+              stroke="rgb(128 179 255 / 0.65)"
+              strokeWidth="3"
+            />
+            <path
+              d="M4 31 C42 28 70 19 105 25 S165 39 207 24 S269 12 310 20 S360 28 396 14"
+              fill="none"
+              stroke="rgb(80 230 110 / 0.9)"
+              strokeWidth="4"
+            />
+          </g>
         </svg>
       </div>
 
@@ -111,14 +113,14 @@ export function PlaybackPreview({
         className={`pointer-events-none absolute inset-x-[3%] z-10 flex flex-col gap-[0.8cqh] ${verticalClass(lyricsVerticalPosition)} ${horizontalClass(lyricsHorizontalPosition)}`}
       >
         <div
-          className="max-w-[78%] rounded-[0.7cqh] bg-black/45 px-[1.1cqh] py-[0.7cqh] leading-tight font-bold text-white shadow-lg"
-          style={{ fontSize: `${3.7037 * lyricsScale}cqh` }}
+          className="max-w-[78%] rounded-[0.7cqh] bg-black/60 px-[1.1cqh] py-[0.7cqh] leading-tight font-bold text-white shadow-lg"
+          style={{ fontSize: `${5.6 * lyricsScale}cqh` }}
         >
           {t('settings.playbackPreview.singLikeNobodyIsListening')}
         </div>
         <div
-          className="max-w-[78%] rounded-[0.5cqh] bg-black/30 px-[0.9cqh] py-[0.5cqh] leading-tight text-white/40"
-          style={{ fontSize: `${2.2222 * lyricsScale}cqh` }}
+          className="max-w-[78%] rounded-[0.5cqh] bg-black/40 px-[0.9cqh] py-[0.5cqh] leading-tight font-semibold text-white/80"
+          style={{ fontSize: `${3.4 * lyricsScale}cqh` }}
         >
           {t('settings.playbackPreview.letTheMusicCarryYouHome')}
         </div>

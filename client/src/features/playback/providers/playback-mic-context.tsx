@@ -286,7 +286,7 @@ function micState(input: MicStateInput): PlaybackMicState {
 export function PlaybackMicProvider({ config, players, children }: PlaybackMicProviderProps) {
   const sessionPlayers = players ?? EMPTY_PLAYERS;
   const { isReady, isPlaying, paused, duration } = usePlaybackTransportState();
-  const { subscribe, getScoringBuffer } = usePlaybackTransportActions();
+  const { subscribe, getScoringBuffer, getVocalsBuffer } = usePlaybackTransportActions();
   const persistConfig = usePlaybackConfigPersist(config);
   const multiplayer = sessionPlayers.length > 0;
   const [micUserEnabled, setMicUserEnabled] = useState(config?.mic_active ?? true);
@@ -302,8 +302,14 @@ export function PlaybackMicProvider({ config, players, children }: PlaybackMicPr
     micMonitorUserEnabled,
   );
   const source = useMemo<PitchScoringSource>(
-    () => ({ isReady, duration, getReferenceBuffer: getScoringBuffer, subscribe }),
-    [duration, getScoringBuffer, isReady, subscribe],
+    () => ({
+      isReady,
+      duration,
+      getReferenceBuffer: getScoringBuffer,
+      getVocalsBuffer,
+      subscribe,
+    }),
+    [duration, getScoringBuffer, getVocalsBuffer, isReady, subscribe],
   );
   const configs = playerConfigs(sessionPlayers, selectedMicId);
   const latencySec = latencyCompensation(config);
