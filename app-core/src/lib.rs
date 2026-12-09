@@ -68,8 +68,8 @@ pub use scanner::{CacheReconcileSummary, reconcile_cache, start_scan};
 pub use song::{Song, SongOrigin};
 pub use song_export::{export_song_nge, exports_dir};
 pub use song_finder::{
-    DownloadMode, EnvState, JobError, JobOrigin, JobStatus, SongFinderCandidate, SongFinderEnv,
-    SongFinderJob, SongFinderSettings,
+    AnalysisState, DownloadMode, EnvState, JobAnalysis, JobError, JobOrigin, JobStatus,
+    SongFinderCandidate, SongFinderEnv, SongFinderFolder, SongFinderJob, SongFinderSettings,
 };
 pub use source::{
     JellyfinAuth, JellyfinSource, MediaSource, NavidromeAuth, NavidromeSource, PlexAuth,

@@ -228,6 +228,28 @@ pub(crate) fn delete_songs_not_in_paths(
     })
 }
 
+/// Adds one song; a row already at that path (e.g. from a concurrent scan)
+/// is kept.
+pub(crate) fn insert_song(song: &Song) -> Result<(), NightingaleError> {
+    let row = NewSongRow::from_song(song)?;
+    with_conn_mut(|conn| {
+        diesel::insert_or_ignore_into(songs::table)
+            .values(&row)
+            .execute(conn)?;
+        Ok(())
+    })
+}
+
+pub(crate) fn delete_song_by_path(source_id: &str, path: &str) -> Result<(), NightingaleError> {
+    with_conn_mut(|conn| {
+        diesel::delete(
+            songs::table.filter(songs::source_id.eq(source_id).and(songs::path.eq(path))),
+        )
+        .execute(conn)?;
+        Ok(())
+    })
+}
+
 pub(crate) fn load_song_by_hash(file_hash: &str) -> Result<Option<Song>, NightingaleError> {
     with_conn(|conn| {
         let payload = songs::table

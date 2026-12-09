@@ -98,6 +98,7 @@ pub struct SongFinderSettings {
     pub mode: DownloadMode,
     pub auto_download: bool,
     pub legacy_imported: bool,
+    pub default_folder_created: bool,
 }
 
 impl Default for SongFinderSettings {
@@ -107,6 +108,7 @@ impl Default for SongFinderSettings {
             mode: DownloadMode::Audio,
             auto_download: true,
             legacy_imported: false,
+            default_folder_created: false,
         }
     }
 }

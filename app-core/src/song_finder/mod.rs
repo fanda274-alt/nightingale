@@ -3,11 +3,13 @@
 
 mod dedupe;
 mod env;
+mod library;
 mod runner;
 mod store;
 mod types;
 
 pub use env::{EnvState, SongFinderEnv};
+pub use library::{AnalysisState, JobAnalysis, SongFinderFolder};
 pub use types::{
     DownloadMode, JobError, JobOrigin, JobStatus, SongFinderCandidate, SongFinderJob,
     SongFinderSettings,
