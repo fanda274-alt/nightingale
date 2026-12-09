@@ -879,5 +879,14 @@
   "songFinder.batch.submit.one": "下载全部 {{count}} 首",
   "songFinder.batch.submit.other": "下载全部 {{count}} 首",
   "songFinder.batch.added.one": "已将 {{count}} 首加入下载列表。",
-  "songFinder.batch.added.other": "已将 {{count}} 首加入下载列表。"
+  "songFinder.batch.added.other": "已将 {{count}} 首加入下载列表。",
+  "songFinder.voice.button": "语音搜索",
+  "songFinder.voice.listening": "正在听…",
+  "songFinder.voice.recognizing": "正在识别…",
+  "songFinder.voice.prompt": "请说出歌手和歌名，例如：IU Good Day。",
+  "songFinder.voice.micSilent": "麦克风完全没有声音。请在 Windows 设置 > 隐私和安全性 > 麦克风 中打开“允许桌面应用访问麦克风”。",
+  "songFinder.voice.noVoice": "没有听到声音。请检查麦克风后再试一次。",
+  "songFinder.voice.notUnderstood": "没听清楚。请再清楚地说一遍。",
+  "songFinder.voice.network": "无法连接语音识别服务器。请检查网络连接。",
+  "songFinder.voice.micFailed": "无法使用麦克风：{{message}}（请在 Windows 设置 > 隐私 > 麦克风 中允许桌面应用。）"
 }

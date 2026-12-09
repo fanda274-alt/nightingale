@@ -2,6 +2,8 @@ import { useState, type FormEvent } from 'react';
 
 import { CandidateTable } from '@/features/song-finder/components/candidate-table';
 import { DownloadModePicker } from '@/features/song-finder/components/download-mode-picker';
+import { VoiceButton, VoiceStatus } from '@/features/song-finder/components/voice-button';
+import { useVoiceSearch } from '@/features/song-finder/hooks/use-voice-search';
 import { errorLabelKey } from '@/features/song-finder/lib/labels';
 import {
   useAddSong,
@@ -34,9 +36,8 @@ export const SingleSearch = ({ settings }: SingleSearchProps) => {
   const { mutate: addSong, isPending: adding } = useAddSong();
   const { mutate: setPreferences } = useSetSongFinderPreferences();
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const trimmed = query.trim();
+  const runSearch = (text: string) => {
+    const trimmed = text.trim();
     if (trimmed === '') {
       return;
     }
@@ -55,6 +56,16 @@ export const SingleSearch = ({ settings }: SingleSearchProps) => {
     );
   };
 
+  const voice = useVoiceSearch((text) => {
+    setQuery(text);
+    runSearch(text);
+  });
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    runSearch(query);
+  };
+
   return (
     <div className="flex flex-col gap-3">
       <form className="flex gap-2" onSubmit={submit}>
@@ -67,7 +78,9 @@ export const SingleSearch = ({ settings }: SingleSearchProps) => {
         <Button type="submit" disabled={searching || query.trim() === ''}>
           {searching ? t('songFinder.search.searching') : t('songFinder.search.button')}
         </Button>
+        <VoiceButton state={voice.state} disabled={searching} onStart={() => void voice.start()} />
       </form>
+      <VoiceStatus state={voice.state} error={voice.error} />
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <DownloadModePicker

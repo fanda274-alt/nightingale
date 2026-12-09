@@ -6,6 +6,7 @@ import {
   addSongBatch,
   clearFinishedSongJobs,
   prepareSongFinder,
+  recognizeVoice,
   removeSongJob,
   replaceSongJob,
   retrySongJob,
@@ -44,6 +45,9 @@ export const useSearchSongs = () =>
       searchSongs(query, mode),
     onError: showSongFinderError,
   });
+
+/** Failures are shown next to the voice button, so this does not toast. */
+export const useRecognizeVoice = () => useMutation({ mutationFn: recognizeVoice });
 
 export const useAddSong = () =>
   useSongFinderMutation(

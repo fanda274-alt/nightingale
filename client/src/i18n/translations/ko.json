@@ -879,5 +879,14 @@
   "songFinder.batch.submit.one": "{{count}}곡 모두 받기",
   "songFinder.batch.submit.other": "{{count}}곡 모두 받기",
   "songFinder.batch.added.one": "{{count}}곡을 받는 목록에 넣었어요.",
-  "songFinder.batch.added.other": "{{count}}곡을 받는 목록에 넣었어요."
+  "songFinder.batch.added.other": "{{count}}곡을 받는 목록에 넣었어요.",
+  "songFinder.voice.button": "말로 찾기",
+  "songFinder.voice.listening": "듣고 있어요…",
+  "songFinder.voice.recognizing": "알아듣는 중…",
+  "songFinder.voice.prompt": "노래 제목을 말해 주세요. (예: 아이유 좋은 날)",
+  "songFinder.voice.micSilent": "마이크 소리가 전혀 들어오지 않아요. 윈도우 설정 > 개인 정보 및 보안 > 마이크에서 '데스크톱 앱이 마이크에 액세스하도록 허용'을 켜 주세요.",
+  "songFinder.voice.noVoice": "목소리가 들리지 않았어요. 마이크를 확인하고 다시 눌러 주세요.",
+  "songFinder.voice.notUnderstood": "잘 못 알아들었어요. 조금 또박또박 다시 말해 주세요.",
+  "songFinder.voice.network": "음성 인식 서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.",
+  "songFinder.voice.micFailed": "마이크를 쓰지 못했어요: {{message}} (윈도우 설정 > 개인 정보 > 마이크에서 '데스크톱 앱 허용'을 켜 주세요)"
 }

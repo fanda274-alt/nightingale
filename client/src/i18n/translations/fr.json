@@ -879,5 +879,14 @@
   "songFinder.batch.submit.one": "Télécharger {{count}} chanson",
   "songFinder.batch.submit.other": "Télécharger les {{count}} chansons",
   "songFinder.batch.added.one": "{{count}} chanson ajoutée aux téléchargements.",
-  "songFinder.batch.added.other": "{{count}} chansons ajoutées aux téléchargements."
+  "songFinder.batch.added.other": "{{count}} chansons ajoutées aux téléchargements.",
+  "songFinder.voice.button": "Chercher à la voix",
+  "songFinder.voice.listening": "À l'écoute…",
+  "songFinder.voice.recognizing": "Reconnaissance…",
+  "songFinder.voice.prompt": "Dites l'artiste et le titre, par ex. IU Good Day.",
+  "songFinder.voice.micSilent": "Aucun son n'arrive au micro. Dans Paramètres Windows > Confidentialité et sécurité > Microphone, activez « Autoriser les applications de bureau à accéder au microphone ».",
+  "songFinder.voice.noVoice": "Aucune voix entendue. Vérifiez le micro et réessayez.",
+  "songFinder.voice.notUnderstood": "Je n'ai pas compris. Répétez un peu plus distinctement.",
+  "songFinder.voice.network": "Impossible de joindre le serveur de reconnaissance vocale. Vérifiez votre connexion Internet.",
+  "songFinder.voice.micFailed": "Impossible d'utiliser le micro : {{message}} (Paramètres Windows > Confidentialité > Microphone : autorisez les applications de bureau.)"
 }

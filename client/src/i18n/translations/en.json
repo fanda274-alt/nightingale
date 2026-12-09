@@ -879,5 +879,14 @@
   "songFinder.batch.submit.one": "Download {{count}} song",
   "songFinder.batch.submit.other": "Download all {{count}} songs",
   "songFinder.batch.added.one": "Added {{count}} song to the downloads.",
-  "songFinder.batch.added.other": "Added {{count}} songs to the downloads."
+  "songFinder.batch.added.other": "Added {{count}} songs to the downloads.",
+  "songFinder.voice.button": "Search by voice",
+  "songFinder.voice.listening": "Listening…",
+  "songFinder.voice.recognizing": "Recognizing…",
+  "songFinder.voice.prompt": "Say the artist and song title, e.g. IU Good Day.",
+  "songFinder.voice.micSilent": "No sound is reaching the microphone. In Windows Settings > Privacy & security > Microphone, turn on \"Let desktop apps access your microphone\".",
+  "songFinder.voice.noVoice": "No voice was heard. Check the microphone and try again.",
+  "songFinder.voice.notUnderstood": "Didn't catch that. Please say it again a little more clearly.",
+  "songFinder.voice.network": "Couldn't reach the speech recognition server. Check your internet connection.",
+  "songFinder.voice.micFailed": "Couldn't use the microphone: {{message}} (In Windows Settings > Privacy > Microphone, allow desktop apps.)"
 }

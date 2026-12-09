@@ -879,5 +879,14 @@
   "songFinder.batch.submit.one": "{{count}} Song laden",
   "songFinder.batch.submit.other": "Alle {{count}} Songs laden",
   "songFinder.batch.added.one": "{{count}} Song zu den Downloads hinzugefügt.",
-  "songFinder.batch.added.other": "{{count}} Songs zu den Downloads hinzugefügt."
+  "songFinder.batch.added.other": "{{count}} Songs zu den Downloads hinzugefügt.",
+  "songFinder.voice.button": "Per Sprache suchen",
+  "songFinder.voice.listening": "Höre zu…",
+  "songFinder.voice.recognizing": "Erkenne…",
+  "songFinder.voice.prompt": "Sag Interpret und Titel, z. B. IU Good Day.",
+  "songFinder.voice.micSilent": "Am Mikrofon kommt kein Ton an. Aktiviere unter Windows-Einstellungen > Datenschutz und Sicherheit > Mikrofon die Option „Desktop-Apps Zugriff auf das Mikrofon erlauben“.",
+  "songFinder.voice.noVoice": "Es war keine Stimme zu hören. Prüfe das Mikrofon und versuche es erneut.",
+  "songFinder.voice.notUnderstood": "Das habe ich nicht verstanden. Bitte sag es noch einmal etwas deutlicher.",
+  "songFinder.voice.network": "Der Spracherkennungsserver ist nicht erreichbar. Prüfe deine Internetverbindung.",
+  "songFinder.voice.micFailed": "Mikrofon nicht nutzbar: {{message}} (Windows-Einstellungen > Datenschutz > Mikrofon: Desktop-Apps erlauben.)"
 }
