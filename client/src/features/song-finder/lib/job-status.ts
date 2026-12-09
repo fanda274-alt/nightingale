@@ -20,14 +20,14 @@ const STATUS_KEYS: Record<Exclude<JobStatus, 'downloading' | 'done' | 'failed'>,
   skipped: 'songFinder.status.skipped',
 };
 
-const analysisLabel = ({ state, percent, message }: JobAnalysis): string => {
+const analysisLabel = ({ state, percent }: JobAnalysis): string => {
   if (state === 'analyzing') {
     return percent === null
       ? t('songFinder.status.analyzing')
       : t('songFinder.status.analyzingPercent', { percent });
   }
   if (state === 'failed') {
-    return t('songFinder.status.analysisFailed', { message: message ?? '' });
+    return t('songFinder.status.analysisFailed');
   }
   return t(ANALYSIS_KEYS[state]);
 };

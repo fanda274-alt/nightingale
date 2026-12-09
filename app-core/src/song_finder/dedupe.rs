@@ -19,6 +19,25 @@ pub(crate) fn song_key(artist: &str, title: &str) -> String {
     format!("{}|{}", normalize_key(artist), normalize_key(title))
 }
 
+/// The text itself, and for "IU(아이유)" also "IU" and "아이유": music video
+/// titles often write names in two languages.
+fn name_variants(text: &str) -> Vec<String> {
+    let text: String = text.nfkc().collect();
+    let mut variants = vec![text.clone()];
+    if let (Some(open), Some(close)) = (text.find('('), text.rfind(')'))
+        && open < close
+    {
+        let outside = format!("{}{}", &text[..open], &text[close + 1..]);
+        let inside = text[open + 1..close].to_owned();
+        variants.extend(
+            [outside, inside]
+                .into_iter()
+                .filter(|variant| !normalize_key(variant).is_empty()),
+        );
+    }
+    variants
+}
+
 /// Artist+title keys of every song already in the library.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct LibraryKeys(HashSet<String>);
@@ -35,7 +54,12 @@ impl LibraryKeys {
     }
 
     pub(crate) fn contains(&self, artist: &str, title: &str) -> bool {
-        !normalize_key(title).is_empty() && self.0.contains(&song_key(artist, title))
+        let titles = name_variants(title);
+        name_variants(artist).iter().any(|artist| {
+            titles.iter().any(|title| {
+                !normalize_key(title).is_empty() && self.0.contains(&song_key(artist, title))
+            })
+        })
     }
 }
 

@@ -214,5 +214,7 @@ pub fn startup() -> Result<(), String> {
         });
     }
 
+    song_finder::song_finder_resume();
+
     Ok(())
 }

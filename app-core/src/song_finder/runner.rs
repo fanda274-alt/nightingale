@@ -161,6 +161,7 @@ impl PythonRunner {
     fn run(
         &self,
         args: &[OsString],
+        failure_code: &str,
         on_progress: &mut dyn FnMut(Option<f32>),
     ) -> Result<RunnerEvent, JobError> {
         let script = ensure_script().map_err(|e| JobError::new("not_ready", e))?;
@@ -202,7 +203,7 @@ impl PythonRunner {
                 Ok(status) => format!("song finder exited without a result ({status})"),
                 Err(e) => format!("song finder did not finish: {e}"),
             };
-            JobError::new("download_failed", detail)
+            JobError::new(failure_code, detail)
         })
     }
 }
@@ -227,10 +228,10 @@ fn option(name: &str, value: impl AsRef<std::ffi::OsStr>) -> OsString {
     arg
 }
 
-fn unexpected(event: RunnerEvent) -> JobError {
+fn unexpected(event: RunnerEvent, failure_code: &str) -> JobError {
     match event {
         RunnerEvent::Error(error) => error,
-        other => JobError::new("download_failed", format!("unexpected output: {other:?}")),
+        other => JobError::new(failure_code, format!("unexpected output: {other:?}")),
     }
 }
 
@@ -245,9 +246,9 @@ impl FinderRunner for PythonRunner {
             option("--query", query),
             option("--mode", mode_arg(mode)),
         ];
-        match self.run(&args, &mut |_| {})? {
+        match self.run(&args, "search_failed", &mut |_| {})? {
             RunnerEvent::Candidates(candidates) => Ok(candidates),
-            other => Err(unexpected(other)),
+            other => Err(unexpected(other, "search_failed")),
         }
     }
 
@@ -265,9 +266,9 @@ impl FinderRunner for PythonRunner {
             option("--folder", folder),
             option("--ffmpeg", ffmpeg_path()),
         ];
-        match self.run(&args, on_progress)? {
+        match self.run(&args, "download_failed", on_progress)? {
             RunnerEvent::Done(file) => Ok(file),
-            other => Err(unexpected(other)),
+            other => Err(unexpected(other, "download_failed")),
         }
     }
 
@@ -279,11 +280,11 @@ impl FinderRunner for PythonRunner {
         std::fs::write(&pcm_path, pcm16k_le)
             .map_err(|e| JobError::new("not_understood", format!("could not save audio: {e}")))?;
         let args: Vec<OsString> = vec!["recognize".into(), option("--pcm", &pcm_path)];
-        let result = self.run(&args, &mut |_| {});
+        let result = self.run(&args, "voice_failed", &mut |_| {});
         let _ = std::fs::remove_file(&pcm_path);
         match result? {
             RunnerEvent::Text(text) => Ok(text),
-            other => Err(unexpected(other)),
+            other => Err(unexpected(other, "voice_failed")),
         }
     }
 }

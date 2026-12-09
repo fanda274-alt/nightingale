@@ -38,7 +38,7 @@ export const PrepareGate = ({ env, onRetry, children }: PrepareGateProps) => {
     return (
       <Alert variant="destructive">
         <AlertDescription className="flex flex-col items-start gap-3">
-          {t('songFinder.prepare.failed', { message: env.message ?? '' })}
+          {t('songFinder.prepare.failed')}
           <Button variant="outline" onClick={onRetry}>
             {t('songFinder.prepare.retry')}
           </Button>

@@ -10,7 +10,7 @@ use tracing::warn;
 use super::dedupe::mark_already_have;
 use super::env::{EnvState, env_status};
 use super::library::{LibraryOps, RealLibrary, ensure_folder, is_file_inside};
-use super::runner::{FinderRunner, PythonRunner, search_for_mode};
+use super::runner::{DownloadedFile, FinderRunner, PythonRunner, search_for_mode};
 use super::types::{
     DownloadMode, JobError, JobStatus, SongFinderCandidate, SongFinderJob, SongFinderStore,
 };
@@ -92,6 +92,44 @@ struct JobInput {
     force: bool,
 }
 
+/// Errors after which another upload of the same song may still download.
+const UNDOWNLOADABLE_VIDEO: [&str; 3] = ["age_restricted", "geo_blocked", "unavailable"];
+
+fn download(
+    id: &str,
+    candidate: &SongFinderCandidate,
+    download_mode: DownloadMode,
+    requested: DownloadMode,
+    runner: &dyn FinderRunner,
+    folder: &Path,
+) -> Result<DownloadedFile, JobError> {
+    update_job(true, id, |job| {
+        job.chosen = Some(candidate.clone());
+        job.status = JobStatus::Downloading;
+        job.progress = None;
+        job.music_video_missing = download_mode != requested;
+    });
+    runner.download(&candidate.url, download_mode, folder, &mut |percent| {
+        update_job(false, id, |job| job.progress = percent);
+    })
+}
+
+/// The best audio upload of the song other than `failed`, for when its music
+/// video cannot be downloaded.
+fn audio_fallback(
+    query: &str,
+    failed: &SongFinderCandidate,
+    runner: &dyn FinderRunner,
+    lib: &dyn LibraryOps,
+) -> Result<Option<SongFinderCandidate>, JobError> {
+    let mut candidates = runner.search(query, DownloadMode::Audio)?;
+    let downloaded_ids = lock_store().downloaded_ids.clone();
+    mark_already_have(&mut candidates, &lib.keys(), &downloaded_ids);
+    Ok(candidates
+        .into_iter()
+        .find(|candidate| candidate.id != failed.id))
+}
+
 fn run_job(
     id: &str,
     input: JobInput,
@@ -105,6 +143,7 @@ fn run_job(
         chosen,
         force,
     } = input;
+    let picked_by_search = chosen.is_none();
     let chosen = match chosen {
         Some(chosen) => chosen,
         None => {
@@ -131,15 +170,28 @@ fn run_job(
         }
     };
 
-    let download_mode = chosen.download_mode(mode);
-    update_job(true, id, |job| {
-        job.status = JobStatus::Downloading;
-        job.progress = None;
-        job.music_video_missing = download_mode != mode;
-    });
-    let file = runner.download(&chosen.url, download_mode, folder, &mut |percent| {
-        update_job(false, id, |job| job.progress = percent);
-    })?;
+    let mut download_mode = chosen.download_mode(mode);
+    let file = match download(id, &chosen, download_mode, mode, runner, folder) {
+        Err(error)
+            if picked_by_search
+                && download_mode == DownloadMode::Video
+                && UNDOWNLOADABLE_VIDEO.contains(&error.code.as_str()) =>
+        {
+            let Some(fallback) = audio_fallback(&query, &chosen, runner, lib)? else {
+                return Err(error);
+            };
+            if !force && fallback.already_have {
+                update_job(true, id, |job| {
+                    job.chosen = Some(fallback);
+                    job.status = JobStatus::Skipped;
+                });
+                return Ok(());
+            }
+            download_mode = DownloadMode::Audio;
+            download(id, &fallback, download_mode, mode, runner, folder)?
+        }
+        result => result?,
+    };
 
     if !is_file_inside(&file.path, folder) {
         return Err(JobError::new(

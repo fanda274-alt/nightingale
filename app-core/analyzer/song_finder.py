@@ -389,6 +389,17 @@ def tag_mp4(path: Path, artist: str, title: str, album: str, source_url: str, co
     f.save()
 
 
+def part_share(info: dict, video_mode: bool) -> float:
+    """영상과 소리를 따로 받을 때 이 부분이 전체 진행률에서 차지하는 몫."""
+    if not video_mode:
+        return 1.0
+    if info.get("acodec") == "none":
+        return 0.85
+    if info.get("vcodec") == "none":
+        return 0.15
+    return 1.0
+
+
 def download_song(
     url: str,
     video_mode: bool,
@@ -403,13 +414,24 @@ def download_song(
 
     folder.mkdir(parents=True, exist_ok=True)
 
+    finished_share = [0.0]
+
     def hook(d: dict) -> None:
+        share = part_share(d.get("info_dict") or {}, video_mode)
         if d.get("status") == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
             done = d.get("downloaded_bytes") or 0
-            progress((done / total * 100) if total else None, "받는 중")
+            if not total:
+                progress(None, "받는 중")
+                return
+            fraction = finished_share[0] + share * min(1.0, done / total)
+            progress(min(100.0, fraction * 100), "받는 중")
         elif d.get("status") == "finished":
-            progress(100.0, "변환 중")
+            finished_share[0] += share
+            if finished_share[0] >= 0.999:
+                progress(100.0, "변환 중")
+            else:
+                progress(finished_share[0] * 100, "받는 중")
 
     with tempfile.TemporaryDirectory(prefix="nightingale-fetch-") as tmp:
         opts = ydl_base_opts(tools, log) | download_formats(video_mode) | {
@@ -471,6 +493,7 @@ def emit(obj: dict, stream: TextIO | None = None) -> None:
 
 
 _ERROR_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
+    ("rate_limited", ("try again later", "too many requests", "http error 429", "not a bot")),
     ("age_restricted", ("confirm your age", "age-restricted", "age restricted", "inappropriate for some users")),
     ("geo_blocked", ("in your country", "geo restriction", "geo-restricted", "geoblocked")),
     ("unavailable", ("unavailable", "removed", "private video", "terminated", "does not exist")),
@@ -479,13 +502,13 @@ _ERROR_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
 ]
 
 
-def classify_error(message: str) -> str:
+def classify_error(message: str, fallback: str = "download_failed") -> str:
     """yt-dlp 오류 문장을 Nightingale이 번역해 보여 줄 코드로 바꿉니다."""
     text = (message or "").lower()
     for code, needles in _ERROR_PATTERNS:
         if any(n in text for n in needles):
             return code
-    return "download_failed"
+    return fallback
 
 
 # ---------------------------------------------------------------------------
@@ -600,7 +623,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # 어떤 실패든 Nightingale이 읽을 수 있는 한 줄로
         message = str(exc) or type(exc).__name__
         _stderr_log(f"[song_finder] {args.command} failed: {message}")
-        emit({"event": "error", "code": classify_error(message), "message": message})
+        fallback = {"search": "search_failed", "recognize": "voice_failed"}.get(args.command, "download_failed")
+        emit({"event": "error", "code": classify_error(message, fallback), "message": message})
         return 1
 
 

@@ -144,6 +144,13 @@ pub fn song_finder_status() -> SongFinderStatus {
     }
 }
 
+/// Carries on with songs left in the list when the app was closed.
+pub(crate) fn song_finder_resume() {
+    if env_ready() && lock_store().next_pending().is_some() {
+        ensure_worker();
+    }
+}
+
 pub fn song_finder_prepare() {
     env::start_prepare();
 }
