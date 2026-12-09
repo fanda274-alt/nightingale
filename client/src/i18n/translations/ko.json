@@ -846,6 +846,7 @@
   "songFinder.results.notes": "메모",
   "songFinder.results.download": "받기",
   "songFinder.results.alreadyHave": "이미 있음",
+  "songFinder.results.queued": "받는 목록에 있음",
   "songFinder.jobs.title": "받는 곡",
   "songFinder.jobs.empty": "받는 곡이 여기에 나타나요.",
   "songFinder.jobs.clearFinished": "끝난 곡 지우기",

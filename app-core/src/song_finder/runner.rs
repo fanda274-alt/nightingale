@@ -33,9 +33,25 @@ pub(crate) trait FinderRunner: Send + Sync {
     fn recognize(&self, pcm16k_le: &[u8]) -> Result<String, JobError>;
 }
 
-/// Searches for `mode`. In video mode real music videos come first, and when
-/// there is none the song is searched again for audio. Returns the results
-/// and the mode they were ranked for.
+fn normalized(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn matched_words(candidate: &SongFinderCandidate, words: &[String]) -> usize {
+    let haystack = normalized(&format!("{} {}", candidate.title, candidate.channel));
+    words
+        .iter()
+        .filter(|word| haystack.contains(word.as_str()))
+        .count()
+}
+
+/// Searches for `mode`. In video mode real music videos that match the query
+/// as well as the best result come first, and when there is none the song is
+/// searched again for audio. Returns the results and the mode they were
+/// ranked for.
 pub(crate) fn search_for_mode(
     runner: &dyn FinderRunner,
     query: &str,
@@ -45,8 +61,21 @@ pub(crate) fn search_for_mode(
     if mode == DownloadMode::Audio {
         return Ok((candidates, mode));
     }
-    if candidates.iter().any(SongFinderCandidate::is_music_video) {
-        candidates.sort_by_key(|candidate| !candidate.is_music_video());
+    let words: Vec<String> = query
+        .split_whitespace()
+        .map(normalized)
+        .filter(|word| !word.is_empty())
+        .collect();
+    let best = candidates
+        .iter()
+        .map(|candidate| matched_words(candidate, &words))
+        .max()
+        .unwrap_or(0);
+    let is_matching_video = |candidate: &SongFinderCandidate| {
+        candidate.is_music_video() && matched_words(candidate, &words) >= best
+    };
+    if candidates.iter().any(is_matching_video) {
+        candidates.sort_by_key(|candidate| !is_matching_video(candidate));
         return Ok((candidates, mode));
     }
     Ok((

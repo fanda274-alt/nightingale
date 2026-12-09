@@ -27,9 +27,10 @@ type SearchResult = {
 
 type SingleSearchProps = {
   settings: SongFinderSettings;
+  queuedIds: ReadonlySet<string>;
 };
 
-export const SingleSearch = ({ settings }: SingleSearchProps) => {
+export const SingleSearch = ({ settings, queuedIds }: SingleSearchProps) => {
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<SearchResult | null>(null);
   const { mutate: search, isPending: searching } = useSearchSongs();
@@ -109,6 +110,7 @@ export const SingleSearch = ({ settings }: SingleSearchProps) => {
           candidates={result.response.candidates}
           actionLabel="songFinder.results.download"
           disabled={adding}
+          queuedIds={queuedIds}
           onPick={(candidate) => addSong({ query: result.query, mode: result.mode, candidate })}
         />
       )}

@@ -81,7 +81,7 @@ export const ReplacePanel = ({ job, onReplaced }: ReplacePanelProps) => {
           }
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent data-nav-passthrough>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('songFinder.replace.confirmTitle')}</AlertDialogTitle>
             <AlertDialogDescription>

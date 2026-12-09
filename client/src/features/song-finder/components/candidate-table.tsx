@@ -24,6 +24,7 @@ type CandidateTableProps = {
   candidates: readonly SongFinderCandidate[];
   actionLabel: TranslationKey;
   disabled?: boolean;
+  queuedIds?: ReadonlySet<string>;
   onPick: (candidate: SongFinderCandidate) => void;
 };
 
@@ -31,6 +32,7 @@ export const CandidateTable = ({
   candidates,
   actionLabel,
   disabled = false,
+  queuedIds,
   onPick,
 }: CandidateTableProps) => (
   <Table>
@@ -76,9 +78,15 @@ export const CandidateTable = ({
             </span>
           </TableCell>
           <TableCell className="text-end">
-            <Button size="sm" disabled={disabled} onClick={() => onPick(candidate)}>
-              {t(actionLabel)}
-            </Button>
+            {queuedIds?.has(candidate.id) === true ? (
+              <Button size="sm" variant="secondary" disabled>
+                {t('songFinder.results.queued')}
+              </Button>
+            ) : (
+              <Button size="sm" disabled={disabled} onClick={() => onPick(candidate)}>
+                {t(actionLabel)}
+              </Button>
+            )}
           </TableCell>
         </TableRow>
       ))}

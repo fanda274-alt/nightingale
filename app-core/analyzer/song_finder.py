@@ -498,12 +498,9 @@ def recognize_korean(pcm: bytes, rate: int = 16000) -> str:
 
     recognizer = speech.Recognizer()
     audio = speech.AudioData(pcm, rate, 2)
-    try:
-        return recognizer.recognize_google(
-            audio, language="ko-KR", endpoint="https://www.google.com/speech-api/v2/recognize"
-        )
-    except speech.RequestError:
-        return recognizer.recognize_google(audio, language="ko-KR")
+    return recognizer.recognize_google(
+        audio, language="ko-KR", endpoint="https://www.google.com/speech-api/v2/recognize"
+    )
 
 
 # ---------------------------------------------------------------------------

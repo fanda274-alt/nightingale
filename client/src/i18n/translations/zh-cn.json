@@ -846,6 +846,7 @@
   "songFinder.results.notes": "备注",
   "songFinder.results.download": "下载",
   "songFinder.results.alreadyHave": "已有",
+  "songFinder.results.queued": "已在列表中",
   "songFinder.jobs.title": "下载列表",
   "songFinder.jobs.empty": "下载的歌曲会显示在这里。",
   "songFinder.jobs.clearFinished": "清除已完成",

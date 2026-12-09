@@ -846,6 +846,7 @@
   "songFinder.results.notes": "Notes",
   "songFinder.results.download": "Télécharger",
   "songFinder.results.alreadyHave": "Déjà là",
+  "songFinder.results.queued": "Dans la liste",
   "songFinder.jobs.title": "Téléchargements",
   "songFinder.jobs.empty": "Les chansons téléchargées apparaissent ici.",
   "songFinder.jobs.clearFinished": "Effacer les terminées",
