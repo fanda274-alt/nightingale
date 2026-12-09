@@ -1,6 +1,9 @@
 import { useEffect } from 'react';
 
+import { JobList } from '@/features/song-finder/components/job-list';
 import { PrepareGate } from '@/features/song-finder/components/prepare-gate';
+import { SaveFolder } from '@/features/song-finder/components/save-folder';
+import { SingleSearch } from '@/features/song-finder/components/single-search';
 import { usePrepareSongFinder } from '@/features/song-finder/queries/use-song-finder-actions';
 import { useSongFinderStatus } from '@/features/song-finder/queries/use-song-finder-status';
 import { t, useTranslation } from '@/i18n';
@@ -27,14 +30,20 @@ export const SongFinderPage = () => {
           <Spinner />
         ) : (
           <PrepareGate env={status.env} onRetry={() => prepare()}>
-            <Tabs defaultValue="single">
-              <TabsList>
-                <TabsTrigger value="single">{t('songFinder.tabs.single')}</TabsTrigger>
-                <TabsTrigger value="batch">{t('songFinder.tabs.batch')}</TabsTrigger>
-              </TabsList>
-              <TabsContent value="single" />
-              <TabsContent value="batch" />
-            </Tabs>
+            <div className="flex flex-col gap-6">
+              <Tabs defaultValue="single">
+                <TabsList>
+                  <TabsTrigger value="single">{t('songFinder.tabs.single')}</TabsTrigger>
+                  <TabsTrigger value="batch">{t('songFinder.tabs.batch')}</TabsTrigger>
+                </TabsList>
+                <TabsContent value="single">
+                  <SingleSearch settings={status.settings} />
+                </TabsContent>
+                <TabsContent value="batch" />
+              </Tabs>
+              <JobList jobs={status.jobs} />
+              <SaveFolder folder={status.folder} />
+            </div>
           </PrepareGate>
         )}
       </div>

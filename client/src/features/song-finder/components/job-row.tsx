@@ -1,0 +1,114 @@
+import { PlayIcon, XIcon } from 'lucide-react';
+import { useState } from 'react';
+
+import { ReplacePanel } from '@/features/song-finder/components/replace-panel';
+import { usePlayDownloadedSong } from '@/features/song-finder/hooks/use-play-downloaded-song';
+import { isJobRunning, jobStatusLabel } from '@/features/song-finder/lib/job-status';
+import {
+  useRemoveSongJob,
+  useRetrySongJob,
+} from '@/features/song-finder/queries/use-song-finder-actions';
+import { t } from '@/i18n';
+import { Button } from '@/shared/components/ui/button';
+import { cn } from '@/shared/utils/cn';
+import type { SongFinderJobView } from '@/types/SongFinderJobView';
+
+const canReplace = (job: SongFinderJobView): boolean =>
+  job.status === 'done' || job.status === 'failed' || job.status === 'skipped';
+
+const playableHash = (job: SongFinderJobView): string | null =>
+  job.status === 'done' && job.analysis.state === 'ready' ? job.fileHash : null;
+
+type JobActionsProps = {
+  job: SongFinderJobView;
+  replaceOpen: boolean;
+  onToggleReplace: () => void;
+};
+
+const JobActions = ({ job, replaceOpen, onToggleReplace }: JobActionsProps) => {
+  const { mutate: retry, isPending: retrying } = useRetrySongJob();
+  const { mutate: remove, isPending: removing } = useRemoveSongJob();
+  const play = usePlayDownloadedSong();
+  const hash = playableHash(job);
+  const retryForce = job.status === 'skipped';
+
+  return (
+    <div className="flex items-center gap-1">
+      {hash !== null && (
+        <Button size="sm" onClick={() => void play(hash)}>
+          <PlayIcon />
+          {t('songFinder.actions.sing')}
+        </Button>
+      )}
+      {(job.status === 'failed' || job.status === 'skipped') && (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={retrying}
+          onClick={() => retry({ id: job.id, force: retryForce })}
+        >
+          {retryForce ? t('songFinder.actions.downloadAnyway') : t('songFinder.actions.retry')}
+        </Button>
+      )}
+      {canReplace(job) && (
+        <Button size="sm" variant="ghost" aria-expanded={replaceOpen} onClick={onToggleReplace}>
+          {t('songFinder.actions.otherResults')}
+        </Button>
+      )}
+      {!isJobRunning(job) && (
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          aria-label={t('songFinder.actions.remove')}
+          title={t('songFinder.actions.remove')}
+          disabled={removing}
+          onClick={() => remove(job.id)}
+        >
+          <XIcon />
+        </Button>
+      )}
+    </div>
+  );
+};
+
+type JobRowProps = {
+  job: SongFinderJobView;
+};
+
+export const JobRow = ({ job }: JobRowProps) => {
+  const [replaceOpen, setReplaceOpen] = useState(false);
+
+  return (
+    <li className="border-b py-2 last:border-b-0">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-medium">{job.query}</p>
+          {job.chosen !== null && (
+            <p className="truncate text-xs text-muted-foreground">
+              {job.chosen.title} · {job.chosen.channel}
+            </p>
+          )}
+        </div>
+
+        <span
+          className={cn(
+            'text-sm',
+            job.status === 'failed' ? 'text-destructive' : 'text-muted-foreground',
+          )}
+        >
+          {jobStatusLabel(job)}
+        </span>
+
+        <JobActions
+          job={job}
+          replaceOpen={replaceOpen}
+          onToggleReplace={() => setReplaceOpen((open) => !open)}
+        />
+      </div>
+
+      {replaceOpen && canReplace(job) && (
+        <ReplacePanel job={job} onReplaced={() => setReplaceOpen(false)} />
+      )}
+    </li>
+  );
+};

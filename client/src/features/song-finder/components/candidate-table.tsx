@@ -1,0 +1,87 @@
+import { StarIcon } from 'lucide-react';
+
+import { noteLabelKey } from '@/features/song-finder/lib/labels';
+import { t, type TranslationKey } from '@/i18n';
+import { Badge } from '@/shared/components/ui/badge';
+import { Button } from '@/shared/components/ui/button';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/shared/components/ui/table';
+import { formatSeconds } from '@/shared/utils/format-duration';
+import type { SongFinderCandidate } from '@/types/SongFinderCandidate';
+
+const candidateNotes = (candidate: SongFinderCandidate): TranslationKey[] => {
+  const keys = candidate.notes.flatMap((code) => noteLabelKey(code) ?? []);
+  return candidate.alreadyHave ? [...keys, 'songFinder.results.alreadyHave'] : keys;
+};
+
+type CandidateTableProps = {
+  candidates: readonly SongFinderCandidate[];
+  actionLabel: TranslationKey;
+  disabled?: boolean;
+  onPick: (candidate: SongFinderCandidate) => void;
+};
+
+export const CandidateTable = ({
+  candidates,
+  actionLabel,
+  disabled = false,
+  onPick,
+}: CandidateTableProps) => (
+  <Table>
+    <TableHeader>
+      <TableRow>
+        <TableHead className="w-12">{t('songFinder.results.recommended')}</TableHead>
+        <TableHead>{t('songFinder.results.title')}</TableHead>
+        <TableHead>{t('songFinder.results.channel')}</TableHead>
+        <TableHead className="w-14">{t('songFinder.results.duration')}</TableHead>
+        <TableHead>{t('songFinder.results.notes')}</TableHead>
+        <TableHead className="w-20">
+          <span className="sr-only">{t(actionLabel)}</span>
+        </TableHead>
+      </TableRow>
+    </TableHeader>
+    <TableBody>
+      {candidates.map((candidate, index) => (
+        <TableRow key={candidate.id}>
+          <TableCell>
+            {index === 0 && (
+              <>
+                <StarIcon aria-hidden className="size-4 fill-current text-chart-3" />
+                <span className="sr-only">{t('songFinder.results.topPick')}</span>
+              </>
+            )}
+          </TableCell>
+          <TableCell className="max-w-64 truncate" title={candidate.title}>
+            {candidate.title}
+          </TableCell>
+          <TableCell className="max-w-40 truncate text-muted-foreground" title={candidate.channel}>
+            {candidate.channel}
+          </TableCell>
+          <TableCell className="tabular-nums">
+            {candidate.duration === null ? '' : formatSeconds(candidate.duration)}
+          </TableCell>
+          <TableCell>
+            <span className="flex flex-wrap gap-1">
+              {candidateNotes(candidate).map((key) => (
+                <Badge key={key} variant="secondary">
+                  {t(key)}
+                </Badge>
+              ))}
+            </span>
+          </TableCell>
+          <TableCell className="text-end">
+            <Button size="sm" disabled={disabled} onClick={() => onPick(candidate)}>
+              {t(actionLabel)}
+            </Button>
+          </TableCell>
+        </TableRow>
+      ))}
+    </TableBody>
+  </Table>
+);

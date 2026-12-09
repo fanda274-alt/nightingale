@@ -1,3 +1,5 @@
+import { open } from '@tauri-apps/plugin-dialog';
+import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { z } from 'zod';
 
 import type { DownloadMode } from '@/types/DownloadMode';
@@ -8,7 +10,10 @@ import type { SongFinderCandidate } from '@/types/SongFinderCandidate';
 import type { SongFinderFolder } from '@/types/SongFinderFolder';
 import type { SongFinderStatus } from '@/types/SongFinderStatus';
 
-import { invoke } from './runtime';
+import { invoke, isTauri } from './runtime';
+
+/** Picking and showing the save folder needs the desktop app's file dialogs. */
+export const FOLDER_ACTIONS_SUPPORTED = isTauri;
 
 const downloadModeSchema = z.enum(['audio', 'video']) satisfies z.ZodType<DownloadMode>;
 
@@ -154,4 +159,14 @@ export const setSongFinderPreferences = async (
   autoDownload: boolean,
 ): Promise<void> => {
   await invoke('song_finder_set_preferences', { mode, autoDownload });
+};
+
+/** Returns `undefined` when the user closes the picker. */
+export const pickFolder = async (defaultPath: string): Promise<string | undefined> => {
+  const picked = await open({ directory: true, multiple: false, defaultPath });
+  return picked ?? undefined;
+};
+
+export const revealFolder = async (path: string): Promise<void> => {
+  await revealItemInDir(path);
 };
