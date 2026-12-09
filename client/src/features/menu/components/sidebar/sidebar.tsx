@@ -12,11 +12,13 @@ import { useLatestRef } from '@/shared/hooks/use-latest-ref';
 import { Actions } from './actions';
 import { Header } from './header';
 import { MainNavigation } from './main-navigation';
+import { SongFinderLink } from './song-finder-link';
 import { Stats } from './stats';
 
 const REMOTE_SLOT_INDEX = 0;
 const THEME_SLOT_INDEX = REMOTE_SLOT_INDEX + 1;
-const FOLDER_SLOT_INDEX = THEME_SLOT_INDEX + 1;
+const SONG_FINDER_SLOT_INDEX = THEME_SLOT_INDEX + 1;
+const FOLDER_SLOT_INDEX = SONG_FINDER_SLOT_INDEX + 1;
 const MAIN_NAV_BASE_INDEX = FOLDER_SLOT_INDEX + 1;
 
 type SidebarCallback = () => void;
@@ -29,6 +31,7 @@ export const Sidebar = ({ children }: PropsWithChildren<{}>) => {
   const focusRef = useLatestRef(focus);
   const remoteCallbackRef = useRef<SidebarCallback | null>(null);
   const themeCallbackRef = useRef<SidebarCallback | null>(null);
+  const songFinderCallbackRef = useRef<SidebarCallback | null>(null);
   const folderCallbackRef = useRef<SidebarSubCallback | null>(null);
   const cacheCallbackRef = useRef<SidebarSubCallback | null>(null);
   const actionsCallbackRef = useRef<SidebarCallback | null>(null);
@@ -43,6 +46,10 @@ export const Sidebar = ({ children }: PropsWithChildren<{}>) => {
 
   const registerThemeCallback = useCallback((callback: (() => void) | null) => {
     themeCallbackRef.current = callback;
+  }, []);
+
+  const registerSongFinderCallback = useCallback((callback: (() => void) | null) => {
+    songFinderCallbackRef.current = callback;
   }, []);
 
   const registerMainNavigationCallbacks = useCallback((callbacks: SidebarCallback[]) => {
@@ -65,6 +72,7 @@ export const Sidebar = ({ children }: PropsWithChildren<{}>) => {
     () => [
       () => remoteCallbackRef.current?.(),
       () => themeCallbackRef.current?.(),
+      () => songFinderCallbackRef.current?.(),
       () => folderCallbackRef.current?.(focusRef.current.sidebarSubIndex),
       ...mainNavigationCallbacks,
       () => cacheCallbackRef.current?.(focusRef.current.sidebarSubIndex),
@@ -104,6 +112,11 @@ export const Sidebar = ({ children }: PropsWithChildren<{}>) => {
           registerRemoteCallback={registerRemoteCallback}
           themeIndex={THEME_SLOT_INDEX}
           registerThemeCallback={registerThemeCallback}
+        />
+
+        <SongFinderLink
+          focusedSidebarIndex={SONG_FINDER_SLOT_INDEX}
+          registerCallback={registerSongFinderCallback}
         />
 
         <MainNavigation

@@ -12,6 +12,7 @@ import { MenuFocusProvider } from '@/features/menu/providers/menu-focus-context'
 import { Playback } from '@/features/playback/playback';
 import { RemoteQueuePage } from '@/features/remote/remote-queue';
 import { SettingsPage } from '@/features/settings/settings';
+import { SongFinderPage } from '@/features/song-finder/song-finder-page';
 import { useUpdate } from '@/features/updates/queries/use-update';
 import { syncLanguagePreference, useTranslation } from '@/i18n';
 import { Toaster } from '@/shared/components/ui/sonner';
@@ -46,6 +47,7 @@ const InnerWrapper = () => (
             <Route path="/" element={<MenuLayout />}>
               <Route index element={<LibraryPage />} />
               <Route path="settings" element={<SettingsPage />} />
+              <Route path="song-finder" element={<SongFinderPage />} />
             </Route>
             <Route path="/playback" element={<Playback />} />
           </Routes>
