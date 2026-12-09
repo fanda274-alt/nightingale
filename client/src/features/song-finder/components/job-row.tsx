@@ -88,6 +88,9 @@ export const JobRow = ({ job }: JobRowProps) => {
               {job.chosen.title} · {job.chosen.channel}
             </p>
           )}
+          {job.status === 'done' && job.musicVideoMissing && (
+            <p className="text-xs text-muted-foreground">{t('songFinder.jobs.savedAsAudio')}</p>
+          )}
         </div>
 
         <span

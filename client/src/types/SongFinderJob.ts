@@ -5,4 +5,8 @@ import type { JobOrigin } from "./JobOrigin";
 import type { JobStatus } from "./JobStatus";
 import type { SongFinderCandidate } from "./SongFinderCandidate";
 
-export type SongFinderJob = { id: string, query: string, mode: DownloadMode, origin: JobOrigin, status: JobStatus, progress: number | null, chosen: SongFinderCandidate | null, candidates: Array<SongFinderCandidate>, filePath: string | null, fileHash: string | null, error: JobError | null, force: boolean, createdAtMs: number, };
+export type SongFinderJob = { id: string, query: string, mode: DownloadMode, origin: JobOrigin, status: JobStatus, progress: number | null, chosen: SongFinderCandidate | null, candidates: Array<SongFinderCandidate>, filePath: string | null, fileHash: string | null, error: JobError | null, force: boolean, createdAtMs: number, 
+/**
+ * Asked for a music video but saved as audio because the result was not one.
+ */
+musicVideoMissing: boolean, };

@@ -27,7 +27,7 @@ use env::env_status;
 use library::{
     AnalysisLookup, LibraryOps, RealLibrary, ensure_folder, remove_downloaded, validate_folder,
 };
-use runner::{FinderRunner, PythonRunner};
+use runner::{FinderRunner, PythonRunner, search_for_mode};
 use types::SongFinderStore;
 use worker::{ensure_worker, lock_store, persist};
 
@@ -57,6 +57,9 @@ pub struct SongFinderStatus {
 #[ts(export)]
 pub struct SearchResponse {
     pub candidates: Vec<SongFinderCandidate>,
+    /// The mode the results were ranked for: audio when a music video
+    /// search found no music video.
+    pub mode: DownloadMode,
     pub error: Option<JobError>,
 }
 
@@ -148,6 +151,7 @@ pub fn song_finder_prepare() {
 pub fn song_finder_search(query: &str, mode: DownloadMode) -> SearchResponse {
     let failed = |error| SearchResponse {
         candidates: Vec::new(),
+        mode,
         error: Some(error),
     };
     if !env_ready() {
@@ -157,12 +161,13 @@ pub fn song_finder_search(query: &str, mode: DownloadMode) -> SearchResponse {
     if query.is_empty() {
         return failed(JobError::new("no_results", ""));
     }
-    match PythonRunner.search(query, mode) {
-        Ok(mut candidates) if !candidates.is_empty() => {
+    match search_for_mode(&PythonRunner, query, mode) {
+        Ok((mut candidates, ranked_for)) if !candidates.is_empty() => {
             let downloaded_ids = lock_store().downloaded_ids.clone();
             mark_already_have(&mut candidates, &RealLibrary.keys(), &downloaded_ids);
             SearchResponse {
                 candidates,
+                mode: ranked_for,
                 error: None,
             }
         }

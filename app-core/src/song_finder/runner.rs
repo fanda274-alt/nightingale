@@ -33,6 +33,28 @@ pub(crate) trait FinderRunner: Send + Sync {
     fn recognize(&self, pcm16k_le: &[u8]) -> Result<String, JobError>;
 }
 
+/// Searches for `mode`. In video mode real music videos come first, and when
+/// there is none the song is searched again for audio. Returns the results
+/// and the mode they were ranked for.
+pub(crate) fn search_for_mode(
+    runner: &dyn FinderRunner,
+    query: &str,
+    mode: DownloadMode,
+) -> Result<(Vec<SongFinderCandidate>, DownloadMode), JobError> {
+    let mut candidates = runner.search(query, mode)?;
+    if mode == DownloadMode::Audio {
+        return Ok((candidates, mode));
+    }
+    if candidates.iter().any(SongFinderCandidate::is_music_video) {
+        candidates.sort_by_key(|candidate| !candidate.is_music_video());
+        return Ok((candidates, mode));
+    }
+    Ok((
+        runner.search(query, DownloadMode::Audio)?,
+        DownloadMode::Audio,
+    ))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RunnerEvent {
     Progress(Option<f32>),

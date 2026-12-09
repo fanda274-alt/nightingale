@@ -48,7 +48,7 @@ export const SingleSearch = ({ settings }: SingleSearchProps) => {
         onSuccess: (response) => {
           setResult({ query: trimmed, mode, response });
           const top = response.candidates.at(0);
-          if (settings.autoDownload && top !== undefined) {
+          if (settings.autoDownload && top !== undefined && !top.alreadyHave) {
             addSong({ query: trimmed, mode, candidate: top });
           }
         },
@@ -98,6 +98,9 @@ export const SingleSearch = ({ settings }: SingleSearchProps) => {
         </Label>
       </div>
 
+      {result !== null && result.mode === 'video' && result.response.mode === 'audio' && (
+        <p className="text-sm text-muted-foreground">{t('songFinder.search.noMusicVideo')}</p>
+      )}
       {result !== null && result.response.error !== null && (
         <p className="text-sm text-destructive">{t(errorLabelKey(result.response.error.code))}</p>
       )}

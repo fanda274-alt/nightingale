@@ -32,6 +32,39 @@ pub struct SongFinderCandidate {
     pub already_have: bool,
 }
 
+/// Notes from `song_finder.py` that mean a video is not the song's own
+/// music video even when its title says MV.
+const NOT_THE_MUSIC_VIDEO: [&str; 8] = [
+    "cover",
+    "live",
+    "karaoke",
+    "edited",
+    "other_video",
+    "too_short",
+    "too_long",
+    "live_stream",
+];
+
+impl SongFinderCandidate {
+    pub(crate) fn is_music_video(&self) -> bool {
+        self.notes.iter().any(|note| note == "music_video")
+            && !self
+                .notes
+                .iter()
+                .any(|note| NOT_THE_MUSIC_VIDEO.contains(&note.as_str()))
+    }
+
+    /// Video mode keeps the picture only for a real music video; anything
+    /// else is saved as audio so playback uses the regular backgrounds.
+    pub(crate) fn download_mode(&self, requested: DownloadMode) -> DownloadMode {
+        if requested == DownloadMode::Video && self.is_music_video() {
+            DownloadMode::Video
+        } else {
+            DownloadMode::Audio
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -88,6 +121,9 @@ pub struct SongFinderJob {
     pub force: bool,
     #[ts(type = "number")]
     pub created_at_ms: u64,
+    /// Asked for a music video but saved as audio because the result was not one.
+    #[serde(default)]
+    pub music_video_missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -99,16 +135,18 @@ pub struct SongFinderSettings {
     pub auto_download: bool,
     pub legacy_imported: bool,
     pub default_folder_created: bool,
+    pub video_default_applied: bool,
 }
 
 impl Default for SongFinderSettings {
     fn default() -> Self {
         Self {
             folder: None,
-            mode: DownloadMode::Audio,
+            mode: DownloadMode::Video,
             auto_download: true,
             legacy_imported: false,
             default_folder_created: false,
+            video_default_applied: false,
         }
     }
 }

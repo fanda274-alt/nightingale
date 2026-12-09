@@ -42,6 +42,7 @@ fn new_job(
         error: None,
         force: false,
         created_at_ms: now_ms,
+        music_video_missing: false,
     }
 }
 
@@ -60,6 +61,10 @@ impl SongFinderStore {
             Err(_) => Self::default(),
         };
         store.reset_interrupted();
+        if !store.settings.video_default_applied {
+            store.settings.video_default_applied = true;
+            store.settings.mode = DownloadMode::Video;
+        }
         store
     }
 

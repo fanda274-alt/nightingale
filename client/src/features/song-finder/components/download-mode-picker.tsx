@@ -4,8 +4,8 @@ import { ButtonGroup } from '@/shared/components/ui/button-group';
 import type { DownloadMode } from '@/types/DownloadMode';
 
 const OPTIONS: { value: DownloadMode; label: TranslationKey }[] = [
-  { value: 'audio', label: 'songFinder.mode.audio' },
   { value: 'video', label: 'songFinder.mode.video' },
+  { value: 'audio', label: 'songFinder.mode.audio' },
 ];
 
 type DownloadModePickerProps = {

@@ -10,7 +10,7 @@ use tracing::warn;
 use super::dedupe::mark_already_have;
 use super::env::{EnvState, env_status};
 use super::library::{LibraryOps, RealLibrary, ensure_folder, is_file_inside};
-use super::runner::{FinderRunner, PythonRunner};
+use super::runner::{FinderRunner, PythonRunner, search_for_mode};
 use super::types::{
     DownloadMode, JobError, JobStatus, SongFinderCandidate, SongFinderJob, SongFinderStore,
 };
@@ -109,7 +109,7 @@ fn run_job(
         Some(chosen) => chosen,
         None => {
             set_status(id, JobStatus::Searching);
-            let mut candidates = runner.search(&query, mode)?;
+            let (mut candidates, _) = search_for_mode(runner, &query, mode)?;
             let downloaded_ids = lock_store().downloaded_ids.clone();
             mark_already_have(&mut candidates, &lib.keys(), &downloaded_ids);
             let top = candidates
@@ -131,8 +131,13 @@ fn run_job(
         }
     };
 
-    set_status(id, JobStatus::Downloading);
-    let file = runner.download(&chosen.url, mode, folder, &mut |percent| {
+    let download_mode = chosen.download_mode(mode);
+    update_job(true, id, |job| {
+        job.status = JobStatus::Downloading;
+        job.progress = None;
+        job.music_video_missing = download_mode != mode;
+    });
+    let file = runner.download(&chosen.url, download_mode, folder, &mut |percent| {
         update_job(false, id, |job| job.progress = percent);
     })?;
 
@@ -145,7 +150,7 @@ fn run_job(
 
     set_status(id, JobStatus::Adding);
     let hash = lib
-        .add(&file.path, mode == DownloadMode::Video)
+        .add(&file.path, download_mode == DownloadMode::Video)
         .map_err(|message| JobError::new("add_failed", message))?;
 
     let mut store = lock_store();

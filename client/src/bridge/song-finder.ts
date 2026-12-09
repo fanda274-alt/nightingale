@@ -53,6 +53,7 @@ const statusSchema = z.object({
     autoDownload: z.boolean(),
     legacyImported: z.boolean(),
     defaultFolderCreated: z.boolean(),
+    videoDefaultApplied: z.boolean(),
   }),
   folder: folderSchema.nullable(),
   jobs: z.array(
@@ -78,6 +79,7 @@ const statusSchema = z.object({
       error: jobErrorSchema.nullable(),
       force: z.boolean(),
       createdAtMs: z.number(),
+      musicVideoMissing: z.boolean(),
       analysis: z.object({
         state: z.enum(['none', 'queued', 'analyzing', 'ready', 'failed']),
         percent: z.number().nullable(),
@@ -89,6 +91,7 @@ const statusSchema = z.object({
 
 const searchResponseSchema = z.object({
   candidates: z.array(candidateSchema),
+  mode: downloadModeSchema,
   error: jobErrorSchema.nullable(),
 }) satisfies z.ZodType<SearchResponse>;
 
