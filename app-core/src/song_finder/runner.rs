@@ -1,0 +1,239 @@
+//! Runs `song_finder.py` sub-commands and reads their JSON-line output.
+
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use serde::Deserialize;
+use tracing::info;
+
+use super::env::{ensure_script, song_finder_python};
+use super::types::{DownloadMode, JobError, SongFinderCandidate};
+use crate::vendor::{ffmpeg_path, silent_command};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DownloadedFile {
+    pub(crate) path: PathBuf,
+    pub(crate) artist: String,
+    pub(crate) title: String,
+    pub(crate) video_id: String,
+}
+
+pub(crate) trait FinderRunner: Send + Sync {
+    fn search(&self, query: &str, mode: DownloadMode)
+    -> Result<Vec<SongFinderCandidate>, JobError>;
+    fn download(
+        &self,
+        url: &str,
+        mode: DownloadMode,
+        folder: &Path,
+        on_progress: &mut dyn FnMut(Option<f32>),
+    ) -> Result<DownloadedFile, JobError>;
+    fn recognize(&self, pcm16k_le: &[u8]) -> Result<String, JobError>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RunnerEvent {
+    Progress(Option<f32>),
+    Candidates(Vec<SongFinderCandidate>),
+    Text(String),
+    Done(DownloadedFile),
+    Error(JobError),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum RawEvent {
+    Progress {
+        percent: Option<f32>,
+    },
+    Result {
+        candidates: Option<Vec<SongFinderCandidate>>,
+        text: Option<String>,
+    },
+    Done {
+        path: String,
+        artist: String,
+        title: String,
+        #[serde(rename = "videoId")]
+        video_id: String,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
+}
+
+/// One stdout line of `song_finder.py`; anything that is not one of its JSON
+/// events (yt-dlp chatter, blank lines) gives `None`.
+pub(crate) fn parse_event_line(line: &str) -> Option<RunnerEvent> {
+    let raw: RawEvent = serde_json::from_str(line.trim()).ok()?;
+    Some(match raw {
+        RawEvent::Progress { percent } => RunnerEvent::Progress(percent),
+        RawEvent::Result {
+            candidates: Some(candidates),
+            ..
+        } => RunnerEvent::Candidates(candidates),
+        RawEvent::Result {
+            text: Some(text), ..
+        } => RunnerEvent::Text(text),
+        RawEvent::Result { .. } => return None,
+        RawEvent::Done {
+            path,
+            artist,
+            title,
+            video_id,
+        } => RunnerEvent::Done(DownloadedFile {
+            path: PathBuf::from(path),
+            artist,
+            title,
+            video_id,
+        }),
+        RawEvent::Error { code, message } => RunnerEvent::Error(JobError { code, message }),
+    })
+}
+
+fn mode_arg(mode: DownloadMode) -> &'static str {
+    match mode {
+        DownloadMode::Audio => "audio",
+        DownloadMode::Video => "video",
+    }
+}
+
+/// Runs the real script with the song finder venv's Python.
+pub(crate) struct PythonRunner;
+
+impl PythonRunner {
+    /// Runs one sub-command; progress goes to `on_progress`, the last
+    /// result/done/error event is returned.
+    fn run(
+        &self,
+        args: &[OsString],
+        on_progress: &mut dyn FnMut(Option<f32>),
+    ) -> Result<RunnerEvent, JobError> {
+        let script = ensure_script().map_err(|e| JobError::new("not_ready", e))?;
+        let mut child = silent_command(song_finder_python())
+            .arg(script)
+            .args(args)
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| JobError::new("not_ready", format!("failed to start Python: {e}")))?;
+
+        let stderr_logger = child.stderr.take().map(|stderr| {
+            std::thread::spawn(move || {
+                for line in read_lines(stderr) {
+                    info!("[song-finder py] {line}");
+                }
+            })
+        });
+
+        let mut terminal = None;
+        if let Some(stdout) = child.stdout.take() {
+            for line in read_lines(stdout) {
+                match parse_event_line(&line) {
+                    Some(RunnerEvent::Progress(percent)) => on_progress(percent),
+                    Some(event) => terminal = Some(event),
+                    None => {}
+                }
+            }
+        }
+        let status = child.wait();
+        if let Some(handle) = stderr_logger {
+            let _ = handle.join();
+        }
+        terminal.ok_or_else(|| {
+            let detail = match status {
+                Ok(status) => format!("song finder exited without a result ({status})"),
+                Err(e) => format!("song finder did not finish: {e}"),
+            };
+            JobError::new("download_failed", detail)
+        })
+    }
+}
+
+fn read_lines(reader: impl Read) -> impl Iterator<Item = String> {
+    let mut reader = BufReader::new(reader);
+    std::iter::from_fn(move || {
+        let mut buf = Vec::new();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(String::from_utf8_lossy(&buf).trim_end().to_string()),
+        }
+    })
+}
+
+fn unexpected(event: RunnerEvent) -> JobError {
+    match event {
+        RunnerEvent::Error(error) => error,
+        other => JobError::new("download_failed", format!("unexpected output: {other:?}")),
+    }
+}
+
+impl FinderRunner for PythonRunner {
+    fn search(
+        &self,
+        query: &str,
+        mode: DownloadMode,
+    ) -> Result<Vec<SongFinderCandidate>, JobError> {
+        let args: Vec<OsString> = vec![
+            "search".into(),
+            "--query".into(),
+            query.into(),
+            "--mode".into(),
+            mode_arg(mode).into(),
+        ];
+        match self.run(&args, &mut |_| {})? {
+            RunnerEvent::Candidates(candidates) => Ok(candidates),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    fn download(
+        &self,
+        url: &str,
+        mode: DownloadMode,
+        folder: &Path,
+        on_progress: &mut dyn FnMut(Option<f32>),
+    ) -> Result<DownloadedFile, JobError> {
+        let args: Vec<OsString> = vec![
+            "download".into(),
+            "--url".into(),
+            url.into(),
+            "--mode".into(),
+            mode_arg(mode).into(),
+            "--folder".into(),
+            folder.as_os_str().to_owned(),
+            "--ffmpeg".into(),
+            ffmpeg_path().into_os_string(),
+        ];
+        match self.run(&args, on_progress)? {
+            RunnerEvent::Done(file) => Ok(file),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    fn recognize(&self, pcm16k_le: &[u8]) -> Result<String, JobError> {
+        let pcm_path = std::env::temp_dir().join(format!(
+            "nightingale-voice-{:08x}.pcm",
+            rand::random::<u32>()
+        ));
+        std::fs::write(&pcm_path, pcm16k_le)
+            .map_err(|e| JobError::new("not_understood", format!("could not save audio: {e}")))?;
+        let args: Vec<OsString> = vec![
+            "recognize".into(),
+            "--pcm".into(),
+            pcm_path.as_os_str().to_owned(),
+        ];
+        let result = self.run(&args, &mut |_| {});
+        let _ = std::fs::remove_file(&pcm_path);
+        match result? {
+            RunnerEvent::Text(text) => Ok(text),
+            other => Err(unexpected(other)),
+        }
+    }
+}
