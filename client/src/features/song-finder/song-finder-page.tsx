@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 
+import { BatchInput } from '@/features/song-finder/components/batch-input';
 import { JobList } from '@/features/song-finder/components/job-list';
 import { PrepareGate } from '@/features/song-finder/components/prepare-gate';
 import { SaveFolder } from '@/features/song-finder/components/save-folder';
@@ -39,7 +40,9 @@ export const SongFinderPage = () => {
                 <TabsContent value="single">
                   <SingleSearch settings={status.settings} />
                 </TabsContent>
-                <TabsContent value="batch" />
+                <TabsContent value="batch">
+                  <BatchInput settings={status.settings} />
+                </TabsContent>
               </Tabs>
               <JobList jobs={status.jobs} />
               <SaveFolder folder={status.folder} />

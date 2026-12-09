@@ -873,5 +873,11 @@
   "songFinder.folder.label": "保存文件夹：{{path}}",
   "songFinder.folder.createdDefault": "你还没有音乐文件夹，所以创建了这个文件夹并设为 Nightingale 的音乐文件夹。",
   "songFinder.folder.change": "更改文件夹",
-  "songFinder.folder.open": "打开文件夹"
+  "songFinder.folder.open": "打开文件夹",
+  "songFinder.batch.hint": "每行粘贴一首歌。同时写上歌手和歌名会更准确。",
+  "songFinder.batch.label": "歌曲列表",
+  "songFinder.batch.submit.one": "下载全部 {{count}} 首",
+  "songFinder.batch.submit.other": "下载全部 {{count}} 首",
+  "songFinder.batch.added.one": "已将 {{count}} 首加入下载列表。",
+  "songFinder.batch.added.other": "已将 {{count}} 首加入下载列表。"
 }

@@ -873,5 +873,11 @@
   "songFinder.folder.label": "Save folder: {{path}}",
   "songFinder.folder.createdDefault": "You had no music folder, so this folder was created and added as Nightingale's music folder.",
   "songFinder.folder.change": "Change folder",
-  "songFinder.folder.open": "Show folder"
+  "songFinder.folder.open": "Show folder",
+  "songFinder.batch.hint": "Paste one song per line. Adding the artist with the title gives better matches.",
+  "songFinder.batch.label": "Song list",
+  "songFinder.batch.submit.one": "Download {{count}} song",
+  "songFinder.batch.submit.other": "Download all {{count}} songs",
+  "songFinder.batch.added.one": "Added {{count}} song to the downloads.",
+  "songFinder.batch.added.other": "Added {{count}} songs to the downloads."
 }

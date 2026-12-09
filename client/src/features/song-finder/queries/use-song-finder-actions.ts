@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 
 import {
   addSong,
+  addSongBatch,
   clearFinishedSongJobs,
   prepareSongFinder,
   removeSongJob,
@@ -55,6 +56,11 @@ export const useAddSong = () =>
       mode: DownloadMode;
       candidate: SongFinderCandidate;
     }) => addSong(query, mode, candidate),
+  );
+
+export const useAddSongBatch = () =>
+  useSongFinderMutation(({ text, mode }: { text: string; mode: DownloadMode }) =>
+    addSongBatch(text, mode),
   );
 
 export const useRetrySongJob = () =>

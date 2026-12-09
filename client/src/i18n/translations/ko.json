@@ -873,5 +873,11 @@
   "songFinder.folder.label": "저장 폴더: {{path}}",
   "songFinder.folder.createdDefault": "음악 폴더가 없어서 이 폴더를 만들어 Nightingale 음악 폴더로 등록했어요.",
   "songFinder.folder.change": "폴더 바꾸기",
-  "songFinder.folder.open": "폴더 열기"
+  "songFinder.folder.open": "폴더 열기",
+  "songFinder.batch.hint": "한 줄에 한 곡씩 붙여 넣으세요. (가수와 제목을 함께 적으면 더 정확해요)",
+  "songFinder.batch.label": "노래 목록",
+  "songFinder.batch.submit.one": "{{count}}곡 모두 받기",
+  "songFinder.batch.submit.other": "{{count}}곡 모두 받기",
+  "songFinder.batch.added.one": "{{count}}곡을 받는 목록에 넣었어요.",
+  "songFinder.batch.added.other": "{{count}}곡을 받는 목록에 넣었어요."
 }

@@ -873,5 +873,11 @@
   "songFinder.folder.label": "Dossier d'enregistrement : {{path}}",
   "songFinder.folder.createdDefault": "Aucun dossier de musique n'existait : celui-ci a été créé et ajouté comme dossier de musique de Nightingale.",
   "songFinder.folder.change": "Changer de dossier",
-  "songFinder.folder.open": "Afficher le dossier"
+  "songFinder.folder.open": "Afficher le dossier",
+  "songFinder.batch.hint": "Une chanson par ligne. Ajoutez l'artiste au titre pour de meilleurs résultats.",
+  "songFinder.batch.label": "Liste de chansons",
+  "songFinder.batch.submit.one": "Télécharger {{count}} chanson",
+  "songFinder.batch.submit.other": "Télécharger les {{count}} chansons",
+  "songFinder.batch.added.one": "{{count}} chanson ajoutée aux téléchargements.",
+  "songFinder.batch.added.other": "{{count}} chansons ajoutées aux téléchargements."
 }
