@@ -1,0 +1,197 @@
+//! The single background thread that works through pending jobs one by one,
+//! and the process-wide job store it shares with the commands.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use tracing::warn;
+
+use super::dedupe::mark_already_have;
+use super::env::{EnvState, env_status};
+use super::library::{LibraryOps, RealLibrary, ensure_folder};
+use super::runner::{FinderRunner, PythonRunner};
+use super::types::{
+    DownloadMode, JobError, JobStatus, SongFinderCandidate, SongFinderJob, SongFinderStore,
+};
+use crate::cache::nightingale_dir;
+
+static STORE: OnceLock<Mutex<SongFinderStore>> = OnceLock::new();
+static WORKER_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn store_path() -> PathBuf {
+    nightingale_dir().join("song_finder.json")
+}
+
+pub(crate) fn lock_store() -> MutexGuard<'static, SongFinderStore> {
+    STORE
+        .get_or_init(|| Mutex::new(SongFinderStore::load_from(&store_path())))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(crate) fn persist(store: &SongFinderStore) {
+    if let Err(error) = store.save_to(&store_path()) {
+        warn!("[song-finder] could not save the job list: {error}");
+    }
+}
+
+/// Changes one job under the lock; `save` writes the list to disk. A job
+/// that was removed meanwhile is left alone.
+fn update_job(save: bool, id: &str, change: impl FnOnce(&mut SongFinderJob)) {
+    let mut store = lock_store();
+    let Some(job) = store.job_mut(id) else {
+        return;
+    };
+    change(job);
+    if save {
+        persist(&store);
+    }
+}
+
+fn set_status(id: &str, status: JobStatus) {
+    update_job(true, id, |job| {
+        job.status = status;
+        job.progress = None;
+    });
+}
+
+/// Runs one job to the end. Searching, downloading and adding each persist
+/// once; download progress stays in memory.
+fn process_job(id: &str, runner: &dyn FinderRunner, lib: &dyn LibraryOps, folder: &Path) {
+    let input = {
+        let store = lock_store();
+        store
+            .jobs
+            .iter()
+            .find(|job| job.id == id)
+            .map(|job| JobInput {
+                query: job.query.clone(),
+                mode: job.mode,
+                chosen: job.chosen.clone(),
+                force: job.force,
+            })
+    };
+    let Some(input) = input else {
+        return;
+    };
+
+    if let Err(error) = run_job(id, input, runner, lib, folder) {
+        update_job(true, id, |job| {
+            job.status = JobStatus::Failed;
+            job.progress = None;
+            job.error = Some(error);
+        });
+    }
+}
+
+struct JobInput {
+    query: String,
+    mode: DownloadMode,
+    chosen: Option<SongFinderCandidate>,
+    force: bool,
+}
+
+fn run_job(
+    id: &str,
+    input: JobInput,
+    runner: &dyn FinderRunner,
+    lib: &dyn LibraryOps,
+    folder: &Path,
+) -> Result<(), JobError> {
+    let JobInput {
+        query,
+        mode,
+        chosen,
+        force,
+    } = input;
+    let chosen = match chosen {
+        Some(chosen) => chosen,
+        None => {
+            set_status(id, JobStatus::Searching);
+            let mut candidates = runner.search(&query, mode)?;
+            let downloaded_ids = lock_store().downloaded_ids.clone();
+            mark_already_have(&mut candidates, &lib.keys(), &downloaded_ids);
+            let top = candidates
+                .first()
+                .cloned()
+                .ok_or_else(|| JobError::new("no_results", query.as_str()))?;
+            let skip = !force && top.already_have;
+            update_job(true, id, |job| {
+                job.candidates = candidates;
+                job.chosen = Some(top.clone());
+                if skip {
+                    job.status = JobStatus::Skipped;
+                }
+            });
+            if skip {
+                return Ok(());
+            }
+            top
+        }
+    };
+
+    set_status(id, JobStatus::Downloading);
+    let file = runner.download(&chosen.url, mode, folder, &mut |percent| {
+        update_job(false, id, |job| job.progress = percent);
+    })?;
+
+    set_status(id, JobStatus::Adding);
+    let hash = lib
+        .add(&file.path, mode == DownloadMode::Video)
+        .map_err(|message| JobError::new("add_failed", message))?;
+
+    let mut store = lock_store();
+    if !store.downloaded_ids.contains(&file.video_id) {
+        store.downloaded_ids.push(file.video_id.clone());
+    }
+    if let Some(job) = store.job_mut(id) {
+        job.status = JobStatus::Done;
+        job.progress = None;
+        job.error = None;
+        job.file_path = Some(file.path.to_string_lossy().into_owned());
+        job.file_hash = Some(hash);
+    }
+    persist(&store);
+    Ok(())
+}
+
+fn next_job() -> Option<(String, Result<PathBuf, String>)> {
+    if env_status().state != EnvState::Ready {
+        return None;
+    }
+    let mut store = lock_store();
+    let id = store.next_pending()?;
+    let before = store.settings.clone();
+    let folder = ensure_folder(&mut store.settings).map(|folder| PathBuf::from(folder.path));
+    if store.settings != before {
+        persist(&store);
+    }
+    Some((id, folder))
+}
+
+/// Starts the worker thread unless one is running. It stops when no job is
+/// pending or the environment is not ready.
+pub(crate) fn ensure_worker() {
+    if WORKER_RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        loop {
+            while let Some((id, folder)) = next_job() {
+                match folder {
+                    Ok(folder) => process_job(&id, &PythonRunner, &RealLibrary, &folder),
+                    Err(message) => update_job(true, &id, |job| {
+                        job.status = JobStatus::Failed;
+                        job.error = Some(JobError::new("folder", message));
+                    }),
+                }
+            }
+            WORKER_RUNNING.store(false, Ordering::SeqCst);
+            // A job added after the last check must not wait for the next one.
+            if next_job().is_none() || WORKER_RUNNING.swap(true, Ordering::SeqCst) {
+                break;
+            }
+        }
+    });
+}

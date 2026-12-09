@@ -167,6 +167,15 @@ fn read_lines(reader: impl Read) -> impl Iterator<Item = String> {
     })
 }
 
+/// `--name=value` in one argument, so a value starting with `-` is never
+/// read as an option.
+fn option(name: &str, value: impl AsRef<std::ffi::OsStr>) -> OsString {
+    let mut arg = OsString::from(name);
+    arg.push("=");
+    arg.push(value);
+    arg
+}
+
 fn unexpected(event: RunnerEvent) -> JobError {
     match event {
         RunnerEvent::Error(error) => error,
@@ -182,10 +191,8 @@ impl FinderRunner for PythonRunner {
     ) -> Result<Vec<SongFinderCandidate>, JobError> {
         let args: Vec<OsString> = vec![
             "search".into(),
-            "--query".into(),
-            query.into(),
-            "--mode".into(),
-            mode_arg(mode).into(),
+            option("--query", query),
+            option("--mode", mode_arg(mode)),
         ];
         match self.run(&args, &mut |_| {})? {
             RunnerEvent::Candidates(candidates) => Ok(candidates),
@@ -202,14 +209,10 @@ impl FinderRunner for PythonRunner {
     ) -> Result<DownloadedFile, JobError> {
         let args: Vec<OsString> = vec![
             "download".into(),
-            "--url".into(),
-            url.into(),
-            "--mode".into(),
-            mode_arg(mode).into(),
-            "--folder".into(),
-            folder.as_os_str().to_owned(),
-            "--ffmpeg".into(),
-            ffmpeg_path().into_os_string(),
+            option("--url", url),
+            option("--mode", mode_arg(mode)),
+            option("--folder", folder),
+            option("--ffmpeg", ffmpeg_path()),
         ];
         match self.run(&args, on_progress)? {
             RunnerEvent::Done(file) => Ok(file),
@@ -224,11 +227,7 @@ impl FinderRunner for PythonRunner {
         ));
         std::fs::write(&pcm_path, pcm16k_le)
             .map_err(|e| JobError::new("not_understood", format!("could not save audio: {e}")))?;
-        let args: Vec<OsString> = vec![
-            "recognize".into(),
-            "--pcm".into(),
-            pcm_path.as_os_str().to_owned(),
-        ];
+        let args: Vec<OsString> = vec!["recognize".into(), option("--pcm", &pcm_path)];
         let result = self.run(&args, &mut |_| {});
         let _ = std::fs::remove_file(&pcm_path);
         match result? {

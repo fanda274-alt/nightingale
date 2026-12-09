@@ -7,14 +7,18 @@ use std::{
 };
 
 use app_core::{
-    AnalysisQueue, AppConfig, CacheStats, LibraryMenuItems, LibrarySource, LoadSongsParams,
-    PixabayVideoDownloaded, PlaybackQueue, PlaybackSession, PlaybackSessionStore, ProfileStore,
-    SongTarget, SongsStore, ensure_mp3_stems_ready_payload, load_lyrics_file, load_sidecar_lrc,
-    save_lyrics_and_realign, search_lrclib_for_hash, shift_key_done_payload,
-    shift_tempo_done_payload,
+    AnalysisQueue, AppConfig, CacheStats, DownloadMode, LibraryMenuItems, LibrarySource,
+    LoadSongsParams, PixabayVideoDownloaded, PlaybackQueue, PlaybackSession, PlaybackSessionStore,
+    ProfileStore, SongFinderCandidate, SongTarget, SongsStore, ensure_mp3_stems_ready_payload,
+    load_lyrics_file, load_sidecar_lrc, save_lyrics_and_realign, search_lrclib_for_hash,
+    shift_key_done_payload, shift_tempo_done_payload,
 };
+use base64::{Engine as _, prelude::BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+/// Voice search sends at most 30 s of 16 kHz mono 16-bit PCM.
+const MAX_VOICE_PCM_BYTES: usize = 30 * 16_000 * 2;
 
 pub trait CommandRuntime: Send + Sync + 'static {
     fn emit(&self, name: &str, payload: Value);
@@ -560,6 +564,140 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
                 .map_err(ApiError::internal)?;
             events.emit("playback-session-changed", &session);
             Ok(serde_json::to_value(session).map_err(serde_err)?)
+        }
+
+        // ── Song finder ──────────────────────────────────────────────────
+        "song_finder_status" => {
+            let status = tokio::task::spawn_blocking(app_core::song_finder_status)
+                .await
+                .map_err(blocking_task_err)?;
+            Ok(serde_json::to_value(status).map_err(serde_err)?)
+        }
+        "song_finder_prepare" => {
+            app_core::song_finder_prepare();
+            Ok(Value::Null)
+        }
+        "song_finder_search" => {
+            #[derive(Deserialize)]
+            struct Args {
+                query: String,
+                mode: DownloadMode,
+            }
+            let args: Args = deserialize(payload)?;
+            let response = tokio::task::spawn_blocking(move || {
+                app_core::song_finder_search(&args.query, args.mode)
+            })
+            .await
+            .map_err(blocking_task_err)?;
+            Ok(serde_json::to_value(response).map_err(serde_err)?)
+        }
+        "song_finder_add" => {
+            #[derive(Deserialize)]
+            struct Args {
+                query: String,
+                mode: DownloadMode,
+                candidate: SongFinderCandidate,
+            }
+            let args: Args = deserialize(payload)?;
+            let id = app_core::song_finder_add(&args.query, args.mode, args.candidate)
+                .map_err(ApiError::bad_request)?;
+            Ok(Value::String(id))
+        }
+        "song_finder_add_batch" => {
+            #[derive(Deserialize)]
+            struct Args {
+                text: String,
+                mode: DownloadMode,
+            }
+            let args: Args = deserialize(payload)?;
+            let ids = app_core::song_finder_add_batch(&args.text, args.mode)
+                .map_err(ApiError::bad_request)?;
+            Ok(serde_json::to_value(ids).map_err(serde_err)?)
+        }
+        "song_finder_retry" => {
+            #[derive(Deserialize)]
+            struct Args {
+                id: String,
+                force: bool,
+            }
+            let args: Args = deserialize(payload)?;
+            app_core::song_finder_retry(&args.id, args.force).map_err(ApiError::bad_request)?;
+            Ok(Value::Null)
+        }
+        "song_finder_replace" => {
+            #[derive(Deserialize)]
+            struct Args {
+                id: String,
+                candidate: SongFinderCandidate,
+            }
+            let args: Args = deserialize(payload)?;
+            tokio::task::spawn_blocking(move || {
+                app_core::song_finder_replace(&args.id, args.candidate)
+            })
+            .await
+            .map_err(blocking_task_err)?
+            .map_err(ApiError::bad_request)?;
+            Ok(Value::Null)
+        }
+        "song_finder_remove" => {
+            #[derive(Deserialize)]
+            struct Args {
+                id: String,
+            }
+            let args: Args = deserialize(payload)?;
+            app_core::song_finder_remove(&args.id).map_err(ApiError::bad_request)?;
+            Ok(Value::Null)
+        }
+        "song_finder_clear_finished" => {
+            tokio::task::spawn_blocking(app_core::song_finder_clear_finished)
+                .await
+                .map_err(blocking_task_err)?
+                .map_err(ApiError::bad_request)?;
+            Ok(Value::Null)
+        }
+        "song_finder_recognize" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                pcm_base64: String,
+            }
+            let args: Args = deserialize(payload)?;
+            if args.pcm_base64.len() > MAX_VOICE_PCM_BYTES.div_ceil(3) * 4 {
+                return Err(ApiError::bad_request("recording is too long"));
+            }
+            let pcm = BASE64_STANDARD
+                .decode(args.pcm_base64)
+                .map_err(|_| ApiError::bad_request("invalid recording"))?;
+            let response =
+                tokio::task::spawn_blocking(move || app_core::song_finder_recognize(&pcm))
+                    .await
+                    .map_err(blocking_task_err)?;
+            Ok(serde_json::to_value(response).map_err(serde_err)?)
+        }
+        "song_finder_set_folder" => {
+            #[derive(Deserialize)]
+            struct Args {
+                path: String,
+            }
+            let args: Args = deserialize(payload)?;
+            let folder =
+                tokio::task::spawn_blocking(move || app_core::song_finder_set_folder(&args.path))
+                    .await
+                    .map_err(blocking_task_err)?
+                    .map_err(ApiError::bad_request)?;
+            Ok(serde_json::to_value(folder).map_err(serde_err)?)
+        }
+        "song_finder_set_preferences" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                mode: DownloadMode,
+                auto_download: bool,
+            }
+            let args: Args = deserialize(payload)?;
+            app_core::song_finder_set_preferences(args.mode, args.auto_download)
+                .map_err(ApiError::bad_request)?;
+            Ok(Value::Null)
         }
 
         // ── Scanner ──────────────────────────────────────────────────────

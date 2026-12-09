@@ -69,7 +69,11 @@ pub use song::{Song, SongOrigin};
 pub use song_export::{export_song_nge, exports_dir};
 pub use song_finder::{
     AnalysisState, DownloadMode, EnvState, JobAnalysis, JobError, JobOrigin, JobStatus,
-    SongFinderCandidate, SongFinderEnv, SongFinderFolder, SongFinderJob, SongFinderSettings,
+    RecognizeResponse, SearchResponse, SongFinderCandidate, SongFinderEnv, SongFinderFolder,
+    SongFinderJob, SongFinderJobView, SongFinderSettings, SongFinderStatus, song_finder_add,
+    song_finder_add_batch, song_finder_clear_finished, song_finder_prepare, song_finder_recognize,
+    song_finder_remove, song_finder_replace, song_finder_retry, song_finder_search,
+    song_finder_set_folder, song_finder_set_preferences, song_finder_status,
 };
 pub use source::{
     JellyfinAuth, JellyfinSource, MediaSource, NavidromeAuth, NavidromeSource, PlexAuth,
