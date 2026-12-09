@@ -18,6 +18,7 @@ mod remote_control;
 mod scanner;
 mod secret;
 mod song;
+mod song_finder;
 mod song_export;
 mod source;
 mod usdx;
@@ -65,6 +66,10 @@ pub use profile::ProfileStore;
 pub use remote_control::{REMOTE_PORT, RemoteControl, RemoteInfo, lan_base, lan_ip};
 pub use scanner::{CacheReconcileSummary, reconcile_cache, start_scan};
 pub use song::{Song, SongOrigin};
+pub use song_finder::{
+    DownloadMode, JobError, JobOrigin, JobStatus, SongFinderCandidate, SongFinderJob,
+    SongFinderSettings,
+};
 pub use song_export::{export_song_nge, exports_dir};
 pub use source::{
     JellyfinAuth, JellyfinSource, MediaSource, NavidromeAuth, NavidromeSource, PlexAuth,
