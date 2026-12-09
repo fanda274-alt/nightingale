@@ -854,6 +854,8 @@
   "songFinder.jobs.empty": "Songs you download appear here.",
   "songFinder.jobs.clearFinished": "Clear finished",
   "songFinder.jobs.savedAsAudio": "Saved as audio because it isn't a music video",
+  "songFinder.jobs.showFailureLog": "Show failure log",
+  "songFinder.jobs.showFailureLogFor": "Show failure log: {{title}}",
   "songFinder.status.pending": "Waiting",
   "songFinder.status.searching": "Searching",
   "songFinder.status.downloading": "Downloading",

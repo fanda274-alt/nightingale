@@ -1,68 +1,14 @@
-import { CheckIcon, ChevronDownIcon, CopyIcon, LoaderCircleIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { toast } from 'sonner';
+import { ChevronDownIcon, LoaderCircleIcon } from 'lucide-react';
 
 import { t } from '@/i18n';
+import { FailureLog } from '@/shared/components/shared/failure-log';
 import { Badge } from '@/shared/components/ui/badge';
-import { Button } from '@/shared/components/ui/button';
-import {
-  Popover,
-  PopoverContent,
-  PopoverHeader,
-  PopoverTitle,
-  PopoverTrigger,
-} from '@/shared/components/ui/popover';
-import { Separator } from '@/shared/components/ui/separator';
+import { Popover, PopoverContent, PopoverTrigger } from '@/shared/components/ui/popover';
 import { cn } from '@/shared/utils/cn';
 import type { QueuedStatus } from '@/types/QueuedStatus';
 import type { Song } from '@/types/Song';
 
 import { formatTranscriptSource, getSongStatusInfo } from './song-status';
-
-const COPY_FEEDBACK_MS = 1500;
-
-function FailureLog({ message }: { message: string }) {
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!copied) {
-      return undefined;
-    }
-
-    const id = setTimeout(() => setCopied(false), COPY_FEEDBACK_MS);
-    return () => clearTimeout(id);
-  }, [copied]);
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(message);
-      setCopied(true);
-    } catch {
-      toast.error(t('library.songStatus.copyFailureLogFailed'));
-    }
-  };
-
-  return (
-    <>
-      <PopoverHeader className="flex-row items-center justify-between gap-2">
-        <PopoverTitle>{t('library.songStatus.failureTitle')}</PopoverTitle>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          onClick={() => void copy()}
-          aria-label={t('library.songStatus.copyFailureLog')}
-          title={t('library.songStatus.copyFailureLog')}
-        >
-          {copied ? <CheckIcon /> : <CopyIcon />}
-        </Button>
-      </PopoverHeader>
-      <Separator />
-      <pre className="max-h-48 overflow-auto rounded-md bg-muted/60 p-2 font-mono text-[0.65rem] leading-relaxed whitespace-pre-wrap break-words select-text">
-        {message}
-      </pre>
-    </>
-  );
-}
 
 export function StatusBadge({ song, queueStatus }: { song: Song; queueStatus?: QueuedStatus }) {
   const status = getSongStatusInfo(song.is_analyzed, queueStatus);

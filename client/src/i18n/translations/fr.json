@@ -854,6 +854,8 @@
   "songFinder.jobs.empty": "Les chansons téléchargées apparaissent ici.",
   "songFinder.jobs.clearFinished": "Effacer les terminées",
   "songFinder.jobs.savedAsAudio": "Enregistré en audio, car ce n'est pas un clip",
+  "songFinder.jobs.showFailureLog": "Voir le journal d'échec",
+  "songFinder.jobs.showFailureLogFor": "Voir le journal d'échec : {{title}}",
   "songFinder.status.pending": "En attente",
   "songFinder.status.searching": "Recherche",
   "songFinder.status.downloading": "Téléchargement",

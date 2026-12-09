@@ -854,6 +854,8 @@
   "songFinder.jobs.empty": "下载的歌曲会显示在这里。",
   "songFinder.jobs.clearFinished": "清除已完成",
   "songFinder.jobs.savedAsAudio": "不是音乐视频，已保存为音频",
+  "songFinder.jobs.showFailureLog": "查看失败记录",
+  "songFinder.jobs.showFailureLogFor": "查看失败记录：{{title}}",
   "songFinder.status.pending": "等待中",
   "songFinder.status.searching": "搜索中",
   "songFinder.status.downloading": "下载中",

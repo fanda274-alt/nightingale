@@ -854,6 +854,8 @@
   "songFinder.jobs.empty": "받는 곡이 여기에 나타나요.",
   "songFinder.jobs.clearFinished": "끝난 곡 지우기",
   "songFinder.jobs.savedAsAudio": "뮤직비디오가 아니어서 음원으로 받았어요",
+  "songFinder.jobs.showFailureLog": "실패 기록 보기",
+  "songFinder.jobs.showFailureLogFor": "실패 기록 보기: {{title}}",
   "songFinder.status.pending": "대기",
   "songFinder.status.searching": "찾는 중",
   "songFinder.status.downloading": "받는 중",

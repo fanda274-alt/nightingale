@@ -1,4 +1,4 @@
-import { PlayIcon, XIcon } from 'lucide-react';
+import { ChevronDownIcon, PlayIcon, XIcon } from 'lucide-react';
 import { useState } from 'react';
 
 import { ReplacePanel } from '@/features/song-finder/components/replace-panel';
@@ -9,7 +9,9 @@ import {
   useRetrySongJob,
 } from '@/features/song-finder/queries/use-song-finder-actions';
 import { t } from '@/i18n';
+import { FailureLog } from '@/shared/components/shared/failure-log';
 import { Button } from '@/shared/components/ui/button';
+import { Popover, PopoverContent, PopoverTrigger } from '@/shared/components/ui/popover';
 import { cn } from '@/shared/utils/cn';
 import type { SongFinderJobView } from '@/types/SongFinderJobView';
 
@@ -71,17 +73,41 @@ const JobActions = ({ job, replaceOpen, onToggleReplace }: JobActionsProps) => {
   );
 };
 
+const analysisFailureLog = (job: SongFinderJobView): string | null =>
+  job.analysis.state === 'failed' && job.analysis.message !== null && job.analysis.message !== ''
+    ? job.analysis.message
+    : null;
+
+const FailureLogButton = ({ title, message }: { title: string; message: string }) => (
+  <Popover>
+    <PopoverTrigger asChild>
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-label={t('songFinder.jobs.showFailureLogFor', { title })}
+      >
+        {t('songFinder.jobs.showFailureLog')}
+        <ChevronDownIcon />
+      </Button>
+    </PopoverTrigger>
+    <PopoverContent data-nav-passthrough className="w-80 gap-2" align="end">
+      <FailureLog message={message} />
+    </PopoverContent>
+  </Popover>
+);
+
 type JobRowProps = {
   job: SongFinderJobView;
 };
 
 export const JobRow = ({ job }: JobRowProps) => {
   const [replaceOpen, setReplaceOpen] = useState(false);
+  const failureLog = analysisFailureLog(job);
 
   return (
     <li className="border-b py-2 last:border-b-0">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-48 flex-1">
           <p className="truncate font-medium">{job.query}</p>
           {job.chosen !== null && (
             <p className="truncate text-xs text-muted-foreground">
@@ -101,6 +127,7 @@ export const JobRow = ({ job }: JobRowProps) => {
         >
           {jobStatusLabel(job)}
         </span>
+        {failureLog !== null && <FailureLogButton title={job.query} message={failureLog} />}
 
         <JobActions
           job={job}

@@ -854,6 +854,8 @@
   "songFinder.jobs.empty": "Geladene Songs erscheinen hier.",
   "songFinder.jobs.clearFinished": "Fertige entfernen",
   "songFinder.jobs.savedAsAudio": "Als Audio gespeichert, da es kein Musikvideo ist",
+  "songFinder.jobs.showFailureLog": "Fehlerprotokoll anzeigen",
+  "songFinder.jobs.showFailureLogFor": "Fehlerprotokoll anzeigen: {{title}}",
   "songFinder.status.pending": "Wartet",
   "songFinder.status.searching": "Sucht",
   "songFinder.status.downloading": "Lädt",
