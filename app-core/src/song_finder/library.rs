@@ -103,6 +103,14 @@ pub(crate) fn is_library_folder(path: &Path, root: &Path) -> bool {
     }
 }
 
+/// An existing file somewhere inside `folder`, also after resolving symlinks.
+pub(crate) fn is_file_inside(file: &Path, folder: &Path) -> bool {
+    file.is_file()
+        && file
+            .parent()
+            .is_some_and(|dir| is_library_folder(dir, folder))
+}
+
 /// The saved folder when it is still a folder inside the music folder,
 /// otherwise the music folder itself.
 fn save_folder(saved: Option<&str>, root: &Path) -> PathBuf {
@@ -186,8 +194,9 @@ impl LibraryOps for RealLibrary {
 /// Removes a file the song finder downloaded: its library row, its analysis
 /// (unless another library row has the same file) and the file itself.
 pub(crate) fn remove_downloaded(path: &Path, hash: Option<&str>) {
-    if let Some((source_id, _)) = folder_source()
-        && let Err(error) = library_db::delete_song_by_path(&source_id, &path.to_string_lossy())
+    let source = folder_source();
+    if let Some((source_id, _)) = &source
+        && let Err(error) = library_db::delete_song_by_path(source_id, &path.to_string_lossy())
     {
         warn!("[song-finder] could not remove the library row: {error}");
     }
@@ -206,9 +215,16 @@ pub(crate) fn remove_downloaded(path: &Path, hash: Option<&str>) {
         }
     }
 
-    if let Err(error) = std::fs::remove_file(path)
-        && error.kind() != std::io::ErrorKind::NotFound
+    if !source
+        .as_ref()
+        .is_some_and(|(_, root)| is_file_inside(path, root))
     {
+        if path.exists() {
+            warn!("[song-finder] kept the old file: it is not inside the music folder");
+        }
+        return;
+    }
+    if let Err(error) = std::fs::remove_file(path) {
         warn!("[song-finder] could not delete the old file: {error}");
     }
 }

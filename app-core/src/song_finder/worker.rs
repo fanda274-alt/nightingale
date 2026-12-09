@@ -9,7 +9,7 @@ use tracing::warn;
 
 use super::dedupe::mark_already_have;
 use super::env::{EnvState, env_status};
-use super::library::{LibraryOps, RealLibrary, ensure_folder};
+use super::library::{LibraryOps, RealLibrary, ensure_folder, is_file_inside};
 use super::runner::{FinderRunner, PythonRunner};
 use super::types::{
     DownloadMode, JobError, JobStatus, SongFinderCandidate, SongFinderJob, SongFinderStore,
@@ -135,6 +135,13 @@ fn run_job(
     let file = runner.download(&chosen.url, mode, folder, &mut |percent| {
         update_job(false, id, |job| job.progress = percent);
     })?;
+
+    if !is_file_inside(&file.path, folder) {
+        return Err(JobError::new(
+            "download_failed",
+            "the download was not saved in the save folder",
+        ));
+    }
 
     set_status(id, JobStatus::Adding);
     let hash = lib
