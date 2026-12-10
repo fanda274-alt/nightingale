@@ -622,6 +622,20 @@ fn detect_gpu() -> GpuInfo {
     }
 }
 
+/// Whether analysis can run on a GPU here, by the same rule setup uses to pick
+/// the torch build: an NVIDIA driver on Windows/Linux, Apple Silicon on macOS.
+pub(crate) fn has_gpu_acceleration() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        !cfg!(target_arch = "x86_64")
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        nvidia_smi_path().is_some()
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 fn nvidia_smi_path() -> Option<&'static str> {
     let ok = silent_command("nvidia-smi")

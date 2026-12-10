@@ -193,7 +193,13 @@ pub fn startup() -> Result<(), String> {
 
     AnalysisQueue::clear();
 
-    let config = AppConfig::load();
+    let mut config = AppConfig::load();
+    if config.analysis_settings_unset() && !vendor::has_gpu_acceleration() {
+        config.fill_light_analysis_defaults();
+        tracing::info!("No GPU found: using light analysis settings");
+        config.save();
+    }
+
     if let Err(e) = library_db::backfill_source_ids(&config.library_sources) {
         tracing::warn!("Failed to backfill song source ids: {e}");
     }

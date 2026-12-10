@@ -600,6 +600,22 @@ impl AppConfig {
         }
     }
 
+    /// True while the user has not chosen any of the analysis model settings.
+    pub(crate) fn analysis_settings_unset(&self) -> bool {
+        self.whisper_model.is_none()
+            && self.beam_size.is_none()
+            && self.batch_size.is_none()
+            && self.separator.is_none()
+    }
+
+    /// Settings that let a CPU-only PC with 8 GB of memory finish an analysis.
+    pub(crate) fn fill_light_analysis_defaults(&mut self) {
+        self.whisper_model = Some("large-v3-turbo".to_string());
+        self.beam_size = Some(2);
+        self.batch_size = Some(1);
+        self.separator = Some("demucs".to_string());
+    }
+
     pub fn whisper_model(&self) -> &str {
         self.whisper_model.as_deref().unwrap_or("large-v3")
     }
