@@ -14,13 +14,12 @@ import {
   songsByFilter,
   songsByHashes,
 } from '@/bridge/analysis';
-import { useLibraryFilter } from '@/features/menu/hooks/use-library-filter';
-import { useSearch } from '@/features/menu/hooks/use-search';
 import { t, tp, type TranslationKey } from '@/i18n';
 import { ANALYSIS_QUEUE, MENU, SONGS, SONGS_META } from '@/shared/query-keys';
-import type { LibraryMenuFilters } from '@/types/LibraryMenuFilters';
 import type { Song } from '@/types/Song';
 import type { SongsStore } from '@/types/SongsStore';
+
+import { useLibraryMenuFilters } from './use-library-menu-filters';
 
 enum BulkActionKind {
   Queued,
@@ -41,24 +40,9 @@ const withoutAnalysisCache = (song: Song): Song => ({
 
 export const useAnalysis = () => {
   const queryClient = useQueryClient();
-  const { artist, album, genre, playlist, folder, query, status, transcript_source, source_id } =
-    useLibraryFilter();
-  const { search } = useSearch();
+  const filters = useLibraryMenuFilters();
 
   return useMemo(() => {
-    const currentFilters = (): LibraryMenuFilters => ({
-      artist,
-      album,
-      genre,
-      playlist,
-      folder,
-      query,
-      status,
-      transcript_source,
-      source_id,
-      search: search || null,
-    });
-
     const invalidateQueue = () => {
       void queryClient.invalidateQueries({ queryKey: ANALYSIS_QUEUE });
     };
@@ -133,7 +117,7 @@ export const useAnalysis = () => {
       };
 
     const one = (fileHash: string) => songsByHashes([fileHash]);
-    const filtered = () => songsByFilter(currentFilters());
+    const filtered = () => songsByFilter(filters);
 
     return {
       enqueueOne: wrap((fileHash: string) => enqueue(one(fileHash)), invalidateQueue),
@@ -201,17 +185,5 @@ export const useAnalysis = () => {
         invalidateSongs,
       ),
     };
-  }, [
-    queryClient,
-    artist,
-    album,
-    genre,
-    playlist,
-    folder,
-    query,
-    status,
-    transcript_source,
-    source_id,
-    search,
-  ]);
+  }, [queryClient, filters]);
 };

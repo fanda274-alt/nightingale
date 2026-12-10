@@ -1,4 +1,4 @@
-import { Grid2X2Icon, ListIcon, ListMusicIcon } from 'lucide-react';
+import { Grid2X2Icon, ListChecksIcon, ListIcon, ListMusicIcon } from 'lucide-react';
 import { useRef } from 'react';
 
 import { useLibraryFilter } from '@/features/menu/hooks/use-library-filter';
@@ -31,6 +31,8 @@ type LibraryToolbarProps = {
   onOpenQueue: () => void;
   onViewChange: (view: SongListView) => void;
   isSavingView?: boolean;
+  picking: boolean;
+  onTogglePicking: () => void;
 };
 
 export const LibraryToolbar = ({
@@ -39,6 +41,8 @@ export const LibraryToolbar = ({
   onOpenQueue,
   onViewChange,
   isSavingView,
+  picking,
+  onTogglePicking,
 }: LibraryToolbarProps) => {
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const { search, setSearch } = useSearch();
@@ -137,6 +141,16 @@ export const LibraryToolbar = ({
               {queueCount}
             </span>
           ) : null}
+        </Button>
+        <Button
+          variant={picking ? 'secondary' : 'outline'}
+          size="icon"
+          onClick={onTogglePicking}
+          aria-label={t('library.songPack.pickSongs')}
+          aria-pressed={picking}
+          title={t('library.songPack.pickSongs')}
+        >
+          <ListChecksIcon />
         </Button>
         <BulkActionsMenu />
         <fieldset

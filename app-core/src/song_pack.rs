@@ -45,6 +45,7 @@ pub enum SongPackSkipReason {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct SongPackSkip {
+    pub file_hash: String,
     pub title: String,
     pub artist: String,
     pub reason: SongPackSkipReason,
@@ -374,6 +375,7 @@ fn pick_songs(hashes: &[String]) -> Result<(Vec<Song>, Vec<SongPackSkip>), Night
 
 fn skip(song: &Song, reason: SongPackSkipReason) -> SongPackSkip {
     SongPackSkip {
+        file_hash: song.file_hash.clone(),
         title: song.title.clone(),
         artist: song.artist.clone(),
         reason,

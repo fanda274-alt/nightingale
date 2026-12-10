@@ -20,6 +20,7 @@ type SongTableProps = {
   onSort: (column: SongSortColumn) => void;
   getItemProps: (song: Song, index: number) => SongItemProps;
   actions: SongListActions;
+  picking: boolean;
 };
 
 type SongTableHeaderProps = {
@@ -91,6 +92,7 @@ export const SongTable = ({
   onSort,
   getItemProps,
   actions,
+  picking,
 }: SongTableProps) => {
   const bestScores = useBestScoresBySongForActiveProfile();
   const { data: config } = useConfig();
@@ -103,6 +105,11 @@ export const SongTable = ({
     <table className="w-full border-separate border-spacing-0 text-xs">
       <thead className="song-table-header">
         <tr className="text-left text-muted-foreground">
+          {picking ? (
+            <th className="w-9 px-2 py-2 font-medium">
+              <span className="sr-only">{t('library.songPack.pickSongs')}</span>
+            </th>
+          ) : null}
           {columns.map((column) => (
             <SongTableHeader
               key={column.id}

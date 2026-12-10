@@ -22,3 +22,4 @@ export const MIC_DEVICES = ['mic-devices'];
 export const REMOTE_MICROPHONES = ['remote-microphones'];
 export const REMOTE_LANGUAGE = ['remote-language'];
 export const SONG_FINDER_STATUS = ['song-finder-status'];
+export const SONG_PACK_ESTIMATE = ['song-pack-estimate'];

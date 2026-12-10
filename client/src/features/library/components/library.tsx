@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { PlaybackQueueEntry } from '@/bridge/playback-queue';
+import { useSongPicks } from '@/features/library/hooks/use-song-picks';
 import { useAnalysisQueue, useSongs } from '@/features/library/queries/use-songs';
 import { useLibraryFilter } from '@/features/menu/hooks/use-library-filter';
 import { useSearch } from '@/features/menu/hooks/use-search';
@@ -24,6 +25,7 @@ import { LibraryToolbar, type SongListView } from './library-toolbar';
 import { SongDetailsSidebar } from './song-details/song-details-sidebar';
 import { SongList } from './song-list/song-list';
 import type { SongItemProps } from './song-list/types';
+import { PickBar } from './song-pack/pick-bar';
 import { songKey } from './song/song-key';
 
 const hasFilters = (values: readonly unknown[]): boolean =>
@@ -92,6 +94,8 @@ export const Library = () => {
     useLibraryFilter();
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } = useSongs();
   const [queueOpen, setQueueOpen] = useState(false);
+  const picks = useSongPicks();
+  const picksRef = useLatestRef(picks);
   const view: SongListView = config?.song_list_view === 'grid' ? 'grid' : 'table';
   const sort = songListSort(config);
   const songs = useMemo(() => data?.pages.flatMap((page) => page.processed) ?? [], [data]);
@@ -134,6 +138,10 @@ export const Library = () => {
       if (!song) {
         return;
       }
+      if (picksRef.current.active) {
+        picksRef.current.toggle(song.file_hash);
+        return;
+      }
 
       setQueueOpen(false);
       setSelectedSong(song);
@@ -141,7 +149,7 @@ export const Library = () => {
     return () => {
       actions.onConfirmSong = null;
     };
-  }, [actionsRef, setSelectedSong, songsRef]);
+  }, [actionsRef, picksRef, setSelectedSong, songsRef]);
 
   useEffect(() => {
     const element = sentinelRef.current;
@@ -185,6 +193,17 @@ export const Library = () => {
     setQueueOpen(true);
     setFocus((previous) => ({ ...previous, active: true, panel: 'songDetails' }));
   };
+  const togglePicking = () => {
+    if (picks.active) {
+      picks.stop();
+      return;
+    }
+    setQueueOpen(false);
+    setSelectedSong(null);
+    picks.start();
+  };
+  const pickSong = picks.toggle;
+  const togglePick = useCallback((song: Song) => pickSong(song.file_hash), [pickSong]);
   const sortSongs = (column: SongSortColumn) => {
     saveConfig({ song_list_sort: nextSongSort(sort, column) });
   };
@@ -195,7 +214,9 @@ export const Library = () => {
     index,
     isSelected: selectedKey === songKey(song),
     isFocused: isSongListActive && !focus.actionsFocused && focus.songIndex === index,
-    onSelect: selectSong,
+    picking: picks.active,
+    picked: picks.picked.has(song.file_hash),
+    onSelect: picks.active ? togglePick : selectSong,
   });
 
   return (
@@ -212,6 +233,8 @@ export const Library = () => {
           isSavingView={isSavingConfig}
           onOpenQueue={openQueue}
           onViewChange={(nextView) => saveConfig({ song_list_view: nextView })}
+          picking={picks.active}
+          onTogglePicking={togglePicking}
         />
         <Separator />
         <LibraryProgress />
@@ -223,10 +246,12 @@ export const Library = () => {
           loading={isLoading}
           filtered={hasActiveFilter}
           getItemProps={getItemProps}
+          picking={picks.active}
           setScrollContainer={setScrollContainer}
           sentinelRef={sentinelRef}
           onSort={sortSongs}
         />
+        <PickBar picks={picks} />
       </main>
 
       <SongSidePanel

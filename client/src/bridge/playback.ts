@@ -99,7 +99,7 @@ export const webPlaybackAdapter: PlaybackAdapter = {
 
 export const playbackAdapter: PlaybackAdapter = isTauri ? tauriPlaybackAdapter : webPlaybackAdapter;
 
-const downloadWebExport = (path: string): void => {
+export const downloadWebExport = (path: string): void => {
   const anchor = document.createElement('a');
   anchor.href = `${webToMediaUrl(path)}&download=true`;
   anchor.download = path.split(/[/\\]/).pop() ?? 'song.nge';

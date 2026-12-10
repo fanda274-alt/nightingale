@@ -7,6 +7,8 @@ export type SongItemProps = {
   index: number;
   isFocused: boolean;
   isSelected: boolean;
+  picking: boolean;
+  picked: boolean;
   onSelect: (song: Song) => void;
 };
 

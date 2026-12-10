@@ -25,6 +25,7 @@ type SongListProps = {
   loading: boolean;
   filtered: boolean;
   getItemProps: (song: Song, index: number) => SongItemProps;
+  picking: boolean;
   setScrollContainer: (element: HTMLElement | null) => void;
   sentinelRef: RefObject<HTMLDivElement | null>;
   onSort: (column: SongSortColumn) => void;
@@ -38,6 +39,7 @@ export const SongList = ({
   loading,
   filtered,
   getItemProps,
+  picking,
   setScrollContainer,
   sentinelRef,
   onSort,
@@ -104,6 +106,7 @@ export const SongList = ({
             onSort={onSort}
             getItemProps={getItemProps}
             actions={actions}
+            picking={picking}
           />
         ) : (
           <SongGrid songs={songs} getItemProps={getItemProps} actions={actions} />
