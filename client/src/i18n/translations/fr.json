@@ -178,6 +178,7 @@
   "library.songList.viewDetailsLabel": "Voir les détails de {{title}}",
   "library.songStatus.aiAligned": "Aligné par IA",
   "library.songStatus.aiTranscribed": "Transcrit par IA",
+  "library.songStatus.karaokeVideo": "Vidéo karaoké",
   "library.songStatus.analyzing": "Analyse à {{progress}} %",
   "library.songStatus.copyFailureLog": "Copier le journal d'analyse",
   "library.songStatus.copyFailureLogFailed": "Impossible de copier le journal d'analyse",

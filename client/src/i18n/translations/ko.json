@@ -178,6 +178,7 @@
   "library.songList.viewDetailsLabel": "{{title}} 정보 보기",
   "library.songStatus.aiAligned": "AI 타이밍",
   "library.songStatus.aiTranscribed": "AI 받아쓰기",
+  "library.songStatus.karaokeVideo": "노래방 영상",
   "library.songStatus.analyzing": "분석 중 {{progress}}%",
   "library.songStatus.copyFailureLog": "분석 기록 복사",
   "library.songStatus.copyFailureLogFailed": "분석 기록을 복사하지 못했어요",

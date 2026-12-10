@@ -117,6 +117,7 @@ export const LibraryToolbar = ({
             <SelectItem value="generated">{t('library.libraryToolbar.generated')}</SelectItem>
             <SelectItem value="lyrics">{t('library.libraryToolbar.aiAligned')}</SelectItem>
             <SelectItem value="lrc">LRC</SelectItem>
+            <SelectItem value="karaoke">{t('library.songStatus.karaokeVideo')}</SelectItem>
           </SelectGroup>
         </SelectContent>
       </Select>

@@ -178,6 +178,7 @@
   "library.songList.viewDetailsLabel": "Details für {{title}} anzeigen",
   "library.songStatus.aiAligned": "KI-ausgerichtet",
   "library.songStatus.aiTranscribed": "KI-transkribiert",
+  "library.songStatus.karaokeVideo": "Karaokevideo",
   "library.songStatus.analyzing": "Analyse {{progress}} %",
   "library.songStatus.copyFailureLog": "Analyselog kopieren",
   "library.songStatus.copyFailureLogFailed": "Analyselog konnte nicht kopiert werden",

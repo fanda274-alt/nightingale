@@ -74,7 +74,8 @@ export function buildActionGroups({
 }: BuildActionGroupsParams): ActionItemProps[][] {
   const groups: ActionItemProps[][] = [];
 
-  const supportsProvideLyrics = song.transcript_source !== 'Usdx';
+  const supportsProvideLyrics =
+    song.transcript_source !== 'Usdx' && song.transcript_source !== 'Karaoke';
   const { canExport, canViewLyrics } = bundleActionCaps(song, status);
 
   if (status.isReady !== true) {

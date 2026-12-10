@@ -41,7 +41,8 @@ function deriveAnalysisCaps(
   }
   return {
     supportsShifts: song.is_analyzed && song.transcript_source !== 'Usdx' && !keyPending,
-    supportsAnalysisActions: isReady && song.transcript_source !== 'Usdx',
+    supportsAnalysisActions:
+      isReady && song.transcript_source !== 'Usdx' && song.transcript_source !== 'Karaoke',
   };
 }
 
@@ -82,11 +83,14 @@ export const SongDetailsSidebar = ({ song, queueStatus, onClose }: SongDetailsSi
 
   const status = getSongStatusInfo(song.is_analyzed, queueStatus);
   const analysisBusy = queueStatus === 'Queued' || Boolean(status.isAnalyzing);
-  // LRC songs played over the original mix are playable immediately while their
-  // key is still being detected off-queue. Until the key lands, treat the
-  // key/tempo section as pending rather than showing controls.
+  // LRC songs and karaoke videos played over the original mix are playable
+  // immediately while their key is still being detected off-queue. Until the key
+  // lands, treat the key/tempo section as pending rather than showing controls.
   const keyPending =
-    song.is_analyzed && song.transcript_source === 'Lrc' && song.no_stems && song.key === null;
+    song.is_analyzed &&
+    (song.transcript_source === 'Lrc' || song.transcript_source === 'Karaoke') &&
+    song.no_stems &&
+    song.key === null;
   const { supportsShifts, supportsAnalysisActions } = deriveAnalysisCaps(
     song,
     status.isReady === true,

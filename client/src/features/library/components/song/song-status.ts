@@ -22,6 +22,9 @@ export function formatTranscriptSource(source: Song['transcript_source']): strin
   if (source === 'Lrc') {
     return 'LRC';
   }
+  if (source === 'Karaoke') {
+    return t('library.songStatus.karaokeVideo');
+  }
   return t('library.songStatus.aiTranscribed');
 }
 
