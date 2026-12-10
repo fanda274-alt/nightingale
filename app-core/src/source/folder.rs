@@ -22,7 +22,7 @@ const AUDIO_EXTENSIONS: &[&str] = &[
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "avi", "webm", "mov", "m4v"];
 
 #[derive(Debug, Clone, Copy)]
-enum MediaKind {
+pub(crate) enum MediaKind {
     Audio,
     Video,
     Usdx,
@@ -128,7 +128,7 @@ impl MediaSource for FolderSource {
     }
 }
 
-fn classify_media_file(path: &Path) -> Option<MediaKind> {
+pub(crate) fn classify_media_file(path: &Path) -> Option<MediaKind> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())

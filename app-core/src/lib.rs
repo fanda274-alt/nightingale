@@ -20,6 +20,7 @@ mod secret;
 mod song;
 mod song_export;
 mod song_finder;
+mod song_pack;
 mod source;
 mod usdx;
 mod vendor;
@@ -74,6 +75,10 @@ pub use song_finder::{
     song_finder_add_batch, song_finder_clear_finished, song_finder_prepare, song_finder_recognize,
     song_finder_remove, song_finder_replace, song_finder_retry, song_finder_search,
     song_finder_set_folder, song_finder_set_preferences, song_finder_status,
+};
+pub use song_pack::{
+    SongPackEstimate, SongPackExportResult, SongPackPhase, SongPackProgress, SongPackSkip,
+    SongPackSkipReason, estimate_song_pack, export_song_pack, list_song_hashes,
 };
 pub use source::{
     JellyfinAuth, JellyfinSource, MediaSource, NavidromeAuth, NavidromeSource, PlexAuth,

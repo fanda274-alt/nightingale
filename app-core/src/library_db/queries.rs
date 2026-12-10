@@ -471,6 +471,12 @@ fn iter_file_hashes_filtered(
     })
 }
 
+pub(crate) fn iter_file_hashes_matching(
+    filters: &LibraryMenuFilters,
+) -> Result<Vec<String>, NightingaleError> {
+    iter_file_hashes_filtered(filters, ExtraFilter::None)
+}
+
 pub(crate) fn iter_file_hashes_filtered_not_analyzed(
     filters: &LibraryMenuFilters,
 ) -> Result<Vec<String>, NightingaleError> {

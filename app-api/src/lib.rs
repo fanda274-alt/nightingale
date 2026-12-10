@@ -1020,6 +1020,56 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
             .map_err(|error| ApiError::bad_request(error.to_string()))?;
             Ok(Value::String(path.to_string_lossy().into_owned()))
         }
+        "list_song_hashes" => {
+            #[derive(Deserialize)]
+            struct Args {
+                filters: app_core::LibraryMenuFilters,
+            }
+            let args: Args = deserialize(payload)?;
+            let hashes =
+                tokio::task::spawn_blocking(move || app_core::list_song_hashes(&args.filters))
+                    .await
+                    .map_err(blocking_task_err)?
+                    .map_err(|error| ApiError::bad_request(error.to_string()))?;
+            Ok(serde_json::to_value(hashes).map_err(serde_err)?)
+        }
+        "estimate_song_pack" => {
+            #[derive(Deserialize)]
+            struct Args {
+                hashes: Vec<String>,
+            }
+            let args: Args = deserialize(payload)?;
+            let estimate =
+                tokio::task::spawn_blocking(move || app_core::estimate_song_pack(&args.hashes))
+                    .await
+                    .map_err(blocking_task_err)?
+                    .map_err(|error| ApiError::bad_request(error.to_string()))?;
+            Ok(serde_json::to_value(estimate).map_err(serde_err)?)
+        }
+        "export_song_pack" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                hashes: Vec<String>,
+                file_name: String,
+                #[serde(default)]
+                dest_dir: Option<String>,
+            }
+            let args: Args = deserialize(payload)?;
+            let dest_dir = state
+                .runtime
+                .resolve_export_directory(args.dest_dir.as_deref().map(Path::new))
+                .map_err(ApiError::bad_request)?;
+            let result = tokio::task::spawn_blocking(move || {
+                app_core::export_song_pack(&args.hashes, &dest_dir, &args.file_name, &|progress| {
+                    events.emit("song-pack-progress", &progress);
+                })
+            })
+            .await
+            .map_err(blocking_task_err)?
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+            Ok(serde_json::to_value(result).map_err(serde_err)?)
+        }
         "fetch_pixabay_videos" => fetch_pixabay_videos_cmd(events, payload),
 
         // ── Vendor ───────────────────────────────────────────────────────

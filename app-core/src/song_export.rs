@@ -8,7 +8,7 @@ use crate::nge_format::write_nge;
 use crate::playback::is_mp4_compatible_source;
 use crate::song::{NgeSongMeta, Song, compute_file_hash};
 
-fn resolve_stem_files(song: &Song, cache: &CacheDir) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn resolve_stem_files(song: &Song, cache: &CacheDir) -> Option<(PathBuf, PathBuf)> {
     let hash = &song.file_hash;
     if let Some(key) = song.key.as_deref() {
         let instrumental = cache.variant_instrumental_path(hash, key, 1.0);
