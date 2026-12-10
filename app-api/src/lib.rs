@@ -1070,6 +1070,22 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
             .map_err(|error| ApiError::bad_request(error.to_string()))?;
             Ok(serde_json::to_value(result).map_err(serde_err)?)
         }
+        "import_song_pack" => {
+            #[derive(Deserialize)]
+            struct Args {
+                path: String,
+            }
+            let args: Args = deserialize(payload)?;
+            let result = tokio::task::spawn_blocking(move || {
+                app_core::import_song_pack(Path::new(&args.path), &|progress| {
+                    events.emit("song-pack-progress", &progress);
+                })
+            })
+            .await
+            .map_err(blocking_task_err)?
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+            Ok(serde_json::to_value(result).map_err(serde_err)?)
+        }
         "fetch_pixabay_videos" => fetch_pixabay_videos_cmd(events, payload),
 
         // ── Vendor ───────────────────────────────────────────────────────

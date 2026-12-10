@@ -63,7 +63,7 @@ fn legacy_folder() -> Option<PathBuf> {
     (!folder.is_empty()).then(|| PathBuf::from(folder))
 }
 
-fn folder_source() -> Option<(String, PathBuf)> {
+pub(crate) fn folder_source() -> Option<(String, PathBuf)> {
     AppConfig::load()
         .library_sources
         .into_iter()

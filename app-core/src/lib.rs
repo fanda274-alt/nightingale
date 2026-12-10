@@ -77,8 +77,9 @@ pub use song_finder::{
     song_finder_set_folder, song_finder_set_preferences, song_finder_status,
 };
 pub use song_pack::{
-    SongPackEstimate, SongPackExportResult, SongPackPhase, SongPackProgress, SongPackSkip,
-    SongPackSkipReason, estimate_song_pack, export_song_pack, list_song_hashes,
+    SongPackEstimate, SongPackExportResult, SongPackFailure, SongPackImportResult, SongPackPhase,
+    SongPackProgress, SongPackSkip, SongPackSkipReason, estimate_song_pack, export_song_pack,
+    import_song_pack, list_song_hashes,
 };
 pub use source::{
     JellyfinAuth, JellyfinSource, MediaSource, NavidromeAuth, NavidromeSource, PlexAuth,

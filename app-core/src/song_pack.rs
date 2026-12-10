@@ -9,21 +9,25 @@ use tracing::info;
 use ts_rs::TS;
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::cache::CacheDir;
 use crate::error::NightingaleError;
 use crate::library_db;
 use crate::library_model::LibraryMenuFilters;
-use crate::song::{Song, compute_file_hash};
+use crate::song::{Song, build_nge_song, build_song, compute_file_hash};
 use crate::song_export::resolve_stem_files;
-use crate::source::folder::{MediaKind, classify_media_file};
+use crate::source::folder::{AUDIO_EXTENSIONS, MediaKind, VIDEO_EXTENSIONS, classify_media_file};
 
 const PACK_EXTENSION: &str = "ngepack";
 const PACK_VERSION: u32 = 1;
 const MANIFEST_NAME: &str = "manifest.json";
 const MAX_FILE_STEM_CHARS: usize = 80;
 const COPY_BUFFER_BYTES: usize = 256 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_PACK_SONGS: usize = 5000;
+const MAX_SONG_ENTRIES: usize = 6;
+const MAX_MEDIA_NAME_CHARS: usize = 120;
 
 static PACK_BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -85,7 +89,24 @@ pub struct SongPackProgress {
     pub title: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SongPackFailure {
+    pub title: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SongPackImportResult {
+    pub imported: Vec<String>,
+    pub existing: Vec<String>,
+    pub failed: Vec<SongPackFailure>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum PackEntryKind {
     Media,
@@ -120,6 +141,32 @@ struct PackSong {
 struct PackManifest {
     version: u32,
     songs: Vec<PackSong>,
+}
+
+impl PackEntryKind {
+    fn stem(self) -> &'static str {
+        match self {
+            Self::Media => "media",
+            Self::Transcript => "transcript",
+            Self::Lyrics => "lyrics",
+            Self::Instrumental => "instrumental",
+            Self::Vocals => "vocals",
+            Self::PlayableVideo => "playable_video",
+        }
+    }
+
+    fn allows_extension(self, extension: &str) -> bool {
+        match self {
+            Self::Media => {
+                extension == "nge"
+                    || AUDIO_EXTENSIONS.contains(&extension)
+                    || VIDEO_EXTENSIONS.contains(&extension)
+            }
+            Self::Transcript | Self::Lyrics => extension == "json",
+            Self::Instrumental | Self::Vocals => matches!(extension, "mp3" | "ogg"),
+            Self::PlayableVideo => extension == "mp4",
+        }
+    }
 }
 
 struct PackGuard;
@@ -210,6 +257,76 @@ pub fn export_song_pack(
         bytes: written.bytes,
         skipped,
     })
+}
+
+pub fn import_song_pack(
+    path: &Path,
+    progress: &dyn Fn(SongPackProgress),
+) -> Result<SongPackImportResult, NightingaleError> {
+    let _guard = PackGuard::acquire()?;
+    let (mut archive, manifest) = open_pack(path).map_err(|error| {
+        tracing::warn!("[song-pack] Rejected a pack: {error}");
+        NightingaleError::Other("pack_invalid".into())
+    })?;
+    let (folder, source_id) =
+        crate::song_finder::import_folder().map_err(NightingaleError::Other)?;
+    let cache = CacheDir::new();
+    let total = manifest.songs.len();
+    let mut result = SongPackImportResult::default();
+
+    for (index, song) in manifest.songs.iter().enumerate() {
+        progress(SongPackProgress {
+            phase: SongPackPhase::Import,
+            done: index,
+            total,
+            title: song.title.clone(),
+        });
+        let mut created = Vec::new();
+        let outcome = library_db::load_song_by_hash(&song.file_hash).and_then(|existing| {
+            if existing.is_some() {
+                return Ok(false);
+            }
+            import_song(
+                &mut archive,
+                song,
+                &cache,
+                &folder,
+                source_id.as_deref(),
+                &mut created,
+            )?;
+            Ok(true)
+        });
+        match outcome {
+            Ok(true) => result.imported.push(song.title.clone()),
+            Ok(false) => result.existing.push(song.title.clone()),
+            Err(error) => {
+                for path in created.iter().rev() {
+                    let _ = std::fs::remove_file(path);
+                }
+                result.failed.push(SongPackFailure {
+                    title: song.title.clone(),
+                    message: error.to_string(),
+                });
+            }
+        }
+    }
+
+    progress(SongPackProgress {
+        phase: SongPackPhase::Import,
+        done: total,
+        total,
+        title: String::new(),
+    });
+    info!(
+        "[song-pack] Imported {}, already had {}, failed {}",
+        result.imported.len(),
+        result.existing.len(),
+        result.failed.len()
+    );
+    if !result.imported.is_empty() {
+        crate::analyzer::resume_key_detection();
+    }
+    Ok(result)
 }
 
 fn pick_songs(hashes: &[String]) -> Result<(Vec<Song>, Vec<SongPackSkip>), NightingaleError> {
@@ -372,7 +489,7 @@ fn write_pack(
                 .large_file(length >= u64::from(u32::MAX));
             zip.start_file(format!("songs/{}/{}", song.file_hash, source.name), options)
                 .map_err(zip_error)?;
-            let (copied, blake3) = copy_hashed(&source.path, &mut zip)?;
+            let (copied, blake3) = copy_hashed(&mut File::open(&source.path)?, &mut zip)?;
             if copied != length || (source.kind == PackEntryKind::Media && blake3 != song.file_hash)
             {
                 return Err(NightingaleError::Other(format!(
@@ -422,13 +539,15 @@ fn write_pack(
     })
 }
 
-fn copy_hashed(path: &Path, writer: &mut dyn Write) -> Result<(u64, String), std::io::Error> {
-    let mut file = File::open(path)?;
+fn copy_hashed(
+    reader: &mut dyn Read,
+    writer: &mut dyn Write,
+) -> Result<(u64, String), std::io::Error> {
     let mut hasher = blake3::Hasher::new();
     let mut buffer = vec![0; COPY_BUFFER_BYTES];
     let mut copied = 0;
     loop {
-        let count = file.read(&mut buffer)?;
+        let count = reader.read(&mut buffer)?;
         if count == 0 {
             break;
         }
@@ -499,6 +618,230 @@ fn available_pack_path(dir: &Path, stem: &str) -> PathBuf {
     let mut counter = 2;
     while candidate.exists() {
         candidate = dir.join(format!("{stem} ({counter}).{PACK_EXTENSION}"));
+        counter += 1;
+    }
+    candidate
+}
+
+fn open_pack(path: &Path) -> Result<(ZipArchive<File>, PackManifest), NightingaleError> {
+    let is_pack = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(PACK_EXTENSION));
+    if !is_pack || !path.is_file() {
+        return Err(NightingaleError::Other("not a .ngepack file".into()));
+    }
+
+    let mut archive = ZipArchive::new(File::open(path)?).map_err(zip_error)?;
+    let mut bytes = Vec::new();
+    {
+        let entry = archive.by_name(MANIFEST_NAME).map_err(zip_error)?;
+        if entry.size() > MAX_MANIFEST_BYTES {
+            return Err(NightingaleError::Other("manifest is too large".into()));
+        }
+        entry.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes)?;
+    }
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(NightingaleError::Other("manifest is too large".into()));
+    }
+    let manifest: PackManifest = serde_json::from_slice(&bytes)?;
+    validate_manifest(&manifest, &mut archive)?;
+    Ok((archive, manifest))
+}
+
+fn is_short_hash(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn invalid(message: impl Into<String>) -> NightingaleError {
+    NightingaleError::Other(message.into())
+}
+
+fn validate_manifest(
+    manifest: &PackManifest,
+    archive: &mut ZipArchive<File>,
+) -> Result<(), NightingaleError> {
+    if manifest.version != PACK_VERSION {
+        return Err(invalid("unsupported pack version"));
+    }
+    if manifest.songs.is_empty() || manifest.songs.len() > MAX_PACK_SONGS {
+        return Err(invalid("song count out of range"));
+    }
+
+    let mut hashes = HashSet::new();
+    for song in &manifest.songs {
+        if !is_short_hash(&song.file_hash) || !hashes.insert(song.file_hash.as_str()) {
+            return Err(invalid("invalid or duplicate song hash"));
+        }
+        if song.entries.is_empty() || song.entries.len() > MAX_SONG_ENTRIES {
+            return Err(invalid("entry count out of range"));
+        }
+
+        let mut kinds = HashSet::new();
+        for entry in &song.entries {
+            if !kinds.insert(entry.kind) {
+                return Err(invalid("duplicate entry kind"));
+            }
+            let allowed_name = entry
+                .name
+                .strip_prefix(entry.kind.stem())
+                .and_then(|rest| rest.strip_prefix('.'))
+                .is_some_and(|extension| entry.kind.allows_extension(extension));
+            if !allowed_name {
+                return Err(invalid("entry name is not allowed"));
+            }
+            if !is_short_hash(&entry.blake3) {
+                return Err(invalid("invalid entry hash"));
+            }
+            if entry.kind == PackEntryKind::Media && entry.blake3 != song.file_hash {
+                return Err(invalid("media does not match the song hash"));
+            }
+            let stored = archive
+                .by_name(&format!("songs/{}/{}", song.file_hash, entry.name))
+                .map_err(zip_error)?;
+            if stored.size() != entry.length {
+                return Err(invalid("entry length does not match"));
+            }
+        }
+        if !kinds.contains(&PackEntryKind::Media) {
+            return Err(invalid("song has no media"));
+        }
+    }
+    Ok(())
+}
+
+fn entry_extension(entry: &PackEntry) -> &str {
+    entry
+        .name
+        .rsplit_once('.')
+        .map_or("", |(_, extension)| extension)
+}
+
+fn cache_destination(cache: &CacheDir, hash: &str, entry: &PackEntry) -> Option<PathBuf> {
+    let legacy = entry_extension(entry) == "ogg";
+    match entry.kind {
+        PackEntryKind::Media => None,
+        PackEntryKind::Transcript => Some(cache.transcript_path(hash)),
+        PackEntryKind::Lyrics => Some(cache.lyrics_path(hash)),
+        PackEntryKind::Instrumental if legacy => Some(cache.legacy_instrumental_path(hash)),
+        PackEntryKind::Instrumental => Some(cache.instrumental_path(hash)),
+        PackEntryKind::Vocals if legacy => Some(cache.legacy_vocals_path(hash)),
+        PackEntryKind::Vocals => Some(cache.vocals_path(hash)),
+        PackEntryKind::PlayableVideo => Some(cache.playable_video_path(hash)),
+    }
+}
+
+fn import_song(
+    archive: &mut ZipArchive<File>,
+    song: &PackSong,
+    cache: &CacheDir,
+    folder: &Path,
+    source_id: Option<&str>,
+    created: &mut Vec<PathBuf>,
+) -> Result<(), NightingaleError> {
+    let mut media = None;
+    for entry in &song.entries {
+        let Some(destination) = cache_destination(cache, &song.file_hash, entry) else {
+            media = Some(entry);
+            continue;
+        };
+        if destination.exists() {
+            continue;
+        }
+        extract_entry(archive, song, entry, &destination)?;
+        created.push(destination);
+    }
+    let media = media.ok_or_else(|| invalid("song has no media"))?;
+
+    std::fs::create_dir_all(folder)?;
+    let destination = available_media_path(folder, song, entry_extension(media));
+    extract_entry(archive, song, media, &destination)?;
+    created.push(destination.clone());
+
+    let mut built = match classify_media_file(&destination) {
+        Some(MediaKind::Nge) => build_nge_song(&destination, cache)?,
+        Some(MediaKind::Video) => build_song(&destination, cache, true)?,
+        Some(MediaKind::Audio) => build_song(&destination, cache, false)?,
+        Some(MediaKind::Usdx) | None => return Err(invalid("unsupported media file")),
+    };
+    if built.file_hash != song.file_hash {
+        return Err(invalid("media does not match the song hash"));
+    }
+    built.source_id = source_id.map(str::to_string);
+    library_db::insert_song(&built)
+}
+
+fn extract_entry(
+    archive: &mut ZipArchive<File>,
+    song: &PackSong,
+    entry: &PackEntry,
+    destination: &Path,
+) -> Result<(), NightingaleError> {
+    let temporary = PathBuf::from(format!("{}.part", destination.display()));
+    let written = (|| {
+        let mut stored = archive
+            .by_name(&format!("songs/{}/{}", song.file_hash, entry.name))
+            .map_err(zip_error)?;
+        let mut output = File::create(&temporary)?;
+        let (copied, blake3) = copy_hashed(&mut stored, &mut output)?;
+        output.sync_all()?;
+        drop(output);
+        if copied != entry.length || blake3 != entry.blake3 {
+            return Err(invalid("a file in the pack is damaged"));
+        }
+        std::fs::rename(&temporary, destination)?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
+}
+
+fn clean_name_part(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            let forbidden = matches!(
+                character,
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
+            );
+            if forbidden || character.is_control() {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect::<String>()
+        .trim_matches(|character: char| character.is_whitespace() || character == '.')
+        .to_string()
+}
+
+fn available_media_path(folder: &Path, song: &PackSong, extension: &str) -> PathBuf {
+    let original = song
+        .media_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
+    let original_stem = original.rsplit_once('.').map_or(original, |(stem, _)| stem);
+    let mut stem = clean_name_part(original_stem);
+    if stem.is_empty() {
+        stem = clean_name_part(&song.title);
+    }
+    if stem.is_empty() {
+        stem = "song".to_string();
+    }
+    let room = MAX_MEDIA_NAME_CHARS.saturating_sub(extension.chars().count() + 6);
+    let stem: String = stem.chars().take(room).collect();
+    let stem = stem.trim_end();
+
+    let mut candidate = folder.join(format!("{stem}.{extension}"));
+    let mut counter = 2;
+    while candidate.exists() || PathBuf::from(format!("{}.part", candidate.display())).exists() {
+        candidate = folder.join(format!("{stem} ({counter}).{extension}"));
         counter += 1;
     }
     candidate

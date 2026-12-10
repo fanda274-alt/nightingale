@@ -9,7 +9,7 @@ mod store;
 mod types;
 mod worker;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,8 @@ pub use types::{
 use dedupe::mark_already_have;
 use env::env_status;
 use library::{
-    AnalysisLookup, LibraryOps, RealLibrary, ensure_folder, remove_downloaded, validate_folder,
+    AnalysisLookup, LibraryOps, RealLibrary, ensure_folder, folder_source, remove_downloaded,
+    validate_folder,
 };
 use runner::{FinderRunner, PythonRunner, search_for_mode};
 use types::SongFinderStore;
@@ -281,6 +282,22 @@ pub fn song_finder_recognize(pcm16k_le: &[u8]) -> RecognizeResponse {
             error: Some(error),
         },
     }
+}
+
+/// The folder imported songs are written to, with the folder library's source
+/// id. Creates and registers `~/Music/노래방` when no folder library exists.
+pub(crate) fn import_folder() -> Result<(PathBuf, Option<String>), String> {
+    let mut store = lock_store();
+    let before = store.settings.clone();
+    let folder = ensure_folder(&mut store.settings)?;
+    if store.settings != before {
+        persist(&store);
+    }
+    drop(store);
+    Ok((
+        PathBuf::from(folder.path),
+        folder_source().map(|(id, _)| id),
+    ))
 }
 
 /// Saves a new download folder; it must be a folder inside the music folder.
