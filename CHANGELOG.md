@@ -26,6 +26,7 @@ below.
 - Songs now carry a genre, read from file tags or the source library (Jellyfin/Navidrome/Plex) when available. The library sidebar gets a new Genres section, and genre is a filter alongside artist and album.
 - A failed analysis status badge now opens the failure log so you can read and copy the details. The log shows the analyzer's own error output, including FFmpeg's message and a CUDA out-of-memory traceback, instead of a generic “CUDA out of memory”.
 - Settings has a new Log tab that shows the application log live, so you can watch what Nightingale is doing while a song is analyzed or an error happens. Self-hosted servers now also write `nightingale.log` to their data folder instead of logging to the container output only.
+- Move songs to another computer in one file. Pick songs in the library and export them as a single song pack, then import it on the other computer: songs arrive already analyzed, with their lyrics, separated vocals, and videos, and are ready to sing without analyzing again. Songs the other computer already has are skipped, and a brand-new install can import straight from its empty library.
 
 ### Improvements
 
@@ -47,6 +48,7 @@ below.
 - Transcription on machines without an NVIDIA GPU now loads Whisper in 8-bit instead of 32-bit, using about a quarter of the memory and analyzing several times faster.
 - The Whisper model and voice-activity detector are now released from the GPU as soon as transcription finishes, so forced alignment no longer runs out of memory and falls back to a slow CPU pass on mid-size GPUs.
 - Stem separation now actually uses the NVIDIA GPU on machines with an NVIDIA card, instead of silently falling back to CPU because two ONNX Runtime installs were clobbering each other.
+- `.nge` exports of songs that play over a music video or TJ karaoke video now include the video, so they play with it again after import.
 
 ## [1.4.1] - 2026-11-09
 
