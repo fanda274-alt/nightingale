@@ -266,7 +266,7 @@ pub fn get_audio_paths(file_hash: &str) -> AudioPaths {
     }
 }
 
-fn is_mp4_compatible_source(path: &Path) -> bool {
+pub(crate) fn is_mp4_compatible_source(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| {

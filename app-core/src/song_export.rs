@@ -5,6 +5,7 @@ use crate::config::AppConfig;
 use crate::error::NightingaleError;
 use crate::library_db;
 use crate::nge_format::write_nge;
+use crate::playback::is_mp4_compatible_source;
 use crate::song::{NgeSongMeta, Song, compute_file_hash};
 
 fn resolve_stem_files(song: &Song, cache: &CacheDir) -> Option<(PathBuf, PathBuf)> {
@@ -70,11 +71,17 @@ fn nge_entries(song: &Song, cache: &CacheDir) -> Result<Vec<(String, PathBuf)>, 
     for (name, path) in [
         ("transcript.json", cache.transcript_path(hash)),
         ("lyrics.json", cache.lyrics_path(hash)),
-        ("video.mp4", cache.playable_video_path(hash)),
     ] {
         if path.is_file() {
             entries.push((name.to_string(), path));
         }
+    }
+
+    let playable_video = cache.playable_video_path(hash);
+    if playable_video.is_file() {
+        entries.push(("video.mp4".to_string(), playable_video));
+    } else if song.is_video && is_mp4_compatible_source(&song.path) && song.path.is_file() {
+        entries.push(("video.mp4".to_string(), song.path.clone()));
     }
     Ok(entries)
 }
