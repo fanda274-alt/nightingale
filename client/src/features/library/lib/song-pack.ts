@@ -4,6 +4,9 @@ import type { SongPackSkipReason } from '@/types/SongPackSkipReason';
 /** A pack bigger than this does not fit on a FAT32 drive. */
 export const FAT32_MAX_FILE_BYTES = 4_294_967_295;
 
+/** The most songs one pack holds; import refuses bigger packs. */
+export const MAX_PACK_SONGS = 5000;
+
 const ERROR_KEYS = new Map<string, TranslationKey>([
   ['pack_busy', 'library.songPack.busy'],
   ['pack_file_too_large', 'library.songPack.fileTooLarge'],

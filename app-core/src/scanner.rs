@@ -170,26 +170,10 @@ pub fn reconcile_cache() -> Result<CacheReconcileSummary, String> {
         .filter(|hash| candidates.contains(*hash))
     {
         summary.matched += 1;
-        let meta = match try_read_transcript_meta(&cache, hash) {
-            Some(meta) if cache.transcript_exists(hash) => meta,
-            _ => {
-                warn!(
-                    "[scanner] Cached analysis for {hash} is incomplete; leaving song unanalyzed"
-                );
-                summary.skipped += 1;
-                continue;
-            }
-        };
-        let _ = library_db::analysis_queue_delete(hash);
-        if analyzer::update_song_analyzed(
-            hash,
-            true,
-            meta.language,
-            Some(meta.source),
-            meta.key,
-            Some(meta.tempo),
-        ) {
-            summary.updated += 1;
+        match adopt_cached_analysis(&cache, hash) {
+            None => summary.skipped += 1,
+            Some(true) => summary.updated += 1,
+            Some(false) => {}
         }
     }
 
@@ -198,6 +182,27 @@ pub fn reconcile_cache() -> Result<CacheReconcileSummary, String> {
         summary.matched, summary.updated, summary.skipped
     );
     Ok(summary)
+}
+
+/// Marks the library rows for `hash` analyzed from the analysis in the cache.
+/// `None` when that analysis is incomplete; otherwise whether a row changed.
+pub(crate) fn adopt_cached_analysis(cache: &CacheDir, hash: &str) -> Option<bool> {
+    let meta = match try_read_transcript_meta(cache, hash) {
+        Some(meta) if cache.transcript_exists(hash) => meta,
+        _ => {
+            warn!("[scanner] Cached analysis for {hash} is incomplete; leaving song unanalyzed");
+            return None;
+        }
+    };
+    let _ = library_db::analysis_queue_delete(hash);
+    Some(analyzer::update_song_analyzed(
+        hash,
+        true,
+        meta.language,
+        Some(meta.source),
+        meta.key,
+        Some(meta.tempo),
+    ))
 }
 
 /// Song hashes that have a base transcript in the cache, read from file names

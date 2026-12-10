@@ -26,7 +26,7 @@ below.
 - Songs now carry a genre, read from file tags or the source library (Jellyfin/Navidrome/Plex) when available. The library sidebar gets a new Genres section, and genre is a filter alongside artist and album.
 - A failed analysis status badge now opens the failure log so you can read and copy the details. The log shows the analyzer's own error output, including FFmpeg's message and a CUDA out-of-memory traceback, instead of a generic “CUDA out of memory”.
 - Settings has a new Log tab that shows the application log live, so you can watch what Nightingale is doing while a song is analyzed or an error happens. Self-hosted servers now also write `nightingale.log` to their data folder instead of logging to the container output only.
-- Move songs to another computer in one file. Pick songs in the library and export them as a single song pack, then import it on the other computer: songs arrive already analyzed, with their lyrics, separated vocals, and videos, and are ready to sing without analyzing again. Songs the other computer already has are skipped, and a brand-new install can import straight from its empty library.
+- Move songs to another computer in one file. Pick songs in the library and export them as a single song pack, then import it on the other computer: songs arrive already analyzed, with their lyrics, separated vocals, and videos, and are ready to sing without analyzing again. Songs the other computer already has are skipped, songs it has but never analyzed get the analysis from the pack, and a brand-new install can import straight from its empty library.
 
 ### Improvements
 

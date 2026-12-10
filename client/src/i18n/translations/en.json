@@ -215,6 +215,8 @@
   "library.songPack.skippedItem": "{{title}} — {{reason}}",
   "library.songPack.summary.one": "{{count}} song · about {{size}}",
   "library.songPack.summary.other": "{{count}} songs · about {{size}}",
+  "library.songPack.tooMany.one": "You can export up to {{count}} song at a time",
+  "library.songPack.tooMany.other": "You can export up to {{count}} songs at a time",
   "library.songStatus.aiAligned": "AI aligned",
   "library.songStatus.aiTranscribed": "AI transcribed",
   "library.songStatus.karaokeVideo": "Karaoke video",

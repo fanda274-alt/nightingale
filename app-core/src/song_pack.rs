@@ -17,6 +17,7 @@ use crate::library_db;
 use crate::library_model::LibraryMenuFilters;
 use crate::song::{Song, build_nge_song, build_song, compute_file_hash};
 use crate::song_export::resolve_stem_files;
+use crate::song_finder::ImportFolder;
 use crate::source::folder::{AUDIO_EXTENSIONS, MediaKind, VIDEO_EXTENSIONS, classify_media_file};
 
 const PACK_EXTENSION: &str = "ngepack";
@@ -26,6 +27,7 @@ const MAX_FILE_STEM_CHARS: usize = 80;
 const COPY_BUFFER_BYTES: usize = 256 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PACK_SONGS: usize = 5000;
+const FAT32_LIMIT_MARGIN_BYTES: u64 = 1024 * 1024;
 const MAX_SONG_ENTRIES: usize = 6;
 const MAX_MEDIA_NAME_CHARS: usize = 120;
 
@@ -225,12 +227,15 @@ pub fn export_song_pack(
     progress: &dyn Fn(SongPackProgress),
 ) -> Result<SongPackExportResult, NightingaleError> {
     let _guard = PackGuard::acquire()?;
+    if hashes.iter().collect::<HashSet<_>>().len() > MAX_PACK_SONGS {
+        return Err(NightingaleError::Other("pack_too_many".into()));
+    }
     let (songs, mut skipped) = pick_songs(hashes)?;
     if songs.is_empty() {
         return Err(NightingaleError::Other("pack_empty".into()));
     }
 
-    std::fs::create_dir_all(dest_dir).map_err(|error| pack_write_error(error.into()))?;
+    std::fs::create_dir_all(dest_dir).map_err(|error| pack_write_error(error.into(), None))?;
     let path = available_pack_path(dest_dir, &sanitize_file_stem(file_name));
     let temporary = path.with_extension(format!("{PACK_EXTENSION}.part"));
     let written = write_pack(&temporary, &songs, &CacheDir::new(), progress)
@@ -238,7 +243,7 @@ pub fn export_song_pack(
             std::fs::rename(&temporary, &path)?;
             Ok(written)
         })
-        .map_err(pack_write_error);
+        .map_err(|error| pack_write_error(error, Some(&temporary)));
     let written = match written {
         Ok(written) => written,
         Err(error) => {
@@ -270,8 +275,7 @@ pub fn import_song_pack(
         tracing::warn!("[song-pack] Rejected a pack: {error}");
         NightingaleError::Other("pack_invalid".into())
     })?;
-    let (folder, source_id) =
-        crate::song_finder::import_folder().map_err(NightingaleError::Other)?;
+    let folder = crate::song_finder::import_folder().map_err(NightingaleError::Other)?;
     let cache = CacheDir::new();
     let total = manifest.songs.len();
     let mut result = SongPackImportResult::default();
@@ -284,20 +288,15 @@ pub fn import_song_pack(
             title: song.title.clone(),
         });
         let mut created = Vec::new();
-        let outcome = library_db::load_song_by_hash(&song.file_hash).and_then(|existing| {
-            if existing.is_some() {
-                return Ok(false);
-            }
-            import_song(
-                &mut archive,
-                song,
-                &cache,
-                &folder,
-                source_id.as_deref(),
-                &mut created,
-            )?;
-            Ok(true)
-        });
+        let outcome =
+            library_db::load_song_by_hash(&song.file_hash).and_then(|existing| match existing {
+                Some(existing) if existing.is_analyzed => Ok(false),
+                Some(_) => complete_song(&mut archive, song, &cache, &mut created),
+                None => {
+                    import_song(&mut archive, song, &cache, &folder, &mut created)?;
+                    Ok(true)
+                }
+            });
         match outcome {
             Ok(true) => result.imported.push(song.title.clone()),
             Ok(false) => result.existing.push(song.title.clone()),
@@ -328,9 +327,23 @@ pub fn import_song_pack(
     );
     if !result.imported.is_empty() {
         crate::analyzer::resume_key_detection();
-        crate::start_scan();
+        if folder.registered {
+            crate::start_scan();
+        } else {
+            refresh_song_count();
+        }
     }
     Ok(result)
+}
+
+/// Brings the library's song total in line with the rows an import added,
+/// without rescanning every source.
+fn refresh_song_count() {
+    let refreshed = library_db::read_library_meta()
+        .and_then(|(label, _)| library_db::update_library_meta(&label, library_db::count_songs()?));
+    if let Err(error) = refreshed {
+        tracing::warn!("[song-pack] Could not update the song count: {error}");
+    }
 }
 
 fn pick_songs(hashes: &[String]) -> Result<(Vec<Song>, Vec<SongPackSkip>), NightingaleError> {
@@ -570,9 +583,19 @@ fn zip_error(error: ZipError) -> NightingaleError {
     }
 }
 
-fn pack_write_error(error: NightingaleError) -> NightingaleError {
+/// Windows reports a FAT32 drive refusing a file past 4 GiB as a full disk, so
+/// a full disk with the pack at that size is the file size limit.
+fn pack_write_error(error: NightingaleError, partial: Option<&Path>) -> NightingaleError {
+    let at_fat32_limit = || {
+        partial
+            .and_then(|path| path.metadata().ok())
+            .is_some_and(|meta| meta.len() + FAT32_LIMIT_MARGIN_BYTES >= u64::from(u32::MAX))
+    };
     match &error {
         NightingaleError::Io(io) if io.kind() == ErrorKind::FileTooLarge => {
+            NightingaleError::Other("pack_file_too_large".into())
+        }
+        NightingaleError::Io(io) if io.kind() == ErrorKind::StorageFull && at_fat32_limit() => {
             NightingaleError::Other("pack_file_too_large".into())
         }
         NightingaleError::Io(io) if io.kind() == ErrorKind::StorageFull => {
@@ -739,14 +762,13 @@ fn cache_destination(cache: &CacheDir, hash: &str, entry: &PackEntry) -> Option<
     }
 }
 
-fn import_song(
+/// Writes the song's cache files that are not there yet and returns its media entry.
+fn extract_cache_entries<'a>(
     archive: &mut ZipArchive<File>,
-    song: &PackSong,
+    song: &'a PackSong,
     cache: &CacheDir,
-    folder: &Path,
-    source_id: Option<&str>,
     created: &mut Vec<PathBuf>,
-) -> Result<(), NightingaleError> {
+) -> Result<Option<&'a PackEntry>, NightingaleError> {
     let mut media = None;
     for entry in &song.entries {
         let Some(destination) = cache_destination(cache, &song.file_hash, entry) else {
@@ -759,10 +781,41 @@ fn import_song(
         extract_entry(archive, song, entry, &destination)?;
         created.push(destination);
     }
-    let media = media.ok_or_else(|| invalid("song has no media"))?;
+    Ok(media)
+}
 
-    std::fs::create_dir_all(folder)?;
-    let destination = available_media_path(folder, song, entry_extension(media));
+/// Brings the pack's analysis to a song the library has but has not analyzed.
+/// `false` when the pack carries no analysis for it.
+fn complete_song(
+    archive: &mut ZipArchive<File>,
+    song: &PackSong,
+    cache: &CacheDir,
+    created: &mut Vec<PathBuf>,
+) -> Result<bool, NightingaleError> {
+    if !song
+        .entries
+        .iter()
+        .any(|entry| entry.kind == PackEntryKind::Transcript)
+    {
+        return Ok(false);
+    }
+    extract_cache_entries(archive, song, cache, created)?;
+    crate::scanner::adopt_cached_analysis(cache, &song.file_hash)
+        .ok_or_else(|| invalid("the analysis in the pack is incomplete"))
+}
+
+fn import_song(
+    archive: &mut ZipArchive<File>,
+    song: &PackSong,
+    cache: &CacheDir,
+    folder: &ImportFolder,
+    created: &mut Vec<PathBuf>,
+) -> Result<(), NightingaleError> {
+    let media = extract_cache_entries(archive, song, cache, created)?
+        .ok_or_else(|| invalid("song has no media"))?;
+
+    std::fs::create_dir_all(&folder.path)?;
+    let destination = available_media_path(&folder.path, song, entry_extension(media))?;
     extract_entry(archive, song, media, &destination)?;
     created.push(destination.clone());
 
@@ -775,8 +828,14 @@ fn import_song(
     if built.file_hash != song.file_hash {
         return Err(invalid("media does not match the song hash"));
     }
-    built.source_id = source_id.map(str::to_string);
-    library_db::insert_song(&built)
+    built.source_id = folder.source_id.clone();
+    if library_db::insert_song(&built)? {
+        Ok(())
+    } else {
+        Err(NightingaleError::Other(
+            "the library already has a song at this file's path".into(),
+        ))
+    }
 }
 
 fn extract_entry(
@@ -825,7 +884,11 @@ fn clean_name_part(value: &str) -> String {
         .to_string()
 }
 
-fn available_media_path(folder: &Path, song: &PackSong, extension: &str) -> PathBuf {
+fn available_media_path(
+    folder: &Path,
+    song: &PackSong,
+    extension: &str,
+) -> Result<PathBuf, NightingaleError> {
     let original = song
         .media_name
         .rsplit(['/', '\\'])
@@ -843,11 +906,16 @@ fn available_media_path(folder: &Path, song: &PackSong, extension: &str) -> Path
     let stem: String = stem.chars().take(room).collect();
     let stem = stem.trim_end();
 
+    let taken = |candidate: &Path| -> Result<bool, NightingaleError> {
+        Ok(candidate.exists()
+            || PathBuf::from(format!("{}.part", candidate.display())).exists()
+            || library_db::song_path_exists(&candidate.to_string_lossy())?)
+    };
     let mut candidate = folder.join(format!("{stem}.{extension}"));
     let mut counter = 2;
-    while candidate.exists() || PathBuf::from(format!("{}.part", candidate.display())).exists() {
+    while taken(&candidate)? {
         candidate = folder.join(format!("{stem} ({counter}).{extension}"));
         counter += 1;
     }
-    candidate
+    Ok(candidate)
 }

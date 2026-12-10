@@ -215,6 +215,8 @@
   "library.songPack.skippedItem": "{{title}} — {{reason}}",
   "library.songPack.summary.one": "{{count}} 首 · 约 {{size}}",
   "library.songPack.summary.other": "{{count}} 首 · 约 {{size}}",
+  "library.songPack.tooMany.one": "一次最多可导出 {{count}} 首",
+  "library.songPack.tooMany.other": "一次最多可导出 {{count}} 首",
   "library.songStatus.aiAligned": "AI 对齐",
   "library.songStatus.aiTranscribed": "AI 转写",
   "library.songStatus.karaokeVideo": "卡拉OK 视频",

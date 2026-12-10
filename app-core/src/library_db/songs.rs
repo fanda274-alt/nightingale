@@ -141,6 +141,16 @@ pub(crate) fn count_songs() -> Result<usize, NightingaleError> {
     with_conn(|conn| Ok(songs::table.count().get_result::<i64>(conn)? as usize))
 }
 
+pub(crate) fn song_path_exists(path: &str) -> Result<bool, NightingaleError> {
+    with_conn(|conn| {
+        Ok(songs::table
+            .filter(songs::path.eq(path))
+            .count()
+            .get_result::<i64>(conn)?
+            > 0)
+    })
+}
+
 pub(crate) fn delete_songs_for_source(source_id: &str) -> Result<(), NightingaleError> {
     with_conn_mut(|conn| {
         diesel::delete(songs::table.filter(songs::source_id.eq(source_id))).execute(conn)?;
@@ -231,13 +241,14 @@ pub(crate) fn delete_songs_not_in_paths(
 
 /// Adds one song; a row already at that path (e.g. from a concurrent scan)
 /// is kept.
-pub(crate) fn insert_song(song: &Song) -> Result<(), NightingaleError> {
+/// Adds the song unless a row already has its path; `false` when nothing was added.
+pub(crate) fn insert_song(song: &Song) -> Result<bool, NightingaleError> {
     let row = NewSongRow::from_song(song)?;
     with_conn_mut(|conn| {
-        diesel::insert_or_ignore_into(songs::table)
+        let inserted = diesel::insert_or_ignore_into(songs::table)
             .values(&row)
             .execute(conn)?;
-        Ok(())
+        Ok(inserted > 0)
     })
 }
 

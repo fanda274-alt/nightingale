@@ -10,6 +10,7 @@ import {
 import type { SongPicks } from '@/features/library/hooks/use-song-picks';
 import {
   FAT32_MAX_FILE_BYTES,
+  MAX_PACK_SONGS,
   skipReasonKey,
   songPackErrorKey,
   songPackErrorText,
@@ -80,6 +81,15 @@ const runExport = async (hashes: readonly string[]): Promise<SongPackExport | un
   }
 };
 
+const exportErrorText = (error: unknown): string => {
+  const text = songPackErrorText(error);
+  if (text === 'pack_too_many') {
+    return tp('library.songPack.tooMany', MAX_PACK_SONGS);
+  }
+  const key = songPackErrorKey(text);
+  return key === undefined ? t('library.songPack.exportFailed', { error: text }) : t(key);
+};
+
 type PickBarProps = {
   picks: SongPicks;
 };
@@ -106,12 +116,7 @@ const ActivePickBar = ({ picks }: PickBarProps) => {
       picks.stop();
     },
     onError: (error) => {
-      const text = songPackErrorText(error);
-      const key = songPackErrorKey(text);
-      toast.error(
-        key === undefined ? t('library.songPack.exportFailed', { error: text }) : t(key),
-        { id: PROGRESS_TOAST_ID },
-      );
+      toast.error(exportErrorText(error), { id: PROGRESS_TOAST_ID });
     },
   });
   const pickAll = () => {
@@ -122,6 +127,7 @@ const ActivePickBar = ({ picks }: PickBarProps) => {
 
   const summary = hashes.length > 0 ? estimate.data : undefined;
   const bytes = summary?.bytes ?? 0;
+  const tooMany = hashes.length > MAX_PACK_SONGS;
 
   return (
     <section
@@ -140,6 +146,11 @@ const ActivePickBar = ({ picks }: PickBarProps) => {
         {bytes > FAT32_MAX_FILE_BYTES ? (
           <p className="text-xs text-muted-foreground">{t('library.songPack.over4gb')}</p>
         ) : null}
+        {tooMany ? (
+          <p className="text-xs text-destructive">
+            {tp('library.songPack.tooMany', MAX_PACK_SONGS)}
+          </p>
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="outline" size="sm" onClick={pickAll}>
@@ -150,7 +161,7 @@ const ActivePickBar = ({ picks }: PickBarProps) => {
         </Button>
         <Button
           size="sm"
-          disabled={hashes.length === 0 || exportPack.isLoading}
+          disabled={hashes.length === 0 || tooMany || exportPack.isLoading}
           onClick={() => exportPack.mutate(hashes)}
         >
           {t('library.songPack.export')}

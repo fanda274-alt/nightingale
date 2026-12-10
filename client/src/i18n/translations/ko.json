@@ -215,6 +215,8 @@
   "library.songPack.skippedItem": "{{title}} — {{reason}}",
   "library.songPack.summary.one": "{{count}}곡 · 약 {{size}}",
   "library.songPack.summary.other": "{{count}}곡 · 약 {{size}}",
+  "library.songPack.tooMany.one": "한 번에 {{count}}곡까지 내보낼 수 있어요",
+  "library.songPack.tooMany.other": "한 번에 {{count}}곡까지 내보낼 수 있어요",
   "library.songStatus.aiAligned": "AI 타이밍",
   "library.songStatus.aiTranscribed": "AI 받아쓰기",
   "library.songStatus.karaokeVideo": "노래방 영상",

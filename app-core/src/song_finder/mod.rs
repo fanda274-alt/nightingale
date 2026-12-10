@@ -284,9 +284,18 @@ pub fn song_finder_recognize(pcm16k_le: &[u8]) -> RecognizeResponse {
     }
 }
 
+/// Where imported songs are written.
+pub(crate) struct ImportFolder {
+    pub path: PathBuf,
+    pub source_id: Option<String>,
+    /// The folder library was registered just now, which starts a scan.
+    pub registered: bool,
+}
+
 /// The folder imported songs are written to, with the folder library's source
 /// id. Creates and registers `~/Music/노래방` when no folder library exists.
-pub(crate) fn import_folder() -> Result<(PathBuf, Option<String>), String> {
+pub(crate) fn import_folder() -> Result<ImportFolder, String> {
+    let registered = folder_source().is_none();
     let mut store = lock_store();
     let before = store.settings.clone();
     let folder = ensure_folder(&mut store.settings)?;
@@ -294,10 +303,11 @@ pub(crate) fn import_folder() -> Result<(PathBuf, Option<String>), String> {
         persist(&store);
     }
     drop(store);
-    Ok((
-        PathBuf::from(folder.path),
-        folder_source().map(|(id, _)| id),
-    ))
+    Ok(ImportFolder {
+        path: PathBuf::from(folder.path),
+        source_id: folder_source().map(|(id, _)| id),
+        registered,
+    })
 }
 
 /// Saves a new download folder; it must be a folder inside the music folder.
