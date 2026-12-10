@@ -364,11 +364,19 @@ def score_karaoke(entry: dict, query: str, rank: int) -> Candidate:
                      entry.get("view_count"), round(score, 1), notes, artist, song_title)
 
 
+VIDEO_ID_RE = re.compile(r"[\w-]{11}")
+
+
+def is_video_entry(entry: dict) -> bool:
+    """채널 검색 결과에 섞인 재생목록·채널을 빼고 영상만 남깁니다."""
+    return entry.get("ie_key") in (None, "Youtube") and bool(VIDEO_ID_RE.fullmatch(entry.get("id") or ""))
+
+
 def rank_karaoke(entries: list[dict], query: str) -> list[Candidate]:
     seen: set[str] = set()
     cands: list[Candidate] = []
     for rank, entry in enumerate(entries):
-        if not isinstance(entry, dict) or not entry.get("id") or entry["id"] in seen:
+        if not isinstance(entry, dict) or not is_video_entry(entry) or entry["id"] in seen:
             continue
         seen.add(entry["id"])
         cands.append(score_karaoke(entry, query, rank))

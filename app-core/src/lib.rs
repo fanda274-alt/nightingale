@@ -220,6 +220,8 @@ pub fn startup() -> Result<(), String> {
         });
     }
 
+    analyzer::resume_key_detection();
+
     song_finder::song_finder_resume();
 
     Ok(())

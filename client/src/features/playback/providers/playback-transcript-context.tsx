@@ -66,7 +66,8 @@ export function PlaybackTranscriptProvider({
   }, [error, navigate]);
 
   const firstSegmentStart = segments.length > 0 ? segments[0].start : 0;
-  const lastSegmentEnd = segments.length > 0 ? segments[segments.length - 1].end : 0;
+  const lastSegmentEnd =
+    segments.length > 0 ? segments[segments.length - 1].end : Number.POSITIVE_INFINITY;
 
   const handleSkipIntro = useCallback(() => {
     if (segments.length === 0) {

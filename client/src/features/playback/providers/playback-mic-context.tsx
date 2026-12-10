@@ -77,7 +77,7 @@ const MicActionsContext = createContext<PlaybackMicActions | null>(null);
 type PlaybackMicProviderProps = {
   config: AppConfig | null;
   players?: readonly PlaybackPlayer[];
-  /** False for songs that are never scored: the pitch analysis stays off. */
+  /** False for songs that are never scored: reference and microphone pitch analysis stay off. */
   scoring: boolean;
   children: ReactNode;
 };
@@ -153,20 +153,29 @@ function playerAt(players: readonly MicPlayerConfig[], index: number): MicPlayer
   };
 }
 
-function captureSettings(
-  multiplayer: boolean,
-  playbackActive: boolean,
-  micUserEnabled: boolean,
-  micMonitorUserEnabled: boolean,
-): CaptureSettings {
+type CaptureInput = {
+  multiplayer: boolean;
+  playbackActive: boolean;
+  scoring: boolean;
+  micUserEnabled: boolean;
+  micMonitorUserEnabled: boolean;
+};
+
+function captureSettings({
+  multiplayer,
+  playbackActive,
+  scoring,
+  micUserEnabled,
+  micMonitorUserEnabled,
+}: CaptureInput): CaptureSettings {
   if (multiplayer) {
     return {
-      captureEnabled: playbackActive || micMonitorUserEnabled,
-      pitchEnabled: playbackActive,
+      captureEnabled: (playbackActive && scoring) || micMonitorUserEnabled,
+      pitchEnabled: playbackActive && scoring,
       emitAudio: playbackActive && micMonitorUserEnabled,
     };
   }
-  const pitchEnabled = playbackActive && micUserEnabled;
+  const pitchEnabled = playbackActive && scoring && micUserEnabled;
   return {
     captureEnabled: pitchEnabled || micMonitorUserEnabled,
     pitchEnabled,
@@ -302,12 +311,13 @@ export function PlaybackMicProvider({
   );
   const [selectedMicId, setSelectedMicId] = useState<string | null>(config?.preferred_mic ?? null);
   const micDevices = useMicDevices(undefined, combineMultiChannel(config, multiplayer));
-  const settings = captureSettings(
+  const settings = captureSettings({
     multiplayer,
-    isReady && isPlaying && !paused,
+    playbackActive: isReady && isPlaying && !paused,
+    scoring,
     micUserEnabled,
     micMonitorUserEnabled,
-  );
+  });
   const source = useMemo<PitchScoringSource>(
     () => ({
       isReady: isReady && scoring,

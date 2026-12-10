@@ -37,6 +37,8 @@ export type PlaybackThemeState = {
   videoFlavor: VideoFlavor;
   sourceVideoPath: string | undefined;
   sourceVideoTempoRatio: number;
+  /** Karaoke videos carry the lyrics in the frame, so none of it may be cropped. */
+  sourceVideoShowsWholeFrame: boolean;
 };
 
 export type PlaybackThemeActions = {
@@ -150,8 +152,9 @@ export function PlaybackThemeProvider({ song, config, children }: PlaybackThemeP
       videoFlavor: FLAVORS[flavorIndex % FLAVORS.length],
       sourceVideoPath,
       sourceVideoTempoRatio: song.tempo,
+      sourceVideoShowsWholeFrame: song.transcript_source === 'Karaoke',
     }),
-    [theme, themes, flavorIndex, sourceVideoPath, song.tempo],
+    [theme, themes, flavorIndex, sourceVideoPath, song.tempo, song.transcript_source],
   );
 
   const actionsValue = useMemo<PlaybackThemeActions>(

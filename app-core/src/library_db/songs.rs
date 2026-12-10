@@ -389,6 +389,20 @@ pub(crate) fn update_song_fields(file_hash: &str, song: &Song) -> Result<(), Nig
         })
     })
 }
+
+/// Analyzed songs that play over their original mix (provided LRC or a karaoke
+/// video): the only ones whose key is detected off the analysis queue.
+pub(crate) fn load_original_mix_songs() -> Result<Vec<Song>, NightingaleError> {
+    with_conn(|conn| {
+        let payloads = songs::table
+            .filter(songs::is_analyzed.eq(true))
+            .filter(songs::transcript_source.eq_any(["lrc", "karaoke"]))
+            .select(songs::payload)
+            .load::<String>(conn)?;
+        deserialize_songs(payloads)
+    })
+}
+
 pub(crate) fn load_all_songs() -> Result<Vec<Song>, NightingaleError> {
     with_conn(|conn| {
         let payloads = songs::table

@@ -9,6 +9,7 @@ import {
   usePlaybackTransportActions,
   usePlaybackTransportState,
 } from '@/features/playback/providers/playback-transport-context';
+import { cn } from '@/shared/utils/cn';
 
 type SourceVideoProps = {
   isActive: boolean;
@@ -39,7 +40,8 @@ function useMediaUrl(filePath: string): string | null {
 }
 
 export const SourceVideo = ({ isActive }: SourceVideoProps) => {
-  const { sourceVideoPath, sourceVideoTempoRatio } = usePlaybackThemeState();
+  const { sourceVideoPath, sourceVideoTempoRatio, sourceVideoShowsWholeFrame } =
+    usePlaybackThemeState();
   const { isReady, isPlaying } = usePlaybackTransportState();
   const { subscribe, getCurrentTime } = usePlaybackTransportActions();
   const { ready: markReady } = useBackgroundLifecycle();
@@ -71,7 +73,7 @@ export const SourceVideo = ({ isActive }: SourceVideoProps) => {
   return (
     <video
       ref={videoRef}
-      className={VIDEO_CLASS_NAME}
+      className={cn(VIDEO_CLASS_NAME, sourceVideoShowsWholeFrame && 'object-contain')}
       style={{ visibility: ready && isActive ? 'visible' : 'hidden' }}
       src={src}
       muted

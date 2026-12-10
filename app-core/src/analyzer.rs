@@ -1141,20 +1141,51 @@ pub(crate) fn prepare_no_stems(
 
     // Detect the key off-queue in the background; patch it onto the row once it
     // lands so the key/tempo shift controls unlock without blocking playback.
-    std::thread::spawn(move || {
-        let cache = CacheDir::new();
-        if let Err(e) = run_key_pass(&cache, &local_path, &real_hash) {
-            warn!("[analyzer] Key detection failed for {real_hash}: {e}");
+    std::thread::spawn(move || detect_key(&local_path, &real_hash));
+    Ok(())
+}
+
+/// Retry key detection for original-mix songs whose key never landed (the app
+/// closed mid-detection or the analyzer was unavailable), one song at a time
+/// in the background.
+pub(crate) fn resume_key_detection() {
+    let pending: Vec<Song> = match library_db::load_original_mix_songs() {
+        Ok(songs) => songs
+            .into_iter()
+            .filter(|song| song.no_stems && song.key.is_none() && song.path.is_file())
+            .collect(),
+        Err(e) => {
+            warn!("[analyzer] Could not list songs waiting for key detection: {e}");
             return;
         }
-        let meta = read_transcript_meta(&cache, &real_hash);
-        if let Some(mut updated) = library_db::load_song_by_hash(&real_hash).ok().flatten() {
-            updated.key = meta.key;
-            let _ = library_db::update_song_fields(&real_hash, &updated);
+    };
+    if pending.is_empty() {
+        return;
+    }
+    info!(
+        "[analyzer] Resuming key detection for {} song(s)",
+        pending.len()
+    );
+    std::thread::spawn(move || {
+        for song in pending {
+            detect_key(&song.path, &song.file_hash);
         }
-        info!("[analyzer] Key detection complete for {real_hash}");
     });
-    Ok(())
+}
+
+/// Run the key-only pass and patch the detected key onto the song row.
+fn detect_key(local_path: &Path, file_hash: &str) {
+    let cache = CacheDir::new();
+    if let Err(e) = run_key_pass(&cache, local_path, file_hash) {
+        warn!("[analyzer] Key detection failed for {file_hash}: {e}");
+        return;
+    }
+    let meta = read_transcript_meta(&cache, file_hash);
+    if let Some(mut updated) = library_db::load_song_by_hash(file_hash).ok().flatten() {
+        updated.key = meta.key;
+        let _ = library_db::update_song_fields(file_hash, &updated);
+    }
+    info!("[analyzer] Key detection complete for {file_hash}");
 }
 
 /// Run a key-only analysis pass (no transcription, no stem separation) against
