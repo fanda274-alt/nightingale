@@ -357,6 +357,7 @@
   "playback.dialogs.result.preparing": "준비 중…",
   "playback.dialogs.result.profile": "프로필",
   "playback.dialogs.result.score": "점수",
+  "playback.dialogs.result.notScored": "이 곡은 점수를 매기지 않아요",
   "playback.dialogs.result.winner": "1등",
   "playback.hooks.usePlaybackLauncher.allowPopUpsToOpenDescription": "노래 탭을 열 수 있게 팝업을 허용해 주세요",
   "playback.hud.guideOff": "가이드 끔",

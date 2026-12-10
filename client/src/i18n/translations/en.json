@@ -357,6 +357,7 @@
   "playback.dialogs.result.preparing": "Preparing…",
   "playback.dialogs.result.profile": "Profile",
   "playback.dialogs.result.score": "Score",
+  "playback.dialogs.result.notScored": "This song isn't scored",
   "playback.dialogs.result.winner": "Winner",
   "playback.hooks.usePlaybackLauncher.allowPopUpsToOpenDescription": "Allow pop-ups to open the playback tab",
   "playback.hud.guideOff": "Guide off",

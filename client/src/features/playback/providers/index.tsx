@@ -6,6 +6,7 @@
 import type { ReactNode } from 'react';
 
 import type { PlaybackPlayer } from '@/bridge/playback-session';
+import { songHasScoring } from '@/features/playback/lib/song-scoring';
 import type { AppConfig } from '@/types/AppConfig';
 import type { Song } from '@/types/Song';
 
@@ -30,7 +31,7 @@ export function PlaybackProviders({ song, config, players, children }: PlaybackP
       initialMasterVolume={config?.master_volume ?? 1}
     >
       <PlaybackThemeProvider song={song} config={config}>
-        <PlaybackMicProvider config={config} players={players}>
+        <PlaybackMicProvider config={config} players={players} scoring={songHasScoring(song)}>
           <PlaybackTranscriptProvider fileHash={song.file_hash}>
             <PlaybackStartupProvider>{children}</PlaybackStartupProvider>
           </PlaybackTranscriptProvider>

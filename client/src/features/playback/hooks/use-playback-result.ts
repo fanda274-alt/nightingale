@@ -10,6 +10,7 @@ import {
   useStartNextPlaybackQueueSong,
 } from '@/features/playback-queue/use-playback-queue';
 import type { ScoreBreakdown } from '@/features/playback/lib/pitch/rhythm';
+import { songHasScoring } from '@/features/playback/lib/song-scoring';
 import {
   usePlaybackMicState,
   usePlaybackTranscriptActions,
@@ -85,6 +86,7 @@ export function usePlaybackResult(
   players: readonly PlaybackPlayer[],
 ): PlaybackResult {
   const fileHash = song.file_hash;
+  const scored = songHasScoring(song);
   const queryClient = useQueryClient();
   const { data: profileData, isLoading: profilesLoading } = useProfiles();
   const { data: entries = [] } = usePlaybackQueueQuery();
@@ -117,8 +119,10 @@ export function usePlaybackResult(
       activeProfile: profileData?.active ?? null,
       soloScores: scoresRef.current,
     });
-    const shouldShowResult =
-      multiplayer || queuePlayback || finalResults.some((result) => result.score > 0);
+    // An unscored song only needs the dialog to move on through the queue.
+    const shouldShowResult = scored
+      ? multiplayer || queuePlayback || finalResults.some((result) => result.score > 0)
+      : queuePlayback;
 
     if (!shouldShowResult) {
       handleExit();
@@ -129,10 +133,12 @@ export function usePlaybackResult(
       try {
         await Promise.all(
           finalResults.flatMap((result) =>
-            result.profile === null ? [] : [addScore(fileHash, result.score, result.profile)],
+            !scored || result.profile === null
+              ? []
+              : [addScore(fileHash, result.score, result.profile)],
           ),
         );
-        if (finalResults.some((result) => result.profile !== null)) {
+        if (scored && finalResults.some((result) => result.profile !== null)) {
           await queryClient.invalidateQueries({ queryKey: PROFILES });
         }
       } catch (error) {
@@ -156,6 +162,7 @@ export function usePlaybackResult(
     profilesLoading,
     queryClient,
     queuePlayback,
+    scored,
     scoresRef,
     skipOutroPending,
   ]);

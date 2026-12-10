@@ -357,6 +357,7 @@
   "playback.dialogs.result.preparing": "正在准备…",
   "playback.dialogs.result.profile": "档案",
   "playback.dialogs.result.score": "分数",
+  "playback.dialogs.result.notScored": "这首歌不评分",
   "playback.dialogs.result.winner": "获胜者",
   "playback.hooks.usePlaybackLauncher.allowPopUpsToOpenDescription": "允许弹出窗口以打开播放标签页",
   "playback.hud.guideOff": "引导关闭",

@@ -7,6 +7,7 @@ import { MultiplayerSetupDialog } from '@/features/playback/components/dialogs/m
 import { ScoreBreakdownLine } from '@/features/playback/components/score-breakdown';
 import type { PlaybackPlayerResult } from '@/features/playback/hooks/use-playback-result';
 import { EMPTY_SCORES } from '@/features/playback/lib/pitch/rhythm';
+import { songHasScoring } from '@/features/playback/lib/song-scoring';
 import { playerDisplayName } from '@/features/playback/utils/player-display-name';
 import { topScoresForSong } from '@/features/playback/utils/result';
 import { t } from '@/i18n';
@@ -478,6 +479,7 @@ export const ResultDialog = ({
   onBack,
   onNext,
 }: Props) => {
+  const scored = songHasScoring(song);
   const multiplayer = results.length > 1;
   const soloResult = results.at(0) ?? EMPTY_RESULT;
   const board = topScoresForSong(scores, song.file_hash, TOP_LIMIT);
@@ -496,11 +498,17 @@ export const ResultDialog = ({
             <DialogDescription className="text-sm">{song.artist}</DialogDescription>
           </DialogHeader>
 
-          {multiplayer ? (
-            <MultiplayerResults results={results} />
-          ) : (
-            <SoloResults result={soloResult} board={board} />
+          {!scored && (
+            <p className="text-center text-sm text-muted-foreground">
+              {t('playback.dialogs.result.notScored')}
+            </p>
           )}
+          {scored &&
+            (multiplayer ? (
+              <MultiplayerResults results={results} />
+            ) : (
+              <SoloResults result={soloResult} board={board} />
+            ))}
 
           <ResultActions
             open={open}

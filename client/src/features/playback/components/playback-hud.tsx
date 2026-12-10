@@ -441,6 +441,11 @@ function Disclaimer({
   noStems: boolean;
   micActive: boolean;
 }) {
+  // Karaoke videos are neither scored nor AI-timed: nothing to point out.
+  if (source === 'karaoke') {
+    return null;
+  }
+
   // No stems means we score against the original mix, so pitch scoring suffers.
   if (noStems && micActive) {
     return (
@@ -564,6 +569,7 @@ type PlaybackHudProps = {
   config: AppConfig | null;
   position?: PlaybackHudPosition;
   windowControls?: boolean;
+  scoring: boolean;
 };
 
 function PlaybackHudImpl({
@@ -572,6 +578,7 @@ function PlaybackHudImpl({
   config,
   position = 'top',
   windowControls = false,
+  scoring,
 }: PlaybackHudProps) {
   useTranslation();
   const { duration, guideAvailable, paused } = usePlaybackTransportState();
@@ -681,14 +688,16 @@ function PlaybackHudImpl({
         </div>
 
         <div className={`flex min-w-0 items-end ${rightHudFlowClass} ${rightHudOffset}`}>
-          <div className={`flex ${rightHudFlowClass}`}>
-            {multiplayer ? (
-              <MultiplayerScores players={players} />
-            ) : (
-              <SoloScore scores={liveScores} />
-            )}
-            <div className="my-1.5 hidden h-px w-full bg-white/20 sm:block" aria-hidden="true" />
-          </div>
+          {scoring && (
+            <div className={`flex ${rightHudFlowClass}`}>
+              {multiplayer ? (
+                <MultiplayerScores players={players} />
+              ) : (
+                <SoloScore scores={liveScores} />
+              )}
+              <div className="my-1.5 hidden h-px w-full bg-white/20 sm:block" aria-hidden="true" />
+            </div>
+          )}
           <HudSettings config={config} showShortcuts={showShortcuts} />
           <div className="mt-2 flex w-[min(14rem,80vw)] flex-col gap-2 sm:hidden">
             <PlaybackVolumeControl config={config} showShortcuts={false} expanded />

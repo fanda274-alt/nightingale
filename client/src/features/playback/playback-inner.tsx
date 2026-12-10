@@ -33,6 +33,7 @@ import {
   usePlaybackRemotePublisher,
 } from '@/features/playback/hooks/use-playback-remote-controls';
 import { playbackActions, playbackExitLabelKey } from '@/features/playback/lib/playback-actions';
+import { songHasScoring } from '@/features/playback/lib/song-scoring';
 import { FLAVORS, videoFlavorLabel } from '@/features/playback/lib/video-flavor';
 import {
   PlaybackProviders,
@@ -107,6 +108,7 @@ function PlaybackLayout({
   const hudPosition = lyricsVerticalPosition === 'top' ? 'bottom' : 'top';
   const sessionWindowControls = sessionPlayback && isTauri;
 
+  const scoring = songHasScoring(song);
   const result = usePlaybackResult(song, queuePlayback, players ?? []);
   usePlaybackInput(config, !result.open);
 
@@ -238,8 +240,9 @@ function PlaybackLayout({
         config={config}
         position={hudPosition}
         windowControls={sessionWindowControls}
+        scoring={scoring}
       />
-      {!isPitchGuideTheme(theme) && (
+      {scoring && !isPitchGuideTheme(theme) && (
         <PitchGraph series={mic.series} position={hudPosition} scale={pitchGraphScale} />
       )}
       <LyricsDisplay

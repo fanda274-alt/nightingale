@@ -77,6 +77,8 @@ const MicActionsContext = createContext<PlaybackMicActions | null>(null);
 type PlaybackMicProviderProps = {
   config: AppConfig | null;
   players?: readonly PlaybackPlayer[];
+  /** False for songs that are never scored: the pitch analysis stays off. */
+  scoring: boolean;
   children: ReactNode;
 };
 
@@ -283,7 +285,12 @@ function micState(input: MicStateInput): PlaybackMicState {
   };
 }
 
-export function PlaybackMicProvider({ config, players, children }: PlaybackMicProviderProps) {
+export function PlaybackMicProvider({
+  config,
+  players,
+  scoring,
+  children,
+}: PlaybackMicProviderProps) {
   const sessionPlayers = players ?? EMPTY_PLAYERS;
   const { isReady, isPlaying, paused, duration } = usePlaybackTransportState();
   const { subscribe, getScoringBuffer, getVocalsBuffer } = usePlaybackTransportActions();
@@ -303,13 +310,13 @@ export function PlaybackMicProvider({ config, players, children }: PlaybackMicPr
   );
   const source = useMemo<PitchScoringSource>(
     () => ({
-      isReady,
+      isReady: isReady && scoring,
       duration,
       getReferenceBuffer: getScoringBuffer,
       getVocalsBuffer,
       subscribe,
     }),
-    [duration, getScoringBuffer, getVocalsBuffer, isReady, subscribe],
+    [duration, getScoringBuffer, getVocalsBuffer, isReady, scoring, subscribe],
   );
   const configs = playerConfigs(sessionPlayers, selectedMicId);
   const latencySec = latencyCompensation(config);
