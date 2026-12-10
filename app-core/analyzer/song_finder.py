@@ -12,8 +12,10 @@
 Nightingale이 노래 찾기 전용 venv의 Python으로 하위 명령을 실행하고,
 결과는 stdout에 한 줄에 JSON 하나(UTF-8)로 받습니다.
 
-  song_finder.py search --query Q --mode audio|video
-  song_finder.py download --url U --mode audio|video --folder F --ffmpeg PATH
+  song_finder.py search --query Q --mode audio|video|karaoke
+  song_finder.py download --url U --mode audio|video|karaoke --folder F --ffmpeg PATH
+
+karaoke는 TJ노래방 채널의 노래방 영상(반주 + 화면 가사)입니다.
   song_finder.py recognize --pcm FILE   (16kHz mono s16le)
 
 실패하면 {"event":"error","code":...,"message":...}를 쓰고 종료 코드 1로 끝납니다.
@@ -224,15 +226,30 @@ class Candidate:
     song_title: str = ""
 
 
+def entry_url(entry: dict) -> str:
+    vid = entry.get("id") or ""
+    url = entry.get("url") or entry.get("webpage_url") or f"https://www.youtube.com/watch?v={vid}"
+    if url and not url.startswith("http"):
+        url = f"https://www.youtube.com/watch?v={vid}"
+    return url
+
+
+def query_match(query: str, title: str, channel: str) -> float:
+    """검색어 낱말이 제목·채널에 들어 있는 비율 (0~1)."""
+    tokens = [normalize(tok) for tok in query.split() if normalize(tok)]
+    if not tokens:
+        return 0.0
+    hay = normalize(title + " " + channel)
+    return sum(1 for tok in tokens if tok in hay) / len(tokens)
+
+
 def score_candidate(entry: dict, query: str, video_mode: bool, rank: int) -> Candidate:
     title = entry.get("title") or ""
     channel = entry.get("channel") or entry.get("uploader") or ""
     duration = entry.get("duration")
     views = entry.get("view_count")
     vid = entry.get("id") or ""
-    url = entry.get("url") or entry.get("webpage_url") or f"https://www.youtube.com/watch?v={vid}"
-    if url and not url.startswith("http"):
-        url = f"https://www.youtube.com/watch?v={vid}"
+    url = entry_url(entry)
 
     t = unicodedata.normalize("NFKC", title).lower()
     ch = unicodedata.normalize("NFKC", channel).lower()
@@ -276,11 +293,7 @@ def score_candidate(entry: dict, query: str, video_mode: bool, rank: int) -> Can
     if views:
         score += min(18.0, 2 * math.log10(max(1, views)))
 
-    tokens = [normalize(tok) for tok in query.split() if normalize(tok)]
-    if tokens:
-        hay = normalize(title + " " + channel)
-        matched = sum(1 for tok in tokens if tok in hay)
-        score += 15 * matched / len(tokens)
+    score += 15 * query_match(query, title, channel)
 
     if entry.get("live_status") in ("is_live", "is_upcoming"):
         score -= 100
@@ -298,6 +311,67 @@ def rank_candidates(entries: list[dict], query: str, video_mode: bool) -> list[C
             continue
         seen.add(entry["id"])
         cands.append(score_candidate(entry, query, video_mode, rank))
+    cands.sort(key=lambda c: c.score, reverse=True)
+    return cands
+
+
+# ---------------------------------------------------------------------------
+# TJ노래방 (노래방 영상: 반주 + 화면에 그려진 가사)
+# ---------------------------------------------------------------------------
+
+TJ_CHANNEL_SEARCH = "https://www.youtube.com/@TJ%EB%85%B8%EB%9E%98%EB%B0%A9TJKaraoke/search?query="
+TJ_NAME = "TJ노래방"
+TJ_SUFFIX_RE = re.compile(r"[\s/|·\-]*tj\s*karaoke\s*$", re.I)
+
+
+def karaoke_meta(title: str) -> tuple[str, str]:
+    """'[TJ노래방] 좋은날 - 아이유 / TJ Karaoke' → ('아이유', '좋은날'). TJ 제목은 '곡명 - 가수' 순서입니다."""
+
+    def repl(m: re.Match[str]) -> str:
+        inner = unicodedata.normalize("NFKC", m.group(1)).lower()
+        return " " if "tj" in inner or "노래방" in inner else m.group(0)
+
+    t = BRACKET_RE.sub(repl, title or "")
+    t = TJ_SUFFIX_RE.sub("", t)
+    t = re.sub(r"\s{2,}", " ", t).strip(" -_|·/")
+    if " - " in t:
+        song, artist = t.split(" - ", 1)
+        if song.strip() and artist.strip():
+            return artist.strip(), song.strip()
+    return "", t or (title or "").strip()
+
+
+def is_tj_upload(entry: dict) -> bool:
+    title = normalize(entry.get("title") or "")
+    channel = unicodedata.normalize("NFKC", entry.get("channel") or entry.get("uploader") or "").lower()
+    return "tj노래방" in title or ("tj" in channel and ("노래방" in channel or "karaoke" in channel))
+
+
+def score_karaoke(entry: dict, query: str, rank: int) -> Candidate:
+    title = entry.get("title") or ""
+    channel = entry.get("channel") or entry.get("uploader") or TJ_NAME
+    duration = entry.get("duration")
+    score = max(0, 12 - 2 * rank) + 15 * query_match(query, title, "")
+    notes: list[str] = []
+    if duration and duration < 60:
+        score -= 40
+        notes.append("too_short")
+    if entry.get("live_status") in ("is_live", "is_upcoming"):
+        score -= 100
+        notes.append("live_stream")
+    artist, song_title = karaoke_meta(title)
+    return Candidate(entry.get("id") or "", entry_url(entry), title, channel, duration,
+                     entry.get("view_count"), round(score, 1), notes, artist, song_title)
+
+
+def rank_karaoke(entries: list[dict], query: str) -> list[Candidate]:
+    seen: set[str] = set()
+    cands: list[Candidate] = []
+    for rank, entry in enumerate(entries):
+        if not isinstance(entry, dict) or not entry.get("id") or entry["id"] in seen:
+            continue
+        seen.add(entry["id"])
+        cands.append(score_karaoke(entry, query, rank))
     cands.sort(key=lambda c: c.score, reverse=True)
     return cands
 
@@ -357,8 +431,36 @@ def search_youtube(query: str, video_mode: bool, tools: Tools, log: Callable[[st
     return rank_candidates(entries, query, video_mode)
 
 
-def download_formats(video_mode: bool) -> dict:
-    if video_mode:
+def search_karaoke(query: str, tools: Tools, log: Callable[[str], None]) -> list[Candidate]:
+    """TJ노래방 채널 안에서 찾고, 안 되면 유튜브 전체에서 TJ노래방 영상만 골라 찾습니다."""
+    from urllib.parse import quote
+
+    from yt_dlp import YoutubeDL
+
+    opts = ydl_base_opts(tools, log) | {"skip_download": True, "extract_flat": "in_playlist"}
+    entries: list = []
+    try:
+        with YoutubeDL(opts | {"playlistend": SEARCH_COUNT}) as ydl:
+            info = ydl.extract_info(TJ_CHANNEL_SEARCH + quote(query), download=False)
+        entries = list((info or {}).get("entries") or [])
+    except Exception as exc:
+        print(f"[song_finder] TJ channel search failed: {exc}", file=sys.stderr)
+    if not entries:
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(f"ytsearch{SEARCH_COUNT}:{TJ_NAME} {query}", download=False)
+        entries = [e for e in (info or {}).get("entries") or [] if isinstance(e, dict) and is_tj_upload(e)]
+    return rank_karaoke(entries, query)
+
+
+def download_formats(mode: str) -> dict:
+    if mode == "karaoke":
+        # 화면 가사만 읽히면 되니 720p로 받아 용량과 메모리를 아낍니다.
+        return {
+            "format": "bv*[height<=720]+ba/b[height<=720]/b",
+            "format_sort": ["vcodec:h264", "res:720", "acodec:aac"],
+            "merge_output_format": "mp4",
+        }
+    if mode == "video":
         return {
             "format": "bv*[height<=1080]+ba/b[height<=1080]/b",
             "format_sort": ["vcodec:h264", "res:1080", "acodec:aac"],
@@ -400,9 +502,17 @@ def part_share(info: dict, video_mode: bool) -> float:
     return 1.0
 
 
+def song_meta(info: dict, mode: str) -> tuple[str, str, str]:
+    """받은 영상의 (가수, 제목, 앨범)."""
+    if mode == "karaoke":
+        artist, title = karaoke_meta(info.get("title") or "")
+        return artist, title, TJ_NAME
+    return derive_meta(info)
+
+
 def download_song(
     url: str,
-    video_mode: bool,
+    mode: str,
     folder: Path,
     tools: Tools,
     log: Callable[[str], None],
@@ -412,6 +522,7 @@ def download_song(
     """곡을 받아 태그를 붙이고 folder 안에 '가수 - 제목.m4a(mp4)'로 저장한 뒤 (경로, 영상 정보)를 돌려줍니다."""
     from yt_dlp import YoutubeDL
 
+    video_mode = mode != "audio"
     folder.mkdir(parents=True, exist_ok=True)
 
     finished_share = [0.0]
@@ -434,7 +545,7 @@ def download_song(
                 progress(finished_share[0] * 100, "받는 중")
 
     with tempfile.TemporaryDirectory(prefix="nightingale-fetch-") as tmp:
-        opts = ydl_base_opts(tools, log) | download_formats(video_mode) | {
+        opts = ydl_base_opts(tools, log) | download_formats(mode) | {
             "outtmpl": {"default": str(Path(tmp) / "%(id)s.%(ext)s")},
             "progress_hooks": [hook],
             "overwrites": True,
@@ -461,7 +572,7 @@ def download_song(
                 except Exception:
                     cover = None
 
-        artist, title, album = derive_meta(info)
+        artist, title, album = song_meta(info, mode)
         ext = src.suffix.lstrip(".").lower() or ("mp4" if video_mode else "m4a")
         if ext in ("m4a", "mp4"):
             try:
@@ -552,7 +663,10 @@ def _stderr_log(msg: str) -> None:
 
 def cmd_search(args: argparse.Namespace) -> int:
     tools = Tools(None, find_deno())
-    cands = search_youtube(args.query, args.mode == "video", tools, _stderr_log)
+    if args.mode == "karaoke":
+        cands = search_karaoke(args.query, tools, _stderr_log)
+    else:
+        cands = search_youtube(args.query, args.mode == "video", tools, _stderr_log)
     if not cands:
         emit({"event": "error", "code": "no_results", "message": f"no results for {args.query!r}"})
         return 1
@@ -573,8 +687,8 @@ def cmd_download(args: argparse.Namespace) -> int:
             last[0] = pct
         emit({"event": "progress", "stage": stage, "percent": pct})
 
-    dest, info = download_song(args.url, args.mode == "video", Path(args.folder), tools, _stderr_log, on_progress)
-    artist, title, _album = derive_meta(info)
+    dest, info = download_song(args.url, args.mode, Path(args.folder), tools, _stderr_log, on_progress)
+    artist, title, _album = song_meta(info, args.mode)
     emit({"event": "done", "path": str(dest), "artist": artist, "title": title, "videoId": info.get("id") or ""})
     return 0
 
@@ -598,15 +712,18 @@ def cmd_recognize(args: argparse.Namespace) -> int:
     return 0
 
 
+MODES = ("audio", "video", "karaoke")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Nightingale song finder")
     sub = parser.add_subparsers(dest="command", required=True)
     search = sub.add_parser("search")
     search.add_argument("--query", required=True)
-    search.add_argument("--mode", choices=("audio", "video"), default="audio")
+    search.add_argument("--mode", choices=MODES, default="audio")
     download = sub.add_parser("download")
     download.add_argument("--url", required=True)
-    download.add_argument("--mode", choices=("audio", "video"), default="audio")
+    download.add_argument("--mode", choices=MODES, default="audio")
     download.add_argument("--folder", required=True)
     download.add_argument("--ffmpeg", default="")
     recognize = sub.add_parser("recognize")
