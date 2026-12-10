@@ -1,7 +1,10 @@
 import { useState, type FormEvent } from 'react';
 
 import { CandidateTable } from '@/features/song-finder/components/candidate-table';
-import { DownloadModePicker } from '@/features/song-finder/components/download-mode-picker';
+import {
+  DownloadModePicker,
+  KaraokeModeNote,
+} from '@/features/song-finder/components/download-mode-picker';
 import { VoiceButton, VoiceStatus } from '@/features/song-finder/components/voice-button';
 import { useVoiceSearch } from '@/features/song-finder/hooks/use-voice-search';
 import { errorLabelKey } from '@/features/song-finder/lib/labels';
@@ -98,6 +101,7 @@ export const SingleSearch = ({ settings, queuedIds }: SingleSearchProps) => {
           {t('songFinder.autoDownload')}
         </Label>
       </div>
+      <KaraokeModeNote mode={settings.mode} />
 
       {result !== null && result.mode === 'video' && result.response.mode === 'audio' && (
         <p className="text-sm text-muted-foreground">{t('songFinder.search.noMusicVideo')}</p>

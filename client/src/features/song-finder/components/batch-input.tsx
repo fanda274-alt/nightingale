@@ -1,6 +1,9 @@
 import { useId, useState } from 'react';
 
-import { DownloadModePicker } from '@/features/song-finder/components/download-mode-picker';
+import {
+  DownloadModePicker,
+  KaraokeModeNote,
+} from '@/features/song-finder/components/download-mode-picker';
 import {
   useAddSongBatch,
   useSetSongFinderPreferences,
@@ -61,6 +64,7 @@ export const BatchInput = ({ settings }: BatchInputProps) => {
           {tp('songFinder.batch.submit', lineCount)}
         </Button>
       </div>
+      <KaraokeModeNote mode={settings.mode} />
       {addedCount !== null && (
         <output className="text-sm text-muted-foreground">
           {tp('songFinder.batch.added', addedCount)}

@@ -15,7 +15,7 @@ import { invoke, isTauri } from './runtime';
 /** Picking and showing the save folder needs the desktop app's file dialogs. */
 export const FOLDER_ACTIONS_SUPPORTED = isTauri;
 
-const downloadModeSchema = z.enum(['audio', 'video']) satisfies z.ZodType<DownloadMode>;
+const downloadModeSchema = z.enum(['audio', 'video', 'karaoke']) satisfies z.ZodType<DownloadMode>;
 
 const jobErrorSchema = z.object({
   code: z.string(),

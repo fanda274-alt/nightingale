@@ -6,6 +6,7 @@ import type { DownloadMode } from '@/types/DownloadMode';
 const OPTIONS: { value: DownloadMode; label: TranslationKey }[] = [
   { value: 'video', label: 'songFinder.mode.video' },
   { value: 'audio', label: 'songFinder.mode.audio' },
+  { value: 'karaoke', label: 'songFinder.mode.karaoke' },
 ];
 
 type DownloadModePickerProps = {
@@ -29,3 +30,8 @@ export const DownloadModePicker = ({ mode, onChange }: DownloadModePickerProps) 
     ))}
   </ButtonGroup>
 );
+
+export const KaraokeModeNote = ({ mode }: { mode: DownloadMode }) =>
+  mode === 'karaoke' ? (
+    <p className="text-sm text-muted-foreground">{t('songFinder.mode.karaokeNote')}</p>
+  ) : null;

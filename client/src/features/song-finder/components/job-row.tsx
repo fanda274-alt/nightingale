@@ -5,6 +5,7 @@ import { ReplacePanel } from '@/features/song-finder/components/replace-panel';
 import { usePlayDownloadedSong } from '@/features/song-finder/hooks/use-play-downloaded-song';
 import { isJobRunning, jobStatusLabel } from '@/features/song-finder/lib/job-status';
 import {
+  useAddSongBatch,
   useRemoveSongJob,
   useRetrySongJob,
 } from '@/features/song-finder/queries/use-song-finder-actions';
@@ -18,6 +19,9 @@ import type { SongFinderJobView } from '@/types/SongFinderJobView';
 const canReplace = (job: SongFinderJobView): boolean =>
   job.status === 'done' || job.status === 'failed' || job.status === 'skipped';
 
+const offersKaraokeVersion = (job: SongFinderJobView): boolean =>
+  job.analysis.state === 'failed' && job.mode !== 'karaoke';
+
 const playableHash = (job: SongFinderJobView): string | null =>
   job.status === 'done' && job.analysis.state === 'ready' ? job.fileHash : null;
 
@@ -30,6 +34,7 @@ type JobActionsProps = {
 const JobActions = ({ job, replaceOpen, onToggleReplace }: JobActionsProps) => {
   const { mutate: retry, isPending: retrying } = useRetrySongJob();
   const { mutate: remove, isPending: removing } = useRemoveSongJob();
+  const { mutate: addBatch, isPending: addingKaraoke } = useAddSongBatch();
   const play = usePlayDownloadedSong();
   const hash = playableHash(job);
   const retryForce = job.status === 'skipped';
@@ -50,6 +55,16 @@ const JobActions = ({ job, replaceOpen, onToggleReplace }: JobActionsProps) => {
           onClick={() => retry({ id: job.id, force: retryForce })}
         >
           {retryForce ? t('songFinder.actions.downloadAnyway') : t('songFinder.actions.retry')}
+        </Button>
+      )}
+      {offersKaraokeVersion(job) && (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={addingKaraoke}
+          onClick={() => addBatch({ text: job.query, mode: 'karaoke' })}
+        >
+          {t('songFinder.actions.getKaraokeVersion')}
         </Button>
       )}
       {canReplace(job) && (
