@@ -124,7 +124,7 @@ fn audio_fallback(
 ) -> Result<Option<SongFinderCandidate>, JobError> {
     let mut candidates = runner.search(query, DownloadMode::Audio)?;
     let downloaded_ids = lock_store().downloaded_ids.clone();
-    mark_already_have(&mut candidates, &lib.keys(), &downloaded_ids);
+    mark_already_have(&mut candidates, &lib.keys(false), &downloaded_ids);
     Ok(candidates
         .into_iter()
         .find(|candidate| candidate.id != failed.id))
@@ -150,7 +150,8 @@ fn run_job(
             set_status(id, JobStatus::Searching);
             let (mut candidates, _) = search_for_mode(runner, &query, mode)?;
             let downloaded_ids = lock_store().downloaded_ids.clone();
-            mark_already_have(&mut candidates, &lib.keys(), &downloaded_ids);
+            let keys = lib.keys(mode == DownloadMode::Karaoke);
+            mark_already_have(&mut candidates, &keys, &downloaded_ids);
             let top = candidates
                 .first()
                 .cloned()
@@ -202,7 +203,7 @@ fn run_job(
 
     set_status(id, JobStatus::Adding);
     let hash = lib
-        .add(&file.path, download_mode == DownloadMode::Video)
+        .add(&file.path, download_mode)
         .map_err(|message| JobError::new("add_failed", message))?;
 
     let mut store = lock_store();

@@ -9,13 +9,14 @@ use tracing::warn;
 use ts_rs::TS;
 
 use super::dedupe::LibraryKeys;
-use super::types::SongFinderSettings;
+use super::types::{DownloadMode, SongFinderSettings};
 use crate::SongTarget;
 use crate::analyzer::{self, AnalysisQueue, QueuedStatus};
 use crate::cache::CacheDir;
 use crate::config::{AppConfig, LibrarySource};
 use crate::library_db;
-use crate::song::build_song;
+use crate::lyrics;
+use crate::song::{TranscriptSource, build_song};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -165,28 +166,43 @@ pub(crate) fn validate_folder(path: &Path) -> Result<(), String> {
 }
 
 pub(crate) trait LibraryOps: Send + Sync {
-    fn keys(&self) -> LibraryKeys;
-    fn add(&self, path: &Path, is_video: bool) -> Result<String, String>;
+    /// Artist/title keys of the karaoke videos, or of every other song, so a
+    /// TJ version and the original never count as the same download.
+    fn keys(&self, karaoke: bool) -> LibraryKeys;
+    fn add(&self, path: &Path, mode: DownloadMode) -> Result<String, String>;
 }
 
 pub(crate) struct RealLibrary;
 
 impl LibraryOps for RealLibrary {
-    fn keys(&self) -> LibraryKeys {
+    fn keys(&self, karaoke: bool) -> LibraryKeys {
         let songs = library_db::load_all_songs().unwrap_or_else(|error| {
             warn!("[song-finder] could not read the library: {error}");
             Vec::new()
         });
-        LibraryKeys::from_pairs(songs.into_iter().map(|song| (song.artist, song.title)))
+        LibraryKeys::from_pairs(
+            songs
+                .into_iter()
+                .filter(|song| {
+                    (song.transcript_source == Some(TranscriptSource::Karaoke)) == karaoke
+                })
+                .map(|song| (song.artist, song.title)),
+        )
     }
 
-    /// Adds the file to the folder library and queues it for analysis
-    /// whatever the auto-analyze setting says; returns its file hash.
-    fn add(&self, path: &Path, is_video: bool) -> Result<String, String> {
+    /// Adds the file to the folder library and returns its file hash. A
+    /// karaoke video is playable at once; anything else is queued for analysis
+    /// whatever the auto-analyze setting says.
+    fn add(&self, path: &Path, mode: DownloadMode) -> Result<String, String> {
+        let is_video = mode != DownloadMode::Audio;
         let mut song = build_song(path, &CacheDir::new(), is_video).map_err(|e| e.to_string())?;
         song.source_id = folder_source().map(|(id, _)| id);
         library_db::insert_song(&song).map_err(|e| e.to_string())?;
-        analyzer::enqueue_one(&song.file_hash);
+        if mode == DownloadMode::Karaoke {
+            lyrics::provide_karaoke_video(&song.file_hash)?;
+        } else {
+            analyzer::enqueue_one(&song.file_hash);
+        }
         Ok(song.file_hash)
     }
 }

@@ -24,6 +24,9 @@ pub enum TranscriptSource {
     /// Timing came directly from a provided LRC / Enhanced LRC file (no AI
     /// transcription or alignment).
     Lrc,
+    /// A karaoke video with its lyrics drawn into the picture: no timed lyrics,
+    /// no stems and no scoring; it plays over its own backing track.
+    Karaoke,
 }
 
 /// Where the bytes for a song actually live. `LocalFile` means `Song.path` is the
@@ -487,6 +490,7 @@ pub(crate) fn try_read_transcript_meta(cache: &CacheDir, hash: &str) -> Option<T
         Some("lyrics") => TranscriptSource::Lyrics,
         Some("usdx") => TranscriptSource::Usdx,
         Some("lrc") => TranscriptSource::Lrc,
+        Some("karaoke") => TranscriptSource::Karaoke,
         _ => TranscriptSource::Generated,
     };
     Some(TranscriptMetaInfo {

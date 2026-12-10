@@ -58,7 +58,7 @@ pub(crate) fn search_for_mode(
     mode: DownloadMode,
 ) -> Result<(Vec<SongFinderCandidate>, DownloadMode), JobError> {
     let mut candidates = runner.search(query, mode)?;
-    if mode == DownloadMode::Audio {
+    if mode != DownloadMode::Video {
         return Ok((candidates, mode));
     }
     let words: Vec<String> = query
@@ -149,6 +149,7 @@ fn mode_arg(mode: DownloadMode) -> &'static str {
     match mode {
         DownloadMode::Audio => "audio",
         DownloadMode::Video => "video",
+        DownloadMode::Karaoke => "karaoke",
     }
 }
 

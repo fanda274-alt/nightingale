@@ -10,6 +10,8 @@ pub enum DownloadMode {
     #[default]
     Audio,
     Video,
+    /// A TJ노래방 karaoke video: backing track with the lyrics in the picture.
+    Karaoke,
 }
 
 /// One YouTube search result as ranked by `song_finder.py`.
@@ -57,10 +59,10 @@ impl SongFinderCandidate {
     /// Video mode keeps the picture only for a real music video; anything
     /// else is saved as audio so playback uses the regular backgrounds.
     pub(crate) fn download_mode(&self, requested: DownloadMode) -> DownloadMode {
-        if requested == DownloadMode::Video && self.is_music_video() {
-            DownloadMode::Video
-        } else {
-            DownloadMode::Audio
+        match requested {
+            DownloadMode::Video if self.is_music_video() => DownloadMode::Video,
+            DownloadMode::Karaoke => DownloadMode::Karaoke,
+            DownloadMode::Audio | DownloadMode::Video => DownloadMode::Audio,
         }
     }
 }

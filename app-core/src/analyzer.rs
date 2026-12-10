@@ -1090,20 +1090,23 @@ fn finalize_song(file_hash: &str, cache: &CacheDir) {
     }
 }
 
-// ─── LRC (play-original) preparation ─────────────────────────────────
+// ─── Play-original (no stems) preparation ────────────────────────────
 
-/// Prepare an LRC-provided song that plays over its original mix, without
-/// routing it through the analysis status queue.
+/// Prepare a song that plays over its original mix (provided LRC or a karaoke
+/// video), without routing it through the analysis status queue.
 ///
 /// The analyzer-free work runs synchronously so the song is immediately
 /// playable: materialize the audio, rekey remote rows to the content hash, and
-/// mark the song ready (source=Lrc, no_stems). None of this touches the
+/// mark the song ready (`source`, no_stems). None of this touches the
 /// analyzer server, so it never stalls behind a running analysis.
 ///
 /// The musical key is then detected on a background thread (which contends on
 /// the analyzer server) and patched in once it lands, so the key/tempo controls
 /// unlock later without blocking playback.
-pub(crate) fn prepare_lrc_no_stems(file_hash: &str) -> Result<(), NightingaleError> {
+pub(crate) fn prepare_no_stems(
+    file_hash: &str,
+    source: TranscriptSource,
+) -> Result<(), NightingaleError> {
     let cache = CacheDir::new();
     let Some(song) = library_db::load_song_by_hash(file_hash).ok().flatten() else {
         return Err(NightingaleError::Other("Song not found".into()));
@@ -1126,7 +1129,7 @@ pub(crate) fn prepare_lrc_no_stems(file_hash: &str) -> Result<(), NightingaleErr
     // Mark ready right away (key still unknown) so playback over the original
     // mix is available immediately, before the key detection runs.
     song.is_analyzed = true;
-    song.transcript_source = Some(TranscriptSource::Lrc);
+    song.transcript_source = Some(source);
     song.key = None;
     song.override_key = None;
     song.tempo = 1.0;
@@ -1141,7 +1144,7 @@ pub(crate) fn prepare_lrc_no_stems(file_hash: &str) -> Result<(), NightingaleErr
     std::thread::spawn(move || {
         let cache = CacheDir::new();
         if let Err(e) = run_key_pass(&cache, &local_path, &real_hash) {
-            warn!("[analyzer] LRC key detection failed for {real_hash}: {e}");
+            warn!("[analyzer] Key detection failed for {real_hash}: {e}");
             return;
         }
         let meta = read_transcript_meta(&cache, &real_hash);
@@ -1149,7 +1152,7 @@ pub(crate) fn prepare_lrc_no_stems(file_hash: &str) -> Result<(), NightingaleErr
             updated.key = meta.key;
             let _ = library_db::update_song_fields(&real_hash, &updated);
         }
-        info!("[analyzer] LRC key detection complete for {real_hash}");
+        info!("[analyzer] Key detection complete for {real_hash}");
     });
     Ok(())
 }

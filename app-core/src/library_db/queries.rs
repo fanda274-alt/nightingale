@@ -247,12 +247,12 @@ fn filtered_songs(
         ExtraFilter::Realignable => {
             query = query
                 .filter(songs::is_analyzed.eq(true))
-                .filter(songs::transcript_source.ne_all(["usdx", "lrc"]));
+                .filter(songs::transcript_source.ne_all(["usdx", "lrc", "karaoke"]));
         }
         ExtraFilter::FullReanalyzable => {
             query = query
                 .filter(songs::is_analyzed.eq(true))
-                .filter(songs::transcript_source.ne("usdx"));
+                .filter(songs::transcript_source.ne_all(["usdx", "karaoke"]));
         }
         ExtraFilter::Refreshable => {
             query = query.filter(json_extract_text(songs::payload, "$.usdx").is_null())

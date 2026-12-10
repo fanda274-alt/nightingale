@@ -68,6 +68,7 @@ pub(crate) fn transcript_source_to_db(t: Option<TranscriptSource>) -> Option<Str
         TranscriptSource::Generated => "generated".to_string(),
         TranscriptSource::Usdx => "usdx".to_string(),
         TranscriptSource::Lrc => "lrc".to_string(),
+        TranscriptSource::Karaoke => "karaoke".to_string(),
     })
 }
 

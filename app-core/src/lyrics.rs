@@ -5,7 +5,7 @@ use tracing::{info, warn};
 use ts_rs::TS;
 
 use crate::analyzer::{
-    enqueue_one, is_usdx_song, mark_stems_only, prepare_lrc_no_stems, update_song_analyzed,
+    enqueue_one, is_usdx_song, mark_stems_only, prepare_no_stems, update_song_analyzed,
 };
 use crate::cache::CacheDir;
 use crate::library_db;
@@ -431,10 +431,28 @@ pub fn provide_lrc(file_hash: &str, lrc_text: &str, separate_stems: bool) -> Res
         // synchronously (materialize audio, detect the key) and only then mark
         // the song ready — no status-queue pass, and no transient window where
         // playback assets aren't in place yet.
-        prepare_lrc_no_stems(file_hash).map_err(|e| e.to_string())?;
+        prepare_no_stems(file_hash, TranscriptSource::Lrc).map_err(|e| e.to_string())?;
     }
 
     Ok(())
+}
+
+/// Make a karaoke video (lyrics drawn into the picture) playable right away:
+/// an empty no-stems transcript, so it plays over its own backing track with
+/// no lyrics overlay, guide vocal or scoring.
+pub(crate) fn provide_karaoke_video(file_hash: &str) -> Result<(), String> {
+    let value = serde_json::json!({
+        "language": null,
+        "source": "karaoke",
+        "key": null,
+        "tempo": 1.0,
+        "no_stems": true,
+        "segments": [],
+    });
+    let cache = CacheDir::new();
+    write_transcript_json(&cache, file_hash, &value)
+        .map_err(|e| format!("Failed to write transcript: {e}"))?;
+    prepare_no_stems(file_hash, TranscriptSource::Karaoke).map_err(|e| e.to_string())
 }
 
 /// Apply provided timed LRC to an already-analyzed song, rebuilding the

@@ -171,7 +171,11 @@ pub fn song_finder_search(query: &str, mode: DownloadMode) -> SearchResponse {
     match search_for_mode(&PythonRunner, query, mode) {
         Ok((mut candidates, ranked_for)) if !candidates.is_empty() => {
             let downloaded_ids = lock_store().downloaded_ids.clone();
-            mark_already_have(&mut candidates, &RealLibrary.keys(), &downloaded_ids);
+            mark_already_have(
+                &mut candidates,
+                &RealLibrary.keys(mode == DownloadMode::Karaoke),
+                &downloaded_ids,
+            );
             SearchResponse {
                 candidates,
                 mode: ranked_for,
