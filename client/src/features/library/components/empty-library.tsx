@@ -1,5 +1,6 @@
-import { Disc3Icon, FolderIcon, MusicIcon } from 'lucide-react';
+import { Disc3Icon, FolderIcon, ImportIcon, MusicIcon } from 'lucide-react';
 
+import { useSongPackImport } from '@/features/library/hooks/use-song-pack-import';
 import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useLibrarySourceActions } from '@/features/sources/hooks/use-library-source-actions';
 import { t } from '@/i18n';
@@ -18,6 +19,17 @@ import {
 export const EmptyLibrary = () => {
   const { selectFolder, isPending, libraryPinned } = useLibrarySourceActions();
   const { setMode } = useDialog();
+  const songPackImport = useSongPackImport();
+  const importButton = (
+    <Button
+      variant="outline"
+      onClick={songPackImport.start}
+      disabled={isPending || songPackImport.isImporting}
+    >
+      <ImportIcon />
+      {t('library.songPack.import')}
+    </Button>
+  );
 
   // Pinned library: nothing to pick in-app. An empty list here means the
   // configured folder is still scanning or has no supported files.
@@ -33,6 +45,7 @@ export const EmptyLibrary = () => {
             {t('library.emptyLibrary.theConfiguredMusicFolderIsDescription')}
           </EmptyDescription>
         </EmptyHeader>
+        <EmptyContent>{importButton}</EmptyContent>
       </Empty>
     );
   }
@@ -65,6 +78,7 @@ export const EmptyLibrary = () => {
           <FolderIcon />
           {t('library.emptyLibrary.selectFolder')}
         </Button>
+        {importButton}
       </EmptyContent>
     </Empty>
   );

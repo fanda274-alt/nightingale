@@ -94,6 +94,7 @@ pub struct SongPackProgress {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct SongPackFailure {
+    pub file_hash: String,
     pub title: String,
     pub message: String,
 }
@@ -305,6 +306,7 @@ pub fn import_song_pack(
                     let _ = std::fs::remove_file(path);
                 }
                 result.failed.push(SongPackFailure {
+                    file_hash: song.file_hash.clone(),
                     title: song.title.clone(),
                     message: error.to_string(),
                 });
@@ -326,6 +328,7 @@ pub fn import_song_pack(
     );
     if !result.imported.is_empty() {
         crate::analyzer::resume_key_detection();
+        crate::start_scan();
     }
     Ok(result)
 }

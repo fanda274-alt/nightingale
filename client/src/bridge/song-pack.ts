@@ -1,8 +1,11 @@
+import { open } from '@tauri-apps/plugin-dialog';
 import { z } from 'zod';
 
+import { t } from '@/i18n';
 import type { LibraryMenuFilters } from '@/types/LibraryMenuFilters';
 import type { SongPackEstimate } from '@/types/SongPackEstimate';
 import type { SongPackExportResult } from '@/types/SongPackExportResult';
+import type { SongPackImportResult } from '@/types/SongPackImportResult';
 import type { SongPackProgress } from '@/types/SongPackProgress';
 import type { SongPackSkip } from '@/types/SongPackSkip';
 
@@ -29,6 +32,12 @@ const exportResultSchema = z.object({
   bytes: z.number().nonnegative(),
   skipped: z.array(skipSchema),
 }) satisfies z.ZodType<SongPackExportResult>;
+
+const importResultSchema = z.object({
+  imported: z.array(z.string()),
+  existing: z.array(z.string()),
+  failed: z.array(z.object({ fileHash: z.string(), title: z.string(), message: z.string() })),
+}) satisfies z.ZodType<SongPackImportResult>;
 
 const progressSchema = z.object({
   phase: z.enum(['export', 'import']),
@@ -64,6 +73,22 @@ export const exportSongPack = async (
   }
   return { ...result, delivery: isTauri ? 'filesystem' : 'download' };
 };
+
+/** Desktop opens a file dialog; the web build asks for a path the server can read. */
+export const pickSongPack = async (): Promise<string | undefined> => {
+  if (isTauri) {
+    const picked = await open({
+      multiple: false,
+      filters: [{ name: t('library.songPack.filterName'), extensions: ['ngepack'] }],
+    });
+    return picked ?? undefined;
+  }
+  const typed = window.prompt(t('library.songPack.serverPathPrompt'))?.trim();
+  return typed === undefined || typed === '' ? undefined : typed;
+};
+
+export const importSongPack = async (path: string): Promise<SongPackImportResult> =>
+  importResultSchema.parse(await invoke('import_song_pack', { path }));
 
 export const onSongPackProgress = async (
   cb: (progress: SongPackProgress) => void,

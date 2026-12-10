@@ -9,6 +9,7 @@ const ERROR_KEYS = new Map<string, TranslationKey>([
   ['pack_file_too_large', 'library.songPack.fileTooLarge'],
   ['pack_no_space', 'library.songPack.noSpace'],
   ['pack_empty', 'library.songPack.nothingToExport'],
+  ['pack_invalid', 'library.songPack.invalid'],
 ]);
 
 const REASON_KEYS: Record<SongPackSkipReason, TranslationKey> = {

@@ -1,6 +1,7 @@
-import { Grid2X2Icon, ListChecksIcon, ListIcon, ListMusicIcon } from 'lucide-react';
+import { Grid2X2Icon, ImportIcon, ListChecksIcon, ListIcon, ListMusicIcon } from 'lucide-react';
 import { useRef } from 'react';
 
+import { useSongPackImport } from '@/features/library/hooks/use-song-pack-import';
 import { useLibraryFilter } from '@/features/menu/hooks/use-library-filter';
 import { useSearch } from '@/features/menu/hooks/use-search';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
@@ -48,6 +49,7 @@ export const LibraryToolbar = ({
   const { search, setSearch } = useSearch();
   const { status, transcript_source, setLibraryFilter } = useLibraryFilter();
   const { focus } = useMenuFocus();
+  const songPackImport = useSongPackImport();
   const isActionFocused = (index: number) =>
     focus.active &&
     focus.panel === 'songList' &&
@@ -151,6 +153,16 @@ export const LibraryToolbar = ({
           title={t('library.songPack.pickSongs')}
         >
           <ListChecksIcon />
+        </Button>
+        <Button
+          variant="outline"
+          size="icon"
+          onClick={songPackImport.start}
+          disabled={songPackImport.isImporting}
+          aria-label={t('library.songPack.import')}
+          title={t('library.songPack.import')}
+        >
+          <ImportIcon />
         </Button>
         <BulkActionsMenu />
         <fieldset
