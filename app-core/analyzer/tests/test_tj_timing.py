@@ -492,6 +492,37 @@ class RepeatedChorusTest(unittest.TestCase):
                     self.assertLess(abs(w["start"] - truth), 0.5, f"line {li} ({song.lines[li]})")
 
 
+@unittest.skipUnless(HAVE_FFMPEG, "needs ffmpeg")
+class ClockTest(unittest.TestCase):
+    def test_soundtrack_starting_late_keeps_its_place_against_the_picture(self):
+        # The audio stream starts 0.5 s into the file (muxer delay or edit
+        # list) with a tone; the picture turns white at 1 s. Read without
+        # padding, the tone (and so every wipe timed against the soundtrack)
+        # would sit 0.5 s early.
+        import subprocess
+
+        tmp = tempfile.mkdtemp(prefix="tj_clock_")
+        try:
+            src = os.path.join(tmp, "src.mp4")
+            path = os.path.join(tmp, "late.mp4")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                            "color=black:size=64x64:rate=25:d=3,drawbox=enable='gte(t,1)':w=64:h=64:color=white:t=fill",
+                            "-f", "lavfi", "-i", "sine=f=440:d=2.5", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                            "-c:a", "aac", src], check=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-itsoffset", "0.5", "-i", src,
+                            "-map", "0:v", "-map", "1:a", "-c", "copy", path], check=True)
+            info = T.probe_video(path)
+            frames = [float(f.mean()) for f in T.iter_frames(path, 25.0, 64, 64)]
+            white = next(i for i, v in enumerate(frames) if v > 128) / 25.0
+            audio = T.load_audio(path, 22050, on_video_clock=True)
+            tone = int(np.argmax(np.abs(audio) > 0.05)) / 22050
+            self.assertAlmostEqual(white, 1.0, delta=0.05)
+            self.assertAlmostEqual(tone, 0.5, delta=0.06)
+            self.assertGreater(info.duration, 2.9)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class _Map:
     tempo = 1.0
 
