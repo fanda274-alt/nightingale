@@ -55,24 +55,21 @@ impl MediaSource for FolderSource {
 
     fn scan(&self, ctx: &ScanContext<'_>) -> Result<(), NightingaleError> {
         ensure_root_available(&self.root)?;
-        let media_files = collect_media_paths(&self.root);
+        let (media_files, unreadable_dirs) = collect_media_paths(&self.root);
         // Checked again after the walk: a USB drive pulled mid-scan yields a
         // partial (or empty) list that must not be used to prune the library.
         ensure_root_available(&self.root)?;
         let folder_label = self.label();
 
+        let already_processed: HashSet<String> =
+            library_db::load_song_path_strings(&self.id).unwrap_or_default();
+
         // Source-switch wipes are handled centrally in `scanner::start_scan`;
         // here we only need to prune rows whose paths disappeared between
         // scans of the same folder.
-        let paths: Vec<String> = media_files
-            .iter()
-            .map(|(p, _)| p.to_string_lossy().into_owned())
-            .collect();
+        let paths = paths_to_keep(&media_files, &already_processed, &unreadable_dirs);
         let _ = library_db::delete_songs_not_in_paths(&self.id, &paths);
         let _ = library_db::update_source_scan_meta(&self.id, &folder_label, media_files.len());
-
-        let already_processed: HashSet<String> =
-            library_db::load_song_path_strings(&self.id).unwrap_or_default();
 
         let pending: Vec<_> = media_files
             .into_iter()
@@ -275,11 +272,49 @@ fn resolve_playlist_entry(base: &Path, entry: &str) -> Option<PathBuf> {
     std::fs::canonicalize(candidate).ok()
 }
 
-fn collect_media_paths(folder: &Path) -> Vec<(PathBuf, MediaKind)> {
+/// Paths the prune step keeps: every file the walk found, plus the library
+/// rows under a directory the walk could not read. A folder that fails to
+/// list (a flaky USB stick, a share that drops for a moment, a folder locked
+/// by another program) walks as if it were empty, and its songs, with their
+/// playlists, used to be deleted from the library.
+fn paths_to_keep(
+    media_files: &[(PathBuf, MediaKind)],
+    existing: &HashSet<String>,
+    unreadable_dirs: &[PathBuf],
+) -> Vec<String> {
+    let mut paths: Vec<String> = media_files
+        .iter()
+        .map(|(p, _)| p.to_string_lossy().into_owned())
+        .collect();
+    paths.extend(
+        existing
+            .iter()
+            .filter(|stored| {
+                unreadable_dirs
+                    .iter()
+                    .any(|dir| Path::new(stored.as_str()).starts_with(dir))
+            })
+            .cloned(),
+    );
+    paths
+}
+
+/// Media files under `folder`, and the paths the walk failed to read.
+fn collect_media_paths(folder: &Path) -> (Vec<(PathBuf, MediaKind)>, Vec<PathBuf>) {
+    let mut unreadable = Vec::new();
     let mut paths: Vec<(PathBuf, MediaKind)> = WalkDir::new(folder)
         .follow_links(true)
         .into_iter()
-        .filter_map(|e| e.ok())
+        .filter_map(|e| match e {
+            Ok(entry) => Some(entry),
+            Err(error) => {
+                if let Some(path) = error.path() {
+                    warn!("[scanner] Could not read {}: {error}", path.display());
+                    unreadable.push(path.to_path_buf());
+                }
+                None
+            }
+        })
         .filter(|e| e.path().is_file())
         .filter_map(|e| {
             let kind = classify_media_file(e.path())?;
@@ -300,7 +335,7 @@ fn collect_media_paths(folder: &Path) -> Vec<(PathBuf, MediaKind)> {
         .collect();
 
     paths.retain(|(p, kind)| matches!(kind, MediaKind::Usdx) || !claimed.contains(p));
-    paths
+    (paths, unreadable)
 }
 
 #[cfg(test)]
@@ -315,5 +350,52 @@ mod tests {
         ));
         assert!(ensure_root_available(&missing).is_err());
         assert!(ensure_root_available(&std::env::temp_dir()).is_ok());
+    }
+
+    #[test]
+    fn songs_under_an_unreadable_folder_are_not_pruned() {
+        let root = Path::new("/usb/Karaoke");
+        let found = vec![(root.join("a.mp3"), MediaKind::Audio)];
+        let existing: HashSet<String> = [
+            root.join("a.mp3"),
+            root.join("Ballad/b.mp3"),
+            root.join("Ballad/sub/c.mp3"),
+            root.join("Ballads/deleted.mp3"),
+            root.join("deleted.mp3"),
+        ]
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+
+        let mut keep = paths_to_keep(&found, &existing, &[root.join("Ballad")]);
+        keep.sort();
+
+        let expected: Vec<String> = [
+            root.join("Ballad/b.mp3"),
+            root.join("Ballad/sub/c.mp3"),
+            root.join("a.mp3"),
+        ]
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+        assert_eq!(keep, expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_reports_the_paths_it_could_not_read() {
+        let root = std::env::temp_dir().join(format!("nightingale-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(root.join("a.mp3"), b"x").unwrap_or_else(|e| panic!("{e}"));
+        // A link that cannot be followed fails like an unreadable folder.
+        std::os::unix::fs::symlink(root.join("gone"), root.join("Ballad"))
+            .unwrap_or_else(|e| panic!("{e}"));
+
+        let (found, unreadable) = collect_media_paths(&root);
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(unreadable, vec![root.join("Ballad")]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
