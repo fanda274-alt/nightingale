@@ -194,6 +194,10 @@ pub fn run_vendor_setup(
     mut on_progress: impl FnMut(SetupProgress) + Send,
     mut on_data_migrated: impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
+    // The running analyzer locks files in the venv (and the vendor folder
+    // that may be cleared or moved below) on Windows; keep it stopped until
+    // setup returns.
+    let _analyzer_paused = crate::analyzer::pause_for_setup();
     let mut emit = |step: SetupStep, percent: usize, action: String| {
         on_progress(SetupProgress {
             step,
