@@ -164,7 +164,9 @@ pub(crate) fn parse_lrc(text: &str) -> Result<ParsedLrc, String> {
     for raw_line in text.lines() {
         let (timestamps, content, offset_ms) = split_line(raw_line);
         if let Some(ms) = offset_ms {
-            offset_secs = ms / 1000.0;
+            // A positive offset makes the lyrics come sooner (LRC convention:
+            // "+ shifts time up"), so it is subtracted from every timestamp.
+            offset_secs = -ms / 1000.0;
         }
         if timestamps.is_empty() {
             continue;
@@ -265,4 +267,28 @@ pub(crate) fn parse_lrc(text: &str) -> Result<ParsedLrc, String> {
     }
 
     Ok(ParsedLrc { segments })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_lrc;
+
+    #[test]
+    fn positive_offset_makes_lines_sooner() {
+        let parsed = parse_lrc("[offset:+500]\n[00:10.00]하나\n[00:12.00]둘\n").unwrap();
+        assert!((parsed.segments[0].start - 9.5).abs() < 1e-9);
+        assert!((parsed.segments[1].start - 11.5).abs() < 1e-9);
+        let parsed = parse_lrc("[offset:-250]\n[00:10.00]하나\n").unwrap();
+        assert!((parsed.segments[0].start - 10.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn repeated_and_unordered_timestamps_become_ordered_lines() {
+        let parsed = parse_lrc("[00:30.00][00:10.00]후렴\n[00:20.00]절\n[00:25.00]\n").unwrap();
+        let starts: Vec<f64> = parsed.segments.iter().map(|s| s.start).collect();
+        assert_eq!(starts, vec![10.0, 20.0, 30.0]);
+        assert_eq!(parsed.segments[0].text, "후렴");
+        // The empty timestamp ends the line before it.
+        assert!((parsed.segments[1].end - 25.0).abs() < 1e-9);
+    }
 }

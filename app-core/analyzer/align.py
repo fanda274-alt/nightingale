@@ -480,6 +480,8 @@ def _resolve_line_overlaps(segments: list[dict]) -> None:
             anchor = cw[run]["start"] if run < len(cw) else max(cw[run - 1]["end"], prev_end + 0.1 * run)
             if anchor > prev_end:
                 cw[:run] = _respread(cw[:run], prev_end, anchor)
+        if cw[0]["start"] < prev_end:
+            _move_misplaced_lead(pw, cw, prev_end)
         limit = cw[0]["start"]
         for w in reversed(pw):
             if w["end"] <= limit and w["start"] <= limit:
@@ -490,6 +492,38 @@ def _resolve_line_overlaps(segments: list[dict]) -> None:
         for seg in (prev, cur):
             seg["start"] = seg["words"][0]["start"]
             seg["end"] = max(seg["start"], seg["words"][-1]["end"])
+
+
+def _move_misplaced_lead(pw: list[dict], cw: list[dict], prev_end: float) -> None:
+    """Move the next line's leading words after the previous line when they
+    reach back over most of it.
+
+    Ending the previous line where the next one starts is right for a small
+    overlap (a held last word). But when the next line starts before the
+    middle of the previous one -- typically a repeated line whose padded
+    window also holds the previous line's singing, and which the aligner put
+    there -- cutting would squash the whole previous line to nothing and move
+    it earlier than it is sung. The next line's words that start inside the
+    previous line are then spread after it instead, as estimates.
+    """
+    first = pw[0]["start"]
+    if cw[0]["start"] >= first + 0.5 * (prev_end - first):
+        return
+    m = 0
+    while m < len(cw) and cw[m]["start"] < prev_end:
+        m += 1
+    while m < len(cw) and cw[m]["start"] - prev_end < MIN_GAP_SECONDS_PER_UNIT * sum(
+        _units(w["word"]) for w in cw[:m]
+    ):
+        m += 1
+    if m < len(cw):
+        end = cw[m]["start"]
+    else:
+        units = sum(_units(w["word"]) for w in cw)
+        end = max(cw[-1]["end"], prev_end + units * EST_SECONDS_PER_UNIT)
+    _respread(cw[:m], prev_end, end)
+    for w in cw[:m]:
+        w["estimated"] = True
 
 
 def _respread(entries: list[dict], start: float, end: float) -> list[dict]:

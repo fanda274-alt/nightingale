@@ -134,6 +134,66 @@ class FitLineWindowsTest(unittest.TestCase):
         self.assertEqual(lrc_sync.sung_units("..."), 1)
 
 
+def bar_grid_song(seed=4, bpm=124.0):
+    """A K-pop-like song: one line per bar on a strict bar grid, a repeated
+    chorus, LRC stamps tapped a little after the singer starts."""
+    rng = np.random.default_rng(seed)
+    bar = 240.0 / bpm
+    layout = [0, 8, 4, 8, 4, 0, 8, 4, 8, 4, 4, 0, 8, 4]  # 0 = 4 bars without singing
+    t = 8 * bar
+    windows, texts, sung = [], [], []
+    for n in layout:
+        if n == 0:
+            t += 4 * bar
+            continue
+        for _ in range(n):
+            text = " ".join("".join(rng.choice(list(SYLLABLES), 3)) for _ in range(2))
+            onset = t + rng.uniform(-0.15, 0.1) * bar
+            sung.append((onset, onset + min(0.9 * bar, 6 * rng.uniform(0.2, 0.35))))
+            windows.append(onset + rng.uniform(0.0, 0.4))
+            texts.append(text)
+            t += bar
+    windows = [(s, windows[i + 1] if i + 1 < len(windows) else s + 4.0) for i, s in enumerate(windows)]
+    return bar, windows, texts, sung, t + 2.0
+
+
+class BarGridAmbiguityTest(unittest.TestCase):
+    """The dangerous outcome: an LRC from another cut accepted at a wrong
+    shift (one or two bars off fits a strict bar grid almost as well)."""
+
+    def test_bar_multiple_shifts_are_fitted_or_rejected_never_misplaced(self):
+        bar, windows, texts, sung, duration = bar_grid_song()
+        for k in (-2, -1, 1, 2, 4):
+            with self.subTest(bars=k):
+                shift = k * bar
+                a = activity(sung, duration + 10, shift=shift, noise=0.05)
+                fit = lrc_sync.fit_line_windows(windows, texts, a, HOP, duration + 10)
+                if fit.windows is not None:
+                    # Tapped stamps lag the onsets by ~0.2 s, so the fit lands a bit earlier.
+                    self.assertAlmostEqual(fit.shift, shift - 0.2, delta=0.6)
+
+    @unittest.expectedFailure
+    def test_correct_lrc_on_a_strict_bar_grid_is_accepted(self):
+        # Known false reject (slow whole-song fallback): inside a run of
+        # near-continuous lines a section has no timing structure of its own,
+        # and noise makes a one-bar shift beat the true one by more than
+        # SECTION_GAIN_R. Relaxing it needs care: an extra part longer than
+        # SECTION_SEARCH_SECONDS also shows up as scattered section shifts.
+        bar, windows, texts, sung, duration = bar_grid_song()
+        a = activity(sung, duration + 10, noise=0.05)
+        fit = lrc_sync.fit_line_windows(windows, texts, a, HOP, duration + 10)
+        self.assertIsNotNone(fit.windows, fit.reason)
+
+    def test_extra_bars_in_the_middle_are_rejected(self):
+        bar, windows, texts, sung, duration = bar_grid_song()
+        mid = len(sung) // 2
+        for k in (2, 4, 8):
+            with self.subTest(bars=k):
+                moved = [(s, e) if i < mid else (s + k * bar, e + k * bar) for i, (s, e) in enumerate(sung)]
+                a = activity(moved, duration + 20, noise=0.05)
+                self.assertIsNone(lrc_sync.fit_line_windows(windows, texts, a, HOP, duration + 20).windows)
+
+
 class FitInAlignTest(unittest.TestCase):
     def test_dropped_lines_keep_lines_spans_and_windows_parallel(self):
         windows, texts, sung, duration = make_song()
@@ -323,6 +383,35 @@ class OverlapTest(unittest.TestCase):
         self.assertEqual(segs[0]["end"], 2.5)
         self.assertEqual((segs[1]["words"][0]["start"], segs[1]["words"][0]["end"]), (2.5, 3.0))
         self.assertEqual(segs[1]["start"], 2.5)
+
+
+    def test_next_line_reaching_back_over_the_previous_does_not_erase_it(self):
+        # A repeated line aligned onto the previous line's singing (its padded
+        # window holds both) used to squash the previous line to zero length
+        # and move it earlier than it is sung.
+        segs = [
+            self.seg(("사랑해", 10.0, 11.0), ("너를", 11.0, 12.0)),
+            self.seg(("사랑해", 9.2, 12.5), ("너를", 12.5, 13.0)),
+        ]
+        align._resolve_line_overlaps(segs)
+        self.assertEqual([(w["start"], w["end"]) for w in segs[0]["words"]], [(10.0, 11.0), (11.0, 12.0)])
+        first = segs[1]["words"][0]
+        self.assertEqual((first["start"], first["end"]), (12.0, 12.5))
+        self.assertTrue(first.get("estimated"))
+        self.assertEqual(segs[1]["start"], 12.0)
+
+    def test_next_line_entirely_inside_the_previous_moves_after_it(self):
+        segs = [
+            self.seg(("a", 10.0, 11.0), ("b", 11.0, 12.0)),
+            self.seg(("c", 9.5, 10.0), ("d", 10.0, 10.4)),
+        ]
+        align._resolve_line_overlaps(segs)
+        self.assertEqual(segs[0]["start"], 10.0)
+        self.assertEqual(segs[0]["end"], 12.0)
+        starts = [w["start"] for w in segs[1]["words"]]
+        self.assertGreaterEqual(starts[0], 12.0)
+        self.assertEqual(starts, sorted(starts))
+        self.assertTrue(all(w["end"] > w["start"] for w in segs[1]["words"]))
 
 
 class CleanupTest(unittest.TestCase):
