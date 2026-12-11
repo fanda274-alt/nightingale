@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::{LazyLock, Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, Once, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -115,6 +115,17 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// `None` only while another thread holds the lock. A poisoned lock (a panic
+/// while it was held) still counts as free: plain `try_lock().ok()` read it as
+/// busy forever, so the idle analyzer was never stopped and kept its RAM.
+fn try_lock_unpoisoned<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match mutex.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct ReadyHandshake {
     port: u16,
@@ -123,34 +134,54 @@ struct ReadyHandshake {
     device: Option<String>,
 }
 
-fn drain_lines_to_log<R: BufRead + Send + 'static>(mut reader: R, label: &'static str) {
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => return,
-                Ok(_) => {
-                    let trimmed = line.trim_end();
-                    if !trimmed.is_empty() {
-                        info!("[analyzer {label}] {trimmed}");
-                    }
+/// Reads one line, replacing bytes that are not UTF-8. Native libraries in the
+/// analyzer write to stdout/stderr in the console code page (CP949 on Korean
+/// Windows); `read_line` fails on those bytes. `None` at end of stream.
+fn read_line_lossy<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Option<String>> {
+    buf.clear();
+    if reader.read_until(b'\n', buf)? == 0 {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
+}
+
+/// Logs every line until the stream ends. It must keep reading after a bad
+/// line: once nobody drains the pipe, the analyzer blocks on its next log
+/// write and the song never finishes.
+fn drain_lines<R: BufRead>(mut reader: R, mut sink: impl FnMut(&str)) {
+    let mut buf = Vec::new();
+    loop {
+        match read_line_lossy(&mut reader, &mut buf) {
+            Ok(None) => return,
+            Ok(Some(line)) => {
+                let trimmed = line.trim_end();
+                if !trimmed.is_empty() {
+                    sink(trimmed);
                 }
             }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
         }
+    }
+}
+
+fn drain_lines_to_log<R: BufRead + Send + 'static>(reader: R, label: &'static str) {
+    std::thread::spawn(move || {
+        drain_lines(reader, |line| info!("[analyzer {label}] {line}"));
     });
 }
 
 fn read_ready_handshake<R: BufRead>(reader: &mut R) -> Result<ReadyHandshake, NightingaleError> {
-    let mut line = String::new();
+    let mut buf = Vec::new();
     loop {
-        line.clear();
-        let bytes = reader.read_line(&mut line)?;
-        if bytes == 0 {
+        let Some(line) = read_line_lossy(reader, &mut buf)? else {
             return Err(NightingaleError::Other(
                 "Analyzer server exited before handshake".into(),
             ));
-        }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -361,7 +392,7 @@ fn spawn_idle_watchdog() {
 fn stop_idle_server() -> Option<u32> {
     // Both analysis paths hold this lock while talking to the server, so a
     // failed `try_lock` means real work is in flight.
-    let mut guard = ANALYZER_SERVER.try_lock().ok()?;
+    let mut guard = try_lock_unpoisoned(&ANALYZER_SERVER)?;
     let pid = {
         let state = lock_unpoisoned(&ANALYZER);
         if state.worker_running || state.active_hash.is_some() {
@@ -635,7 +666,7 @@ pub fn shutdown_server() {
     crate::song_finder::song_finder_shutdown();
     // `ServerProcess::drop` kills the child on every platform, which the old
     // Unix-only `kill` shell-out could not do on Windows.
-    let Ok(mut guard) = ANALYZER_SERVER.try_lock() else {
+    let Some(mut guard) = try_lock_unpoisoned(&ANALYZER_SERVER) else {
         warn!("[analyzer] Server busy during shutdown; child will exit with the app");
         return;
     };
@@ -864,12 +895,49 @@ fn spawn_worker() {
                 }
             };
 
-            process_song(&file_hash, &cache);
+            if let Err(message) = run_guarded(|| process_song(&file_hash, &cache)) {
+                recover_from_panic(&file_hash, &message);
+            }
 
             let mut state = lock_unpoisoned(&ANALYZER);
             state.active_hash = None;
         }
     });
+}
+
+/// Runs `work`, turning a panic into its message. Without this a panic in one
+/// song (a bad file, a full disk) ended the worker thread with
+/// `worker_running` still set, so no song was analyzed again until restart
+/// and the idle server was never stopped.
+fn run_guarded(work: impl FnOnce()) -> Result<(), String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|payload| {
+        payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_string())
+    })
+}
+
+fn recover_from_panic(initial_hash: &str, message: &str) {
+    warn!("[analyzer] Analysis of {initial_hash} stopped by a panic: {message}");
+    // The request may have been cut off mid-stream; a fresh server never
+    // hands its leftover events to the next song.
+    lock_unpoisoned(&ANALYZER_SERVER).take();
+    {
+        let mut state = lock_unpoisoned(&ANALYZER);
+        state.cancelled.remove(initial_hash);
+    }
+    lock_unpoisoned(&FORCE_TRANSCRIBE).remove(initial_hash);
+    lock_unpoisoned(&STEMS_ONLY).remove(initial_hash);
+    // Only one song analyzes at a time, so an `Analyzing` row is this song
+    // (possibly under the hash it was rekeyed to).
+    let failure = format!("analysis stopped by an internal error: {message}");
+    for (hash, status) in AnalysisQueue::load().entries {
+        if hash == initial_hash || matches!(status, QueuedStatus::Analyzing(_)) {
+            update_queue_status(&hash, QueuedStatus::Failed(failure.clone()));
+        }
+    }
 }
 
 fn process_song(initial_hash: &str, cache: &CacheDir) {
@@ -987,6 +1055,9 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         }
     };
     let mut retried = false;
+    // The readable out-of-memory text of a first attempt, shown instead of
+    // "Server crashed" when the retry then dies without a message.
+    let mut oom_message: Option<String> = None;
 
     loop {
         let mut guard = lock_unpoisoned(&ANALYZER_SERVER);
@@ -1044,6 +1115,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     info!("[analyzer] Respawning server and retrying with clean GPU");
                     json_str = with_memory_retry(&mut cmd_json, json_str);
                     update_queue_status(file_hash, QueuedStatus::Analyzing(0));
+                    oom_message = Some(msg);
                     continue;
                 }
                 update_queue_status(file_hash, QueuedStatus::Failed(msg));
@@ -1071,10 +1143,8 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     update_queue_status(file_hash, QueuedStatus::Analyzing(0));
                     continue;
                 }
-                update_queue_status(
-                    file_hash,
-                    QueuedStatus::Failed(format!("Server crashed: {e}")),
-                );
+                let failure = oom_message.unwrap_or_else(|| format!("Server crashed: {e}"));
+                update_queue_status(file_hash, QueuedStatus::Failed(failure));
                 return;
             }
         }
@@ -1372,29 +1442,47 @@ fn send_and_monitor(
     server.writer.write_all(b"\n")?;
     server.writer.flush()?;
 
-    let mut line_buf = String::new();
-    loop {
-        if progress_hash.is_some_and(|hash| {
+    let is_cancelled = || {
+        progress_hash.is_some_and(|hash| {
             let state = lock_unpoisoned(&ANALYZER);
             state.cancelled.contains(hash)
                 || initial_hash.is_some_and(|initial| state.cancelled.contains(initial))
-        }) {
+        })
+    };
+    monitor_events(&mut server.reader, is_cancelled, |pct| {
+        if let Some(hash) = progress_hash {
+            update_queue_status(hash, QueuedStatus::Analyzing(pct as usize));
+        }
+    })
+}
+
+/// Reads the server's events for one request until it is done, failed or
+/// cancelled. A cancel shuts the socket down, so a closed or broken
+/// connection after a cancel is the cancel, not a crash.
+fn monitor_events<R: BufRead>(
+    reader: &mut R,
+    is_cancelled: impl Fn() -> bool,
+    mut on_progress: impl FnMut(u32),
+) -> Result<SongResult, NightingaleError> {
+    let mut line_buf = String::new();
+    loop {
+        if is_cancelled() {
             return Ok(SongResult::Cancelled);
         }
 
         line_buf.clear();
-        let bytes = server.reader.read_line(&mut line_buf)?;
+        let bytes = match reader.read_line(&mut line_buf) {
+            Ok(bytes) => bytes,
+            Err(_) if is_cancelled() => return Ok(SongResult::Cancelled),
+            Err(error) => return Err(error.into()),
+        };
+
+        if is_cancelled() {
+            return Ok(SongResult::Cancelled);
+        }
 
         if bytes == 0 {
             return Err("Server closed connection unexpectedly".into());
-        }
-
-        if progress_hash.is_some_and(|hash| {
-            let state = lock_unpoisoned(&ANALYZER);
-            state.cancelled.contains(hash)
-                || initial_hash.is_some_and(|initial| state.cancelled.contains(initial))
-        }) {
-            return Ok(SongResult::Cancelled);
         }
 
         let line = line_buf.trim();
@@ -1412,12 +1500,12 @@ fn send_and_monitor(
 
         match event {
             ServerEvent::Progress { pct, msg } => {
+                // An empty message is the analyzer's heartbeat during a long
+                // step: it only keeps the read timeout from firing.
                 if !msg.is_empty() {
                     info!("[analyzer] progress {pct}% {msg}");
                 }
-                if let Some(hash) = progress_hash {
-                    update_queue_status(hash, QueuedStatus::Analyzing(pct as usize));
-                }
+                on_progress(pct);
             }
             ServerEvent::Done => return Ok(SongResult::Done),
             ServerEvent::Error { kind, msg } => {
@@ -1435,5 +1523,141 @@ fn send_and_monitor(
                 warn!("[analyzer] Ignoring unknown event: {line}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::io::{BufReader, Cursor, Read};
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    #[test]
+    fn drain_keeps_reading_after_bytes_that_are_not_utf8() {
+        // "실패" in CP949, as a native library prints it on Korean Windows.
+        let mut input = b"first\n".to_vec();
+        input.extend_from_slice(&[0xBD, 0xC7, 0xC6, 0xD0, b'\n']);
+        input.extend_from_slice(b"last\n");
+        let mut lines = Vec::new();
+        drain_lines(Cursor::new(input), |line| lines.push(line.to_string()));
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "first");
+        assert_eq!(lines[2], "last");
+    }
+
+    #[test]
+    fn handshake_skips_noise_that_is_not_utf8() {
+        let mut input = vec![0xBF, 0xA1, 0xB7, 0xAF, b'\n'];
+        input.extend_from_slice(br#"{"event":"ready","port":4242,"token":"t"}"#);
+        input.push(b'\n');
+        let handshake = read_ready_handshake(&mut Cursor::new(input)).map(|h| (h.port, h.token));
+        assert_eq!(handshake.ok(), Some((4242, "t".to_string())));
+    }
+
+    fn events(text: &str) -> Cursor<Vec<u8>> {
+        Cursor::new(text.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn heartbeat_progress_keeps_waiting_for_done() {
+        let mut seen = Vec::new();
+        let result = monitor_events(
+            &mut events(
+                "{\"type\":\"progress\",\"pct\":40,\"msg\":\"Separating\"}\n\
+                 {\"type\":\"progress\",\"pct\":40,\"msg\":\"\"}\n\
+                 {\"type\":\"done\",\"hash\":\"h\"}\n",
+            ),
+            || false,
+            |pct| seen.push(pct),
+        );
+        assert!(matches!(result, Ok(SongResult::Done)));
+        assert_eq!(seen, vec![40, 40]);
+    }
+
+    #[test]
+    fn readable_out_of_memory_message_is_kept() {
+        let result = monitor_events(
+            &mut events(
+                "{\"type\":\"error\",\"kind\":\"oom\",\"msg\":\"메모리가 부족해 이 곡을 분석하지 못했습니다\\n\\nTraceback\"}\n",
+            ),
+            || false,
+            |_| {},
+        );
+        match result {
+            Ok(SongResult::Oom(msg)) => assert!(msg.starts_with("메모리가 부족해")),
+            _ => panic!("expected an out-of-memory result"),
+        }
+    }
+
+    #[test]
+    fn closed_connection_after_cancel_is_a_cancel() {
+        // The cancel shuts the socket down while the request runs.
+        let calls = Cell::new(0);
+        let cancelled_after_first_check = || {
+            calls.set(calls.get() + 1);
+            calls.get() > 1
+        };
+        let result = monitor_events(&mut events(""), cancelled_after_first_check, |_| {});
+        assert!(matches!(result, Ok(SongResult::Cancelled)));
+    }
+
+    struct BrokenSocket;
+
+    impl Read for BrokenSocket {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::ConnectionAborted.into())
+        }
+    }
+
+    #[test]
+    fn broken_socket_after_cancel_is_a_cancel() {
+        let calls = Cell::new(0);
+        let cancelled_after_first_check = || {
+            calls.set(calls.get() + 1);
+            calls.get() > 1
+        };
+        let result = monitor_events(
+            &mut BufReader::new(BrokenSocket),
+            cancelled_after_first_check,
+            |_| {},
+        );
+        assert!(matches!(result, Ok(SongResult::Cancelled)));
+    }
+
+    #[test]
+    fn closed_connection_without_cancel_is_an_error() {
+        let result = monitor_events(&mut events(""), || false, |_| {});
+        assert!(result.is_err());
+        let result = monitor_events(&mut BufReader::new(BrokenSocket), || false, |_| {});
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn panic_in_a_song_is_caught_with_its_message() {
+        assert_eq!(run_guarded(|| {}), Ok(()));
+        let result = run_guarded(|| panic!("byte index 3 is not a char boundary"));
+        assert_eq!(
+            result,
+            Err("byte index 3 is not a char boundary".to_string())
+        );
+    }
+
+    #[test]
+    fn poisoned_lock_is_not_reported_as_busy() {
+        let mutex = Arc::new(Mutex::new(1));
+        let poisoner = Arc::clone(&mutex);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.lock();
+            panic!("poison");
+        })
+        .join();
+        assert!(mutex.is_poisoned());
+        assert_eq!(try_lock_unpoisoned(&mutex).map(|guard| *guard), Some(1));
+
+        let held = mutex.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(try_lock_unpoisoned(&mutex).is_none());
+        drop(held);
     }
 }

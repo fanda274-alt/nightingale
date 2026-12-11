@@ -308,6 +308,28 @@ fn next_job() -> Option<(String, Result<PathBuf, String>)> {
     Some((id, folder))
 }
 
+/// A panic in one job used to end the worker thread with `WORKER_RUNNING`
+/// still set, so no song was searched or downloaded again until restart, and
+/// the job stayed in the list as running.
+fn process_job_guarded(id: &str, folder: &Path) {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        process_job(id, &PythonRunner, &RealLibrary, folder);
+    }));
+    if let Err(payload) = outcome {
+        let message = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_string());
+        warn!("[song-finder] job {id} stopped by a panic: {message}");
+        update_job(true, id, |job| {
+            job.status = JobStatus::Failed;
+            job.progress = None;
+            job.error = Some(JobError::new("internal", message));
+        });
+    }
+}
+
 /// Starts the worker thread unless one is running. It stops when no job is
 /// pending or the environment is not ready.
 pub(crate) fn ensure_worker() {
@@ -318,7 +340,7 @@ pub(crate) fn ensure_worker() {
         loop {
             while let Some((id, folder)) = next_job() {
                 match folder {
-                    Ok(folder) => process_job(&id, &PythonRunner, &RealLibrary, &folder),
+                    Ok(folder) => process_job_guarded(&id, &folder),
                     Err(message) => update_job(true, &id, |job| {
                         job.status = JobStatus::Failed;
                         job.error = Some(JobError::new("folder", message));

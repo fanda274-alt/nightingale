@@ -104,6 +104,14 @@ pub(crate) fn env_status() -> SongFinderEnv {
 /// Writes the embedded script once per app run so an app update ships its
 /// new script without a re-setup.
 pub(crate) fn ensure_script() -> Result<PathBuf, String> {
+    // One writer at a time: a second `fs::write` truncating the script while
+    // a Python process started by the first one reads it made that search or
+    // download fail with a syntax error (the worker, a search and the
+    // prepare thread all arrive here when the app starts).
+    static WRITE: Mutex<()> = Mutex::new(());
+    let _write = WRITE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = script_path();
     if SCRIPT_WRITTEN.load(Ordering::SeqCst) && path.is_file() {
         return Ok(path);
