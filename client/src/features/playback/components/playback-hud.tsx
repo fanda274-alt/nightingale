@@ -622,7 +622,11 @@ function PlaybackHudImpl({
       gapHintRef.current = idx;
       const caption = computeLyricGapCaption(segments, time, idx);
       if (typeof caption === 'string' && caption !== '') {
-        el.textContent = caption;
+        // Runs ~30 times a second; an unchanged caption must not be rewritten
+        // (relayout, and a fresh announcement in the polite live region).
+        if (el.textContent !== caption) {
+          el.textContent = caption;
+        }
         el.style.display = '';
       } else {
         el.style.display = 'none';

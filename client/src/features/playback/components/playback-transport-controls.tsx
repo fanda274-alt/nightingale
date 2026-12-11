@@ -16,6 +16,13 @@ import { cn } from '@/shared/utils/cn';
 import { formatSeconds } from '@/shared/utils/format-duration';
 import type { Segment } from '@/types/Transcript';
 
+/** Called ~30 times a second: rewriting an unchanged text still relays out the HUD. */
+function setText(el: HTMLElement | null, text: string) {
+  if (el && el.textContent !== text) {
+    el.textContent = text;
+  }
+}
+
 const isSeekKey = (key: string) =>
   ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(key);
 
@@ -95,9 +102,7 @@ export function TransportControls({
         if (sliderRef.current) {
           sliderRef.current.value = String(clamped);
         }
-        if (timerRef.current) {
-          timerRef.current.textContent = `${formatSeconds(clamped)} / ${formatSeconds(duration)}`;
-        }
+        setText(timerRef.current, `${formatSeconds(clamped)} / ${formatSeconds(duration)}`);
       }
 
       const available = lines.isAvailable();
