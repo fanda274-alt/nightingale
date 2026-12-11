@@ -204,6 +204,11 @@ fn register_window_state(window: &WebviewWindow, state: WindowState) {
             }
         }
         WindowEvent::Destroyed if label == "main" => app.exit(0),
+        // Normally the playback window publishes "no song" before it closes;
+        // if it went without, the analyzer would stay at idle priority.
+        WindowEvent::Destroyed if label == "playback" => {
+            app.state::<CommandState>().end_session_playback();
+        }
         _ => {}
     });
 }
