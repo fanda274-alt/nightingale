@@ -431,6 +431,10 @@ fn run_rubberband_filter(
     tempo_ratio: f64,
 ) -> Result<(), NightingaleError> {
     let filter = format!("rubberband=pitch={pitch_ratio}:tempo={tempo_ratio}");
+    // Written beside the target and renamed into place: a variant is reused
+    // whenever its file exists, so a file that a failed or killed ffmpeg left
+    // half-written played cut short at that key and tempo for good.
+    let partial = partial_path(output);
     let status = silent_command(ffmpeg_path())
         .args(["-y", "-i"])
         .arg(input)
@@ -441,17 +445,39 @@ fn run_rubberband_filter(
             "libmp3lame",
             "-q:a",
             "2",
+            "-f",
+            "mp3",
             "-v",
             "error",
         ])
-        .arg(output)
-        .status()?;
+        .arg(&partial)
+        .status();
+    let status = match status {
+        Ok(status) => status,
+        Err(error) => {
+            let _ = std::fs::remove_file(&partial);
+            return Err(error.into());
+        }
+    };
     if !status.success() {
+        let _ = std::fs::remove_file(&partial);
         return Err(NightingaleError::Other(format!(
             "ffmpeg rubberband failed with status {status}"
         )));
     }
+    if let Err(error) = std::fs::rename(&partial, output) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(error.into());
+    }
     Ok(())
+}
+
+/// `<output>.<random>.part`, which the startup sweep removes if a kill left
+/// it; random so two shifts to the same variant never write one file.
+fn partial_path(output: &Path) -> PathBuf {
+    let mut name = output.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{:08x}.part", rand::random::<u32>()));
+    output.with_file_name(name)
 }
 
 fn run_rubberband_pair_parallel(
@@ -1282,6 +1308,22 @@ pub fn prefetch_one_per_flavor(mut on_progress: impl FnMut(&str) + Send) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_rubberband_leaves_no_variant_behind() {
+        let dir = std::env::temp_dir().join(format!(
+            "ng-rubberband-{}-{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let output = dir.join("h_instrumental_C_1.2.mp3");
+        let result = run_rubberband_filter(&dir.join("missing.mp3"), &output, 1.0, 1.2);
+        assert!(result.is_err());
+        let left: Vec<_> = std::fs::read_dir(&dir).expect("read dir").flatten().collect();
+        assert!(left.is_empty(), "nothing is left to be reused: {left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tempo_scaling_keeps_the_recorded_lyrics_timing() {

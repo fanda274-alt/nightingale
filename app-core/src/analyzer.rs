@@ -1239,16 +1239,32 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         let mut guard = lock_unpoisoned(&ANALYZER_SERVER);
 
         if let Err(e) = ensure_server(&mut guard, &|| is_cancelled(initial_hash, file_hash)) {
-            if !discard_cancelled_job(initial_hash, file_hash) {
-                warn!("[analyzer] Failed to start server: {e}");
-                update_queue_status(file_hash, QueuedStatus::Failed(e.to_string()));
+            if discard_cancelled_job(initial_hash, file_hash) {
+                return;
             }
+            if setup_running() && !SHUTTING_DOWN.load(Ordering::SeqCst) {
+                // Setup began while the server was starting (a start takes
+                // minutes on a slow PC) and stopped it: wait setup out and
+                // run the song again, as for a request setup cut off.
+                info!("[analyzer] Setup stopped the analyzer start; analyzing again after it");
+                continue;
+            }
+            warn!("[analyzer] Failed to start server: {e}");
+            update_queue_status(file_hash, QueuedStatus::Failed(e.to_string()));
             return;
         }
 
         if discard_cancelled_job(initial_hash, file_hash) {
             *guard = None;
             return;
+        }
+
+        // A setup that began after the start had passed its last stop check
+        // found no request to cut off and now waits for this lock: sending the
+        // song would hold setup for the whole analysis.
+        if setup_running() {
+            *guard = None;
+            continue;
         }
 
         let Some(server) = guard.as_mut() else {
@@ -1305,11 +1321,17 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     oom_message = Some(msg);
                     continue;
                 }
-                update_queue_status(file_hash, QueuedStatus::Failed(msg));
+                // A cancel that came with the error must not leave its mark
+                // behind: the song's next analysis would be dropped at once.
+                if !discard_cancelled_job(initial_hash, file_hash) {
+                    update_queue_status(file_hash, QueuedStatus::Failed(msg));
+                }
                 return;
             }
             Ok(SongResult::Error(msg)) => {
-                update_queue_status(file_hash, QueuedStatus::Failed(msg));
+                if !discard_cancelled_job(initial_hash, file_hash) {
+                    update_queue_status(file_hash, QueuedStatus::Failed(msg));
+                }
                 return;
             }
             Ok(SongResult::Stalled(msg)) => {
