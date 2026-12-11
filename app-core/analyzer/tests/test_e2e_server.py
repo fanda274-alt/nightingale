@@ -262,7 +262,7 @@ def check_event(msg: dict) -> None:
         assert isinstance(msg["pct"], int) and 0 <= msg["pct"] <= 100, msg
         assert isinstance(msg.get("msg", ""), str), msg
     elif kind == "error":
-        assert msg.get("kind") in ("oom", "generic"), msg
+        assert msg.get("kind") in ("oom", "oom_final", "generic"), msg
         assert isinstance(msg.get("msg"), str) and msg["msg"], msg
 
 
@@ -513,7 +513,7 @@ class MemoryTest(E2EBase):
         self.assertEqual([(a["tier"], a["chunk_secs"]) for a in aligns],
                          [("low", 30.0), ("low", 15.0), ("minimal", 20.0)])
         models = [(c["tier"], c["model"], c["threads"]) for c in server.calls("whisperx.load_model")]
-        self.assertEqual(models, [("low", "large-v3", 4), ("minimal", "large-v3-turbo", 4)])
+        self.assertEqual(models, [("low", "large-v3-turbo", 4), ("minimal", "large-v3-turbo", 4)])
         seps = server.calls("Separator")
         self.assertEqual(len(seps), 1, "stems from the first attempt are reused")
         self.assertEqual(seps[0]["mdxc_params"]["overlap"], 2)
@@ -564,7 +564,9 @@ class MemoryTest(E2EBase):
         messages = server.run(self.analyze_cmd("oom2", lyrics=lyrics, language="en", memory_retry=True))
         err = messages[-1]
         self.assertEqual(err["type"], "error")
-        self.assertEqual(err["kind"], "oom")
+        # oom_final: the lightest settings already failed here, so the app
+        # must not restart the server for another attempt.
+        self.assertEqual(err["kind"], "oom_final")
         self.assertTrue(err["msg"].startswith("Not enough memory"), err["msg"][:200])
         self.assertFalse(os.path.isfile(os.path.join(self.cache, "oom2_transcript.json")))
         # Same server, next song, memory back: nothing of the failed song sticks.
