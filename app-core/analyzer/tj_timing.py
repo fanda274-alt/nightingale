@@ -101,11 +101,14 @@ def probe_video(path: str) -> VideoInfo:
     return VideoInfo(size[0], size[1], fps, dur)
 
 
-def iter_frames(path: str, fps: float, out_w: int, out_h: int, crop: tuple[int, int, int, int] | None = None):
+def iter_frames(path: str, fps: float, out_w: int, out_h: int, crop: tuple[int, int, int, int] | None = None,
+                packed: bool = False):
     """Yield RGB frames (``out_h x out_w x 3`` uint8) at a fixed ``fps``.
 
     ``crop`` is ``(x, y, w, h)`` in source pixels, applied before scaling. The
-    i-th frame shows the picture at ``i / fps`` seconds.
+    i-th frame shows the picture at ``i / fps`` seconds. With ``packed`` the
+    frames are ``out_h x out_w`` uint16 RGB565 instead (a third less to pipe,
+    and one table lookup classifies a pixel, see :func:`classify_packed`).
     """
     filters = [f"fps={fps}"]
     if crop is not None:
@@ -114,17 +117,21 @@ def iter_frames(path: str, fps: float, out_w: int, out_h: int, crop: tuple[int, 
     filters.append(f"scale={out_w}:{out_h}:flags=area")
     cmd = [
         _ffmpeg(), "-v", "error", "-nostdin", "-i", path, "-an", "-sn",
-        "-vf", ",".join(filters), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        "-vf", ",".join(filters), "-f", "rawvideo", "-pix_fmt", "rgb565le" if packed else "rgb24", "-",
     ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=out_w * out_h * 3 * 8)
-    size = out_w * out_h * 3
+    bpp = 2 if packed else 3
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=out_w * out_h * bpp * 8)
+    size = out_w * out_h * bpp
     try:
         assert proc.stdout is not None
         while True:
             buf = proc.stdout.read(size)
             if len(buf) < size:
                 break
-            yield np.frombuffer(buf, dtype=np.uint8).reshape(out_h, out_w, 3)
+            if packed:
+                yield np.frombuffer(buf, dtype="<u2").reshape(out_h, out_w)
+            else:
+                yield np.frombuffer(buf, dtype=np.uint8).reshape(out_h, out_w, 3)
     finally:
         if proc.stdout:
             proc.stdout.close()
@@ -185,7 +192,10 @@ def near_outline(frame: np.ndarray, reach: int = OUTLINE_REACH) -> np.ndarray:
     line with dark on both sides (left and right, or above and below). A
     bright patch of background, even one touching the outline, is not.
     """
-    dark = frame.max(axis=2) < 100
+    return _near_dark(frame.max(axis=2) < 100, reach)
+
+
+def _near_dark(dark: np.ndarray, reach: int = OUTLINE_REACH) -> np.ndarray:
     left = np.zeros_like(dark)
     right = np.zeros_like(dark)
     up = np.zeros_like(dark)
@@ -196,6 +206,27 @@ def near_outline(frame: np.ndarray, reach: int = OUTLINE_REACH) -> np.ndarray:
         up[d:, :] |= dark[:-d, :]
         down[:-d, :] |= dark[d:, :]
     return (left & right) | (up & down)
+
+
+_PACKED: tuple[np.ndarray, np.ndarray] | None = None
+
+
+def _packed_tables() -> tuple[np.ndarray, np.ndarray]:
+    """Colour class and "dark" for every RGB565 value."""
+    global _PACKED
+    if _PACKED is None:
+        v = np.arange(65536, dtype=np.uint32)
+        r5, g6, b5 = v >> 11, (v >> 5) & 63, v & 31
+        rgb = np.stack([(r5 << 3) | (r5 >> 2), (g6 << 2) | (g6 >> 4), (b5 << 3) | (b5 >> 2)], axis=1)
+        rgb = rgb.astype(np.uint8).reshape(1, 65536, 3)
+        _PACKED = (classify(rgb)[0], rgb.max(axis=2)[0] < 100)
+    return _PACKED
+
+
+def classify_packed(frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Colour classes (as :func:`classify`) and the dark mask of an RGB565 frame."""
+    cls_t, dark_t = _packed_tables()
+    return np.take(cls_t, frame), np.take(dark_t, frame)
 
 
 def _class_group(c: int) -> set[int]:
@@ -241,9 +272,9 @@ def learn_palette(path: str, info: VideoInfo) -> Palette:
     pair_rows = np.zeros((N_CLASSES, N_CLASSES, h), dtype=np.int64)
     buf: list[np.ndarray] = []
     hold = LEARN_HOLD
-    for frame in iter_frames(path, LEARN_FPS, w, h):
-        cls = classify(frame)
-        cls[~near_outline(frame, 2)] = 0
+    for frame in iter_frames(path, LEARN_FPS, w, h, packed=True):
+        cls, dark = classify_packed(frame)
+        cls[~_near_dark(dark, 2)] = 0
         buf.append(cls)
         if len(buf) < 2 * hold:
             continue
@@ -365,6 +396,7 @@ class WipeReading:
     lines: list[TjLine]
     fps: float
     width: int
+    space_units: float = 0.3  # width of a space in syllable widths, set by match_lines
 
 
 FRONT_COLUMN_COST = 0.1
@@ -411,18 +443,22 @@ def read_wipes(path: str, info: VideoInfo, palette: Palette) -> WipeReading:
     white_run = np.zeros((out_h, width), dtype=np.uint8)
     memory = int(round(SUNG_MEMORY_S * fps))
     steady = max(2, int(round(STEADY_WHITE_S * fps)))
-    for i, frame in enumerate(iter_frames(path, fps, width, out_h, crop=(0, y_top, info.width, crop_h))):
-        cls = classify(frame)
-        cls[~near_outline(frame)] = 0
-        um, sm = lut_u[cls], lut_s[cls]
+    cls_t, dark_t = _packed_tables()
+    unsung_t, sung_t = lut_u[cls_t], lut_s[cls_t]
+    for i, frame in enumerate(iter_frames(path, fps, width, out_h, crop=(0, y_top, info.width, crop_h), packed=True)):
+        near = _near_dark(np.take(dark_t, frame))
+        um = np.take(unsung_t, frame)
+        um &= near
+        sm = np.take(sung_t, frame)
+        sm &= near
         np.minimum(white_run, 250, out=white_run)
         white_run += 1
         white_run[~um] = 0
         last_unsung[white_run >= steady] = i
         sm &= (i - last_unsung) <= memory
         for k, (r0, r1) in enumerate(band_rows):
-            per_band_u[k].append(um[r0:r1].sum(axis=0).astype(np.uint16))
-            per_band_s[k].append(sm[r0:r1].sum(axis=0).astype(np.uint16))
+            per_band_u[k].append(um[r0:r1].view(np.uint8).sum(axis=0, dtype=np.uint16))
+            per_band_s[k].append(sm[r0:r1].view(np.uint8).sum(axis=0, dtype=np.uint16))
 
     lines: list[TjLine] = []
     for k in range(len(band_rows)):
@@ -616,6 +652,7 @@ class LyricWord:
     text: str
     line: int
     units: float
+    spaced: bool = True  # a space separates it from the word before (not so inside CJK lines)
 
 
 @dataclass
@@ -634,24 +671,40 @@ SKIP_UNIT_COST = 0.9
 GAP_BONUS = 3.0
 LINE_EDGE_COST = 2.5
 UNIT_PER_HEIGHT = (0.75, 1.6)  # syllable width / lyric text height
+GOOD_RATIO = 0.08  # |log(width ratio)| for a line to count as fitting...
+GOOD_GAP = 0.7  # ...and how well its spaces must sit on gaps
 LINE_JOIN_COST = 1.5
 
 
 class _Spans:
-    def __init__(self, words: list[LyricWord]):
+    def __init__(self, words: list[LyricWord], space: float = SPACE_UNITS):
+        self.space = space
         self.cum = np.concatenate(([0.0], np.cumsum([w.units for w in words])))
+        self.spc = np.concatenate(([0.0], np.cumsum([1.0 if w.spaced else 0.0 for w in words])))
+        self.spaced = [w.spaced for w in words]
+
+    def n_spaces(self, a: int, b: int) -> float:
+        return float(self.spc[b] - self.spc[a + 1]) if b > a + 1 else 0.0
 
     def units(self, a: int, b: int) -> float:
-        return float(self.cum[b] - self.cum[a]) + SPACE_UNITS * (b - a - 1)
+        return float(self.cum[b] - self.cum[a]) + self.space * self.n_spaces(a, b)
 
-    def boundaries(self, a: int, b: int) -> list[float]:
-        """Where each space between words a..b falls, as a fraction of the span."""
+    def cuts(self, a: int, b: int) -> list[tuple[float, bool]]:
+        """Each word boundary between words a..b as (fraction of the span at the
+        middle of the space, or where the characters meet; whether it is a space)."""
         total = self.units(a, b)
         out = []
         for w in range(a + 1, b):
-            left = float(self.cum[w] - self.cum[a]) + SPACE_UNITS * (w - a - 1)
-            out.append((left + SPACE_UNITS / 2) / total)
+            left = float(self.cum[w] - self.cum[a]) + self.space * self.n_spaces(a, w)
+            if self.spaced[w]:
+                out.append(((left + self.space / 2) / total, True))
+            else:
+                out.append((left / total, False))
         return out
+
+    def boundaries(self, a: int, b: int) -> list[float]:
+        """Where each space between words a..b falls, as a fraction of the span."""
+        return [f for f, sp in self.cuts(a, b) if sp]
 
 
 GAP_TOL = 0.5  # how far (in syllable widths) a space may sit from where the lyrics predict it
@@ -719,37 +772,73 @@ def match_lines(reading: WipeReading, lyric_words: list[LyricWord]) -> tuple[lis
     programming in order), with a bonus when the predicted spaces sit on gaps
     seen on screen. Screen lines or lyric words with no counterpart are
     skipped at a cost. Returns the matches, the share of the lyrics matched
-    well, and pixels per Hangul syllable.
+    well (width and spaces both fit), and pixels per Hangul syllable. The
+    width of a space is learnt from the video and left in
+    ``reading.space_units``.
     """
     lines = reading.lines
     if not lines or not lyric_words:
         raise TjTimingError("nothing to match")
-    spans = _Spans(lyric_words)
-    widths = [ln.x1 - ln.x0 for ln in lines]
+    n_words = len(lyric_words)
+    raw_widths = np.array([ln.x1 - ln.x0 for ln in lines], dtype=np.float64)
     # A Hangul syllable is about as wide as the text is tall: that bounds the
     # scale, so a song read with half its lines missing (say, a duet colour
     # not recognised) cannot be fitted by squeezing two lyric lines into one.
     th = float(np.median([ln.text_height for ln in lines])) or 1.0
     k_lo, k_hi = UNIT_PER_HEIGHT[0] * th, UNIT_PER_HEIGHT[1] * th
-    k = sum(widths) / max(1e-6, spans.units(0, len(lyric_words)))
+    space, edge = SPACE_UNITS, 0.0
+    spans = _Spans(lyric_words, space)
+    k = float(raw_widths.sum()) / max(1e-6, spans.units(0, n_words))
     k = min(k_hi, max(k_lo, k))
     matches: list[LineMatch] = []
-    for _ in range(4):
+    for it in range(6):
+        widths = list(raw_widths + edge)
         matches = _line_dp(lines, widths, lyric_words, spans, k)
-        ratios = [m.ratio for m in matches]
-        if not ratios:
+        if not matches:
             break
-        k_new = min(k_hi, max(k_lo, k * float(np.median(ratios))))
-        done = abs(k_new - k) / k < 0.005
-        k = k_new
-        if done:
-            matches = _line_dp(lines, widths, lyric_words, spans, k)
+        old = (k, space, edge)
+        fit = _fit_scale(matches, raw_widths, spans) if it >= 1 else None
+        if fit is not None:
+            k, space, edge = fit
+            spans = _Spans(lyric_words, space)
+        else:
+            k *= float(np.median([m.ratio for m in matches]))
+        k = min(k_hi, max(k_lo, k))
+        if abs(k - old[0]) / old[0] < 0.003 and abs(space - old[1]) < 0.01 and abs(edge - old[2]) < 0.3:
             break
-    good = sum(spans.units(m.w0, m.w1) for m in matches if abs(math.log(m.ratio)) < 0.15)
-    coverage = good / max(1e-6, spans.units(0, len(lyric_words)))
+    widths = list(raw_widths + edge)
+    matches = _line_dp(lines, widths, lyric_words, spans, k)
+    reading.space_units = space
+    good = 0.0
+    for m in matches:
+        gs = _gap_score(lines[m.tj_line], spans.boundaries(m.w0, m.w1), k)
+        if abs(math.log(m.ratio)) < GOOD_RATIO and gs >= GOOD_GAP:
+            good += spans.units(m.w0, m.w1)
+    coverage = good / max(1e-6, spans.units(0, n_words))
     _log(f"matched {len(matches)} of {len(lines)} screen lines to the lyrics, "
-         f"{coverage:.0%} of the lyrics fit ({k:.1f} px per syllable)")
+         f"{coverage:.0%} of the lyrics fit ({k:.1f} px per syllable, space {space:.2f}, edge {edge:.1f} px)")
     return matches, coverage, k
+
+
+def _fit_scale(matches: list[LineMatch], raw_widths: np.ndarray, spans: _Spans):
+    """Least-squares ``width = k * syllables + k * space * spaces - edge`` over
+    the matched lines: the font's syllable width, its space width and how much
+    narrower the visible text is than its advance (side bearings, outline)."""
+    if len(matches) < 6:
+        return None
+    U = np.array([spans.cum[m.w1] - spans.cum[m.w0] for m in matches])
+    N = np.array([spans.n_spaces(m.w0, m.w1) for m in matches])
+    W = raw_widths[[m.tj_line for m in matches]]
+    if np.ptp(N) < 1 or np.ptp(U) < 2:
+        return None
+    A = np.stack([U, N, -np.ones_like(U)], axis=1)
+    sol, *_ = np.linalg.lstsq(A, W, rcond=None)
+    k, ks, edge = (float(v) for v in sol)
+    if not k > 0:
+        return None
+    space = min(0.9, max(0.15, ks / k))
+    edge = min(0.4 * k, max(0.0, edge))
+    return k, space, edge
 
 
 def _line_dp(lines, widths, words, spans: _Spans, k: float) -> list[LineMatch]:
@@ -815,6 +904,8 @@ def _line_dp(lines, widths, words, spans: _Spans, k: float) -> list[LineMatch]:
 SYNC_SR = 22050
 SYNC_HOP = 0.1
 SYNC_WIN = 4096
+MAX_SYNC_COST = 0.4  # mean chroma distance along the sync path
+MAX_SYNC_CONTRAST = 0.8  # ... relative to the typical distance (unrelated music sits near 0.5-1)
 
 
 def chroma(audio: np.ndarray, sr: int = SYNC_SR, hop_s: float = SYNC_HOP) -> np.ndarray:
@@ -893,6 +984,7 @@ class SyncMap:
     mean_cost: float
     offset: float
     tempo: float
+    contrast: float = 0.0  # path distance / typical distance between the soundtracks
 
     def __call__(self, t: float) -> float:
         return float(np.interp(t, self.knots_tj, self.knots_orig,
@@ -924,6 +1016,12 @@ def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
     lo, hi = (region if region else (0.0, len(X) * SYNC_HOP))
     in_region = (tt >= lo) & (tt <= hi)
     mean_cost = float(cost[pi[in_region], pj[in_region]].mean()) if in_region.any() else 1.0
+    # DTW always finds some cheap path; compare it with how far apart the two
+    # soundtracks are on average, which unrelated music also has to beat.
+    rows = np.unique(pi[in_region]) if in_region.any() else np.arange(len(X))
+    sound_x = rows[~silent_x[rows]]
+    typical = float(np.median(cost[np.ix_(sound_x[::5], np.nonzero(~silent_y)[0][::5])])) if sound_x.size else 1.0
+    contrast = mean_cost / max(1e-6, typical)
 
     # Local straight-line fits over +-8 s turn the 0.1 s path steps into a
     # smooth, sub-step map.
@@ -942,14 +1040,15 @@ def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
     tempo = float(np.median(slopes[reg])) if reg.any() else 1.0
     offset = float(np.median(vals[reg] - grid[reg] * tempo)) if reg.any() else 0.0
     _log(f"soundtrack sync: key shift {shift}, tempo x{tempo:.3f}, offset {offset:+.2f}s, "
-         f"mean distance {mean_cost:.3f}")
-    if mean_cost > 0.45:
-        raise TjTimingError(f"the karaoke soundtrack does not match the song (distance {mean_cost:.2f})")
+         f"mean distance {mean_cost:.3f} ({contrast:.2f} of typical)")
+    if mean_cost > MAX_SYNC_COST or contrast > MAX_SYNC_CONTRAST:
+        raise TjTimingError(f"the karaoke soundtrack does not match the song (distance {mean_cost:.2f}, "
+                            f"{contrast:.2f} of typical)")
     if reg.any():
         s = slopes[reg]
         if np.percentile(s, 10) < 0.75 or np.percentile(s, 90) > 1.33:
             raise TjTimingError("the karaoke soundtrack runs at a very different speed")
-    return SyncMap(grid, vals, shift, mean_cost, offset, tempo)
+    return SyncMap(grid, vals, shift, mean_cost, offset, tempo, contrast)
 
 
 # ---------------------------------------------------------------------------
@@ -958,6 +1057,7 @@ def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
 
 FILL_KNOTS = 8
 MIN_COVERAGE = 0.7
+MIN_LINES = 3
 
 
 def split_lyric_words(lines: list[str]) -> list[LyricWord]:
@@ -966,8 +1066,9 @@ def split_lyric_words(lines: list[str]) -> list[LyricWord]:
         tokens = line.split()
         if len(tokens) == 1 and not any(c.isspace() for c in line) and _is_spaceless(line):
             tokens = list(line)
-        for tok in tokens:
-            words.append(LyricWord(tok, li, max(0.25, char_units(tok))))
+        joined = len(tokens) > 1 and len(tokens) == len(line)  # characters of a spaceless line
+        for ti, tok in enumerate(tokens):
+            words.append(LyricWord(tok, li, max(0.25, char_units(tok)), spaced=not (joined and ti > 0)))
     return words
 
 
@@ -985,16 +1086,21 @@ def _word_spans(ln: TjLine, words: list[LyricWord], spans: _Spans, w0: int, w1: 
     sits near a gap seen on screen snaps to that gap.
     """
     width = ln.x1 - ln.x0
-    fracs = spans.boundaries(w0, w1)
+    all_cuts = spans.cuts(w0, w1)
+    fracs = [f for f, sp in all_cuts if sp]
     total = spans.units(w0, w1)
-    half_space = 0.5 * SPACE_UNITS / total * width
+    half_space = 0.5 * spans.space / total * width
+    picked = iter(_pick_gaps(ln, fracs, unit_px))
     cuts: list[tuple[float, float]] = []
-    for f, g in zip(fracs, _pick_gaps(ln, fracs, unit_px)):
+    for f, sp in all_cuts:
+        p = ln.x0 + f * width
+        g = next(picked) if sp else None
         if g is not None:
             cuts.append((float(g[0]), float(g[1])))
-        else:
-            p = ln.x0 + f * width
+        elif sp:
             cuts.append((p - half_space, p + half_space))
+        else:
+            cuts.append((p, p))
     out = []
     left = float(ln.x0)
     for a, b in cuts:
@@ -1081,7 +1187,7 @@ def word_timings(reading: WipeReading, lyric_words: list[LyricWord], matches: li
                  unit_px: float, to_orig) -> list[dict | None]:
     """Start, end and fill knots (original-recording seconds) for each lyric word."""
     out: list[dict | None] = [None] * len(lyric_words)
-    spans = _Spans(lyric_words)
+    spans = _Spans(lyric_words, reading.space_units)
     for m in matches:
         ln = reading.lines[m.tj_line]
         cols = _word_spans(ln, lyric_words, spans, m.w0, m.w1, unit_px)
@@ -1126,6 +1232,8 @@ def time_lyrics(video_path: str, audio_path: str, lines: list[str], *,
     stats["coverage"] = coverage
     if coverage < MIN_COVERAGE:
         raise TjTimingError(f"only {coverage:.0%} of the lyrics fit the words on screen")
+    if len(matches) < MIN_LINES:
+        raise TjTimingError(f"only {len(matches)} lyric lines were found on screen")
 
     t3 = time.perf_counter()
     region = (reading.lines[0].start - 5.0, reading.lines[-1].end + 5.0)
@@ -1133,7 +1241,8 @@ def time_lyrics(video_path: str, audio_path: str, lines: list[str], *,
     orig = sync_audio if sync_audio is not None else load_audio(audio_path, SYNC_SR)
     smap = sync_map(tj_audio, orig, SYNC_SR, region)
     stats["sync_s"] = time.perf_counter() - t3
-    stats.update(tempo=smap.tempo, offset=smap.offset, key_shift=smap.key_shift, sync_cost=smap.mean_cost)
+    stats.update(tempo=smap.tempo, offset=smap.offset, key_shift=smap.key_shift, sync_cost=smap.mean_cost,
+                 sync_contrast=smap.contrast)
 
     timings = word_timings(reading, lyric_words, matches, unit_px, smap)
     segments = _segments(lines, lyric_words, timings)
