@@ -64,6 +64,7 @@ export const SongGridCard = memo(
         <AlbumArt
           song={song}
           className="size-24 rounded-md"
+          displaySize={96}
           fallbackIconClassName="size-5"
           showVideoBadge
         />

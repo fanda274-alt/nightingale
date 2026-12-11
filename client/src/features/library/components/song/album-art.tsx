@@ -10,6 +10,12 @@ type AlbumArtProps = {
   fallbackIconClassName?: string;
   showVideoBadge?: boolean;
   lazy?: boolean;
+  /**
+   * The CSS size the art is shown at, in pixels. Given as the image's width and
+   * height so the browser reserves the box before the file arrives and can
+   * schedule a smaller decode for a small thumbnail.
+   */
+  displaySize?: number;
 };
 
 export function AlbumArt({
@@ -18,6 +24,7 @@ export function AlbumArt({
   fallbackIconClassName,
   showVideoBadge,
   lazy = true,
+  displaySize,
 }: AlbumArtProps) {
   return (
     <div
@@ -27,8 +34,11 @@ export function AlbumArt({
         <img
           src={convertFileSrc(song.album_art_path)}
           alt=""
+          width={displaySize}
+          height={displaySize}
           loading={lazy ? 'lazy' : undefined}
           decoding={lazy ? 'async' : undefined}
+          fetchPriority={lazy ? 'low' : undefined}
           className="size-full object-cover"
         />
       ) : (

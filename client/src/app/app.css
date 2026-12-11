@@ -202,6 +202,17 @@
     container-type: inline-size;
   }
 
+  /* Off-screen cards are neither laid out nor painted, so a large library
+     keeps only the visible covers decoded. The negative margin and matching
+     padding leave room for the focus ring, which paint containment would
+     otherwise clip, without moving the card. */
+  .song-grid-item {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 8rem;
+    margin: -0.25rem;
+    padding: 0.25rem;
+  }
+
   .song-table-thumbnail {
     width: 3.5rem;
   }

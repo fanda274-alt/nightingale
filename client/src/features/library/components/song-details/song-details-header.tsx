@@ -40,6 +40,7 @@ export const SongDetailsHeader = ({
       <AlbumArt
         song={song}
         className="size-16 rounded-lg"
+        displaySize={64}
         fallbackIconClassName="size-6"
         lazy={false}
       />
