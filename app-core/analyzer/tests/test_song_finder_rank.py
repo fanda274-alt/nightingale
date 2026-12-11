@@ -158,6 +158,26 @@ SCENARIOS = [
         "live",
     ),
     (
+        # A Korean spelling of an English title can't be compared with the Topic titles; the
+        # lyric upload naming 'Hype Boy' tells which of the group's Topic tracks is the song.
+        "hangul_spelling_of_an_english_title", "뉴진스 하입보이", "audio",
+        [
+            e("lyric", "NewJeans (뉴진스) - Hype Boy [가사/Lyrics]", "케이팝 가사", m(2, 59), 3_000_000),
+            e("att", "Attention", "NewJeans - Topic", m(3, 0), 90_000_000),
+            e("hype", "Hype Boy", "NewJeans - Topic", m(2, 59), 50_000_000),
+        ],
+        "hype",
+    ),
+    (
+        "english_query_for_a_korean_title", "IU Good Day", "audio",
+        [
+            e("mv", "[MV] IU(아이유) _ Good Day(좋은 날)", "1theK (원더케이)", m(3, 58), 98_000_000, True),
+            e("other", "너랑 나", "아이유 - Topic", m(4, 6), 9_000_000),
+            e("topic", "좋은 날", "아이유 - Topic", m(3, 53), 1_200_000),
+        ],
+        "topic",
+    ),
+    (
         # 'Mr' is part of the band name (Mr.Children - Topic), not a request for an MR track.
         "mr_in_the_artist_name_is_not_a_karaoke_request", "Mr Children Sign", "audio",
         [
@@ -229,6 +249,15 @@ class RankDetails(unittest.TestCase):
         self.assertEqual(sf.title_coverage("IU Love wins all", "Love poem", "IU - Topic"), 1 / 3)
         self.assertEqual(sf.title_coverage("IU Love wins all", "Love wins all", "IU - Topic"), 1.0)
         self.assertIsNone(sf.title_coverage("아이유", "좋은 날", "아이유 - Topic"))
+
+    def test_topic_tracks_named_nowhere_else_keep_the_bonus(self):
+        # No other result names either Topic track: nothing is changed.
+        entries = [e("att", "Attention", "NewJeans - Topic", m(3, 0), 90_000_000),
+                   e("hype", "Hype Boy", "NewJeans - Topic", m(2, 59), 50_000_000),
+                   e("cover", "뉴진스 하입보이 커버", "커버채널", m(3, 1), 1_000)]
+        cands = {c.id.rstrip("_"): c for c in sf.rank_candidates(entries, "뉴진스 하입보이", False)}
+        self.assertEqual(cands["att"].topic_bonus, sf.TOPIC_BONUS)
+        self.assertEqual(cands["hype"].topic_bonus, sf.TOPIC_BONUS)
 
     def test_expected_duration_wins_over_the_guess(self):
         entries = [
@@ -328,6 +357,27 @@ class RankDetails(unittest.TestCase):
         self.assertEqual(set(sf._candidate_json(cand)),
                          {"id", "url", "title", "channel", "duration", "views", "score", "notes", "artist",
                           "songTitle"})
+
+    def test_a_title_cut_inside_an_emoji_does_not_lose_the_results(self):
+        # YouTube sometimes cuts a long title in the middle of an emoji's surrogate pair.
+        import io
+        import json
+        from unittest import mock
+        entries = [e("cut", "아이유 좋은 날 \ud83c", "팬 채널", m(3, 53), 10),
+                   e("topic", "좋은 날", "아이유 - Topic", m(3, 53), 1_000)]
+        buf = io.BytesIO()
+        out = io.TextIOWrapper(buf, encoding="utf-8")
+        ranked = sf.rank_candidates(entries, "아이유 좋은 날", False)
+        with mock.patch.object(sf, "find_deno", return_value=None), \
+                mock.patch.object(sf, "search_youtube", return_value=ranked), \
+                mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", io.StringIO()):
+            code = sf.main(["search", "--query", "아이유 좋은 날"])
+            out.flush()
+        events = [json.loads(line) for line in buf.getvalue().decode("utf-8").splitlines()]
+        self.assertEqual(code, 0)
+        self.assertEqual(events[-1]["event"], "result")
+        self.assertEqual(len(events[-1]["candidates"]), 2)
+        self.assertEqual(sf.safe_filename("아이유 - 좋은 날 \ud83c"), "아이유 - 좋은 날")
 
     def test_search_cli_accepts_a_duration(self):
         args = sf.build_parser().parse_args(["search", "--query", "q", "--duration", "233"])

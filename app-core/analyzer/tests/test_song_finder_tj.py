@@ -167,6 +167,52 @@ class TitleMatchTest(unittest.TestCase):
         self.assertFalse(sf.title_matches("Chu", "Mr. Chu"))
 
 
+class KaraokeSearchOrderTest(unittest.TestCase):
+    """Karaoke mode downloads the first result when the user does not pick one."""
+
+    def test_plain_version_comes_before_key_and_mr_versions(self):
+        results = [entry("key", tj_title("밤양갱", "비비(BIBI)", " / 남자키")),
+                   entry("mr", tj_title("밤양갱(MR)", "비비(BIBI)")),
+                   entry("plain", tj_title("밤양갱", "비비(BIBI)"))]
+        self.assertTrue(sf.rank_karaoke(results, "비비 밤양갱")[0].id.startswith("plain"))
+        self.assertTrue(sf.rank_karaoke(results, "밤양갱 남자키")[0].id.startswith("key"))
+        self.assertTrue(sf.rank_karaoke(results, "밤양갱 MR")[0].id.startswith("mr"))
+
+    def test_a_version_word_in_the_artist_name_is_not_a_version(self):
+        results = [entry("a", tj_title("Gasoline", "키(KEY)")), entry("b", tj_title("Gasoline", "키(KEY)", " / 여자키"))]
+        ranked_ = sf.rank_karaoke(results, "키 Gasoline")
+        self.assertTrue(ranked_[0].id.startswith("a"))
+        self.assertEqual(ranked_[0].score, sf.rank_karaoke(results[:1], "키 Gasoline")[0].score)
+
+
+class SameTitleOtherArtistTest(unittest.TestCase):
+    """Two songs with one title: the wrong one's video would time the lyrics wrongly but plausibly."""
+
+    def test_without_an_artist_two_singers_of_the_title_give_no_video(self):
+        cands = ranked(entry("bts", tj_title("봄날", "방탄소년단(BTS)"), duration=280.0),
+                       entry("kim", tj_title("봄날", "김연자"), duration=250.0))
+        self.assertIsNone(sf.pick_tj_match(cands, "봄날", "", 270.0))
+
+    def test_without_an_artist_one_singer_in_two_spellings_is_one_singer(self):
+        cands = ranked(entry("a", tj_title("좋은날", "아이유"), duration=235.0),
+                       entry("b", tj_title("좋은날", "아이유(IU)"), duration=236.0))
+        self.assertIsNotNone(sf.pick_tj_match(cands, "좋은날", "", 233.0))
+
+    def test_plain_video_of_the_confirmed_artist_beats_a_live_one(self):
+        # Only the live video spells the artist 'IU'; the plain one says '아이유', the same singer.
+        cands = ranked(entry("live", tj_title("좋은날(Live)", "아이유(IU)"), duration=250.0),
+                       entry("plain", tj_title("좋은날", "아이유"), duration=236.0))
+        m = sf.pick_tj_match(cands, "좋은 날", "IU", 233.0)
+        self.assertTrue(m.candidate.id.startswith("plain"))
+        self.assertEqual(m.artist_sim, 1.0)
+
+    def test_unconfirmed_video_of_another_singer_stays_out(self):
+        cands = ranked(entry("live", tj_title("봄날(Live)", "방탄소년단(BTS)"), duration=280.0),
+                       entry("kim", tj_title("봄날", "김연자"), duration=275.0))
+        m = sf.pick_tj_match(cands, "봄날", "BTS", 274.0)
+        self.assertTrue(m.candidate.id.startswith("live"))
+
+
 class ArtistTest(unittest.TestCase):
     def test_both_forms_on_either_side_confirm_the_artist(self):
         # TJ line has both forms; the user's tag has one of them.

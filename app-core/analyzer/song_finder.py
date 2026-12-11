@@ -207,7 +207,8 @@ def derive_meta(info: dict) -> tuple[str, str, str]:
 
 
 def safe_filename(name: str, limit: int = 120) -> str:
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", name)
+    # 짝 잃은 서로게이트(유튜브가 이모지 중간에서 자른 제목)는 파일 이름으로 쓸 수 없어요.
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f\ud800-\udfff]', " ", name)
     name = re.sub(r"\s{2,}", " ", name).strip().rstrip(". ")
     name = name[:limit].rstrip(". ") or "노래"
     if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name):
@@ -328,6 +329,8 @@ class Candidate:
     song_title: str = ""
     # 곡 제목이 맞는 정도 (title_coverage). 순위 매길 때만 쓰고 내보내지 않아요.
     title_coverage: float | None = field(default=None, repr=False, compare=False)
+    # Topic 채널 공식 음원 가산점 (순위 매길 때만 씀)
+    topic_bonus: float = field(default=0.0, repr=False, compare=False)
 
 
 def entry_url(entry: dict) -> str:
@@ -447,6 +450,10 @@ def _has_category(text: str, label: str) -> bool:
     return any(_has_word(text, w) for w in words) or (label == "edited" and HOURS_RE.search(text) is not None)
 
 
+TOPIC_BONUS = 45
+OTHER_SONG_TOPIC_BONUS = 10
+
+
 def score_candidate(entry: dict, query: str, video_mode: bool, rank: int,
                     names: list[str] | tuple[str, ...] = ()) -> Candidate:
     title = entry.get("title") or ""
@@ -469,12 +476,14 @@ def score_candidate(entry: dict, query: str, video_mode: bool, rank: int,
     coverage = title_coverage(query, title, channel)
     official_bonus = not missing
     is_topic = re.search(r"-\s*(?:topic|주제)\s*$", ch) is not None
+    topic_bonus = 0.0
     if is_topic:
         if video_mode:
             score -= 10
         elif official_bonus:
             # 같은 가수의 다른 곡(Topic 채널)이면 공식 음원이어도 크게 올리지 않아요.
-            score += 10 if coverage is not None and coverage < 0.5 else 45
+            topic_bonus = OTHER_SONG_TOPIC_BONUS if coverage is not None and coverage < 0.5 else TOPIC_BONUS
+            score += topic_bonus
         notes.append("official_audio")
     if any(_has_word(t, w) for w in AUDIO_WORDS):
         if official_bonus:
@@ -526,6 +535,7 @@ def score_candidate(entry: dict, query: str, video_mode: bool, rank: int,
     artist, song_title, _album = derive_meta(entry)
     cand = Candidate(vid, url, title, channel, duration, views, round(score, 1), notes, artist, song_title)
     cand.title_coverage = coverage
+    cand.topic_bonus = topic_bonus
     return cand
 
 
@@ -604,6 +614,36 @@ def apply_length_match(cands: list[Candidate], expected: float) -> None:
                 c.notes.append("other_length")
 
 
+def _is_topic_channel(channel: str) -> bool:
+    return re.search(r"-\s*(?:topic|주제)\s*$", unicodedata.normalize("NFKC", channel).lower()) is not None
+
+
+def _song_title_key(title: str) -> str:
+    """Topic 곡 제목의 비교용 표기: 괄호와 ' - ' 뒤(판 표시)를 뺀 것."""
+    t = BRACKET_RE.sub(" ", unicodedata.normalize("NFKC", title or "").lower())
+    return normalize(re.split(r"\s+[-–—]\s+", t, maxsplit=1)[0])
+
+
+def demote_unnamed_topic_tracks(cands: list[Candidate]) -> None:
+    """검색어와 글자가 달라 곡 제목을 비교하지 못한 Topic 곡('뉴진스 하입보이' ↔ 'Hype Boy',
+    'Attention')이 여럿이면, 다른 결과 제목('NewJeans (뉴진스) - Hype Boy [가사]')에 나오는 곡만
+    공식 음원 가산점을 그대로 두고 나머지는 같은 가수의 다른 곡처럼 낮춰요.
+    다른 결과에 나오는 곡이 하나도 없으면 아무것도 바꾸지 않아요."""
+    unsure = [c for c in cands if c.topic_bonus == TOPIC_BONUS and c.title_coverage is None]
+    if len(unsure) < 2:
+        return
+    others = [normalize(c.title) for c in cands if not _is_topic_channel(c.channel)]
+    named = {id(c) for c in unsure
+             if len(key := _song_title_key(c.title)) >= 2 and any(key in other for other in others)}
+    if not named:
+        return
+    for c in unsure:
+        if id(c) not in named:
+            c.score = round(c.score - (TOPIC_BONUS - OTHER_SONG_TOPIC_BONUS), 1)
+            c.topic_bonus = OTHER_SONG_TOPIC_BONUS
+            c.title_coverage = 0.0  # 곡 길이를 추정할 때도 쓰지 않아요
+
+
 def rank_candidates(entries: list[dict], query: str, video_mode: bool,
                     expected_duration: float | None = None) -> list[Candidate]:
     """검색 결과를 점수 순으로. Nightingale은 사용자가 고르지 않으면 맨 앞을 받아요.
@@ -619,6 +659,8 @@ def rank_candidates(entries: list[dict], query: str, video_mode: bool,
             continue
         seen.add(entry["id"])
         cands.append(score_candidate(entry, query, video_mode, rank, names))
+    if not video_mode:
+        demote_unnamed_topic_tracks(cands)
     q_ver = _without_names(unicodedata.normalize("NFKC", query).lower(), names)
     if not video_mode and not _asked_categories(q_ver):
         expected = trusted_duration(cands, expected_duration)
@@ -673,6 +715,9 @@ def is_tj_upload(entry: dict) -> bool:
     return "tj노래방" in title or ("tj" in channel and ("노래방" in channel or "karaoke" in channel))
 
 
+KARAOKE_VARIANT_PENALTY = 15.0
+
+
 def score_karaoke(entry: dict, query: str, rank: int) -> Candidate:
     title = entry.get("title") or ""
     channel = entry.get("channel") or entry.get("uploader") or TJ_NAME
@@ -686,6 +731,12 @@ def score_karaoke(entry: dict, query: str, rank: int) -> Candidate:
         score -= 100
         notes.append("live_stream")
     artist, song_title = karaoke_meta(title)
+    # 남자키·여자키·MR·라이브 판은 찾지 않았으면 뒤로: 맨 앞을 받을 때 원래 키의 기본 판이 오게.
+    # (가수 이름 'KEY'처럼 이름 속 낱말은 판 표시가 아니에요.)
+    asked = unicodedata.normalize("NFKC", query or "").lower()
+    if any(not _has_word(asked, w) for w in _words_in(title.replace(artist, " ", 1) if artist else title,
+                                                         _TJ_VARIANT_WORDS)):
+        score -= KARAOKE_VARIANT_PENALTY
     return Candidate(entry.get("id") or "", entry_url(entry), title, channel, duration,
                      entry.get("view_count"), round(score, 1), notes, artist, song_title)
 
@@ -1229,7 +1280,8 @@ def emit(obj: dict, stream: TextIO | None = None) -> None:
     """JSON 한 줄을 UTF-8로 씁니다. 콘솔 인코딩(cp949 등)과 상관없이 항상 UTF-8입니다."""
     target = stream if stream is not None else sys.stdout
     target.flush()
-    data = json.dumps(obj, ensure_ascii=False).encode("utf-8") + b"\n"
+    # 유튜브 제목에 짝 잃은 서로게이트(이모지 반쪽)가 있으면 UTF-8로 못 바꿔 결과 전체를 잃어요: '?'로.
+    data = json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
     target.buffer.write(data)
     target.buffer.flush()
 
@@ -1414,6 +1466,8 @@ class TjMatch:
     title_sim: float
     artist_sim: float
     notes: list[str] = field(default_factory=list)
+    # 이 영상의 가수 이름 표기들 (영상끼리 같은 가수인지 볼 때 씀)
+    artists: frozenset[str] = frozenset()
 
 
 def _words_in(text: str, words: tuple[str, ...]) -> list[str]:
@@ -1486,21 +1540,45 @@ def judge_tj_candidate(cand: Candidate, title: str, artist: str, duration: float
         if diff > max(45.0, 0.3 * float(duration)):
             return None
         score -= diff / 5.0
-    return TjMatch(cand, round(score, 1), title_sim, artist_sim, notes)
+    return TjMatch(cand, round(score, 1), title_sim, artist_sim, notes, frozenset(tj_artist_variants(c_artist)))
+
+
+def _artist_groups(names: list[frozenset[str]]) -> int:
+    """서로 다른 가수가 몇 명인지. 표기 하나라도 같으면('아이유' ↔ '아이유(IU)') 같은 가수예요.
+    가수를 모르는 영상(빈 표기)은 따로 셉니다."""
+    groups: list[set[str]] = []
+    for name in names:
+        hits = [g for g in groups if g & name]
+        groups = [g for g in groups if not g & name] + [set(name).union(*hits)]
+    return len(groups)
 
 
 def pick_tj_match(cands: list[Candidate], title: str, artist: str, duration: float | None) -> TjMatch | None:
     matches = [m for m in (judge_tj_candidate(c, title, artist, duration) for c in cands if c.id) if m is not None]
     if not matches:
         return None
+    if not tj_artist_variants(artist):
+        # 가수를 모르면 제목만 보는데, 같은 제목을 다른 가수가 불렀다면('봄날' 방탄소년단 ↔ 김연자)
+        # 어느 쪽인지 알 수 없어요. 다른 곡의 타이밍이 그럴듯하게 들어가느니 AI 정렬에 맡겨요.
+        if _artist_groups([m.artists for m in matches]) > 1:
+            return None
+        return max(matches, key=lambda m: m.score)
     confirmed = [m for m in matches if "artist_unconfirmed" not in m.notes]
     if confirmed:
+        # 'IU'로 찾을 때 '아이유(IU)' 영상으로 가수가 확인되면, 같은 가수의 '아이유'만 적힌
+        # 영상도 확인된 것으로 봐요. 그러지 않으면 확인된 쪽이 라이브·MR 판뿐일 때 원곡 판을 두고
+        # 그 판을 골라요.
+        known = frozenset().union(*(m.artists for m in confirmed))
+        for m in matches:
+            if "artist_unconfirmed" in m.notes and m.artists & known:
+                confirmed.append(TjMatch(m.candidate, round(m.score + 30 * (1.0 - m.artist_sim), 1),
+                                         m.title_sim, 1.0,
+                                         [n for n in m.notes if n != "artist_unconfirmed"] + ["artist_via_other_video"],
+                                         m.artists))
         return max(confirmed, key=lambda m: m.score)
     # 가수를 확인하지 못한 영상뿐이면, 그 가수가 한 명일 때만 고릅니다
     # (같은 제목을 다른 가수 둘이 불렀다면 어느 쪽인지 알 수 없어요).
-    artists = {frozenset(tj_artist_variants(m.candidate.artist or karaoke_meta(m.candidate.title)[0]))
-               for m in matches}
-    if len(artists) > 1:
+    if _artist_groups([m.artists for m in matches]) > 1:
         return None
     return max(matches, key=lambda m: m.score)
 
