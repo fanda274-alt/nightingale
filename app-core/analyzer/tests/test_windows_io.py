@@ -150,7 +150,7 @@ class TruncatedTranscriptTest(unittest.TestCase):
             with mock.patch.object(pipeline, "progress", lambda *a: None), \
                     mock.patch.object(pipeline, "hard_free_gpu", lambda *a: None), \
                     mock.patch.object(pipeline, "log_vram", lambda *a: None), \
-                    mock.patch.object(pipeline, "detect_key", lambda p: "Am"), \
+                    mock.patch.object(pipeline, "detect_key_or_none", lambda p: "Am"), \
                     mock.patch.object(pipeline, "separate_and_cache", lambda *a, **k: "v.mp3"), \
                     mock.patch.object(pipeline, "transcribe_or_align",
                                       lambda *a, **k: {"segments": [{"text": "다시"}]}) as _:
@@ -166,6 +166,94 @@ class TruncatedTranscriptTest(unittest.TestCase):
     def test_complete_transcript_is_kept(self):
         out = self._run('{"segments": [], "key": "C"}')
         self.assertEqual(out, {"segments": [], "key": "C"})
+
+
+class TranscriptKeyAndNanTest(unittest.TestCase):
+    """Key-only / stems-only passes, a failed key detection, and NaN in a transcript."""
+
+    def _run(self, existing, key="Am", **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "h_transcript.json")
+            if existing is not None:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(existing)
+            transcribed = {"segments": [{"text": "다시", "start": float("nan"),
+                                         "end": float("inf"), "words": []}]}
+            with mock.patch.object(pipeline, "progress", lambda *a: None), \
+                    mock.patch.object(pipeline, "hard_free_gpu", lambda *a: None), \
+                    mock.patch.object(pipeline, "log_vram", lambda *a: None), \
+                    mock.patch.object(pipeline, "detect_key_or_none", lambda p: key), \
+                    mock.patch.object(pipeline, "separate_and_cache", lambda *a, **k: "v.mp3"), \
+                    mock.patch.object(pipeline, "transcribe_or_align", lambda *a, **k: transcribed):
+                pipeline.run_pipeline("song.m4a", tmp, "h", "cpu", **kw)
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            self.assertNotIn("NaN", text)
+            self.assertNotIn("Infinity", text)
+            return json.loads(text)
+
+    def test_key_pass_without_a_transcript_fails_instead_of_writing_a_stub(self):
+        for kw in ({"skip_transcription": True, "skip_separation": True},
+                   {"skip_transcription": True}):
+            for existing in (None, '{"segments": [', "[]"):
+                with self.subTest(kw=kw, existing=existing), self.assertRaises(RuntimeError):
+                    self._run(existing, **kw)
+
+    def test_key_pass_keeps_the_provided_lyrics(self):
+        out = self._run('{"segments": [{"text": "가사"}], "key": null}',
+                        skip_transcription=True, skip_separation=True)
+        self.assertEqual(out, {"segments": [{"text": "가사"}], "key": "Am", "tempo": 1.0})
+
+    def test_failed_key_detection_is_not_a_c(self):
+        # Key only: nothing is named after the key, so it stays unknown.
+        out = self._run('{"segments": [{"text": "가사"}], "key": null}', key=None,
+                        skip_transcription=True, skip_separation=True)
+        self.assertIsNone(out["key"])
+        self.assertNotIn("key_detected", out)
+        # With stems: they are named "C" as before, and marked as a default.
+        out = self._run('{"segments": [{"text": "가사"}]}', key=None, skip_transcription=True)
+        self.assertEqual((out["key"], out["key_detected"]), ("C", False))
+        out = self._run(None, key=None)
+        self.assertEqual((out["key"], out["key_detected"]), ("C", False))
+        out = self._run(None)
+        self.assertEqual(out["key"], "Am")
+        self.assertNotIn("key_detected", out)
+
+    def test_nan_is_written_as_null(self):
+        out = self._run(None)
+        self.assertEqual(out["segments"][0]["start"], None)
+        self.assertEqual(out["segments"][0]["end"], None)
+        self.assertEqual(out["segments"][0]["text"], "다시")
+
+    def test_transcript_with_nan_is_analyzed_again(self):
+        for bad in ('{"segments": [{"start": NaN}]}', '{"segments": [], "tempo": Infinity}'):
+            with self.subTest(bad=bad):
+                out = self._run(bad)
+                self.assertEqual(out["segments"][0]["text"], "다시")
+
+    def test_non_finite_tempo_is_one(self):
+        for value in (float("nan"), float("inf"), "nan"):
+            self.assertEqual(pipeline.normalize_tempo(value), 1.0)
+
+
+class DetectKeyFailureTest(unittest.TestCase):
+    def test_failure_is_none_and_detect_key_still_answers_c(self):
+        import numpy as np
+
+        whisperx = mock.MagicMock()
+        key_detect = load("key_detect")
+        patcher = mock.patch.object(key_detect, "whisperx", whisperx)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        whisperx.load_audio.side_effect = RuntimeError("Audio decode failed")
+        self.assertIsNone(key_detect.detect_key_or_none("x.m4a"))
+        self.assertEqual(key_detect.detect_key("x.m4a"), "C")
+        whisperx.load_audio.side_effect = None
+        whisperx.load_audio.return_value = np.zeros(16000 * 2, dtype=np.float32)  # silence
+        self.assertIsNone(key_detect.detect_key_or_none("x.m4a"))
+        t = np.arange(16000 * 2) / 16000
+        whisperx.load_audio.return_value = sum(np.sin(2 * np.pi * f * t) for f in (261.63, 329.63, 392.0))
+        self.assertEqual(key_detect.detect_key_or_none("x.m4a"), "C")
 
 
 class StaleTempSweepTest(unittest.TestCase):
@@ -258,6 +346,27 @@ class HeartbeatTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 server._run_with_heartbeat(io.StringIO(), lambda: (_ for _ in ()).throw(RuntimeError("x")))
         self.assertEqual(threading.active_count(), before)
+
+
+class SendLoneSurrogateTest(unittest.TestCase):
+    def test_lone_surrogate_does_not_crash_the_socket_writer(self):
+        import socket
+
+        server = _load_server()
+        a, b = socket.socketpair()
+        try:
+            # Built like main()'s writer: UTF-8, strict.
+            wfile = a.makefile("w", encoding="utf-8", newline="\n")
+            with mock.patch.object(server.os, "_exit", side_effect=AssertionError("exited")):
+                server._send(wfile, {"type": "error", "kind": "generic", "msg": "C:\\노래\udcff.m4a"})
+                server._send(wfile, {"type": "done", "hash": "h"})
+            rfile = b.makefile("rb")
+            first = json.loads(rfile.readline().decode("utf-8"))
+            self.assertEqual(first["msg"], "C:\\노래?.m4a")
+            self.assertEqual(json.loads(rfile.readline().decode("utf-8")), {"type": "done", "hash": "h"})
+        finally:
+            a.close()
+            b.close()
 
 
 def _load_real_whisper_compat():

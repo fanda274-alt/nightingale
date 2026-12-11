@@ -1,6 +1,7 @@
 """Shared analysis pipeline used by both server.py and analyze.py."""
 
 import json
+import math
 import os
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -8,11 +9,15 @@ from concurrent.futures import ThreadPoolExecutor
 from audio import run_ffmpeg_atomic, write_json_atomic
 from gpu import hard_free_gpu, log_vram
 from whisper_compat import progress
-from key_detect import detect_key
+from key_detect import detect_key_or_none
 from stems import separate_stems, separate_stems_uvr
 from transcribe import transcribe_vocals
 from align import align_lyrics
 from tj_transcript import try_tj_transcript
+
+
+STEM_DEFAULT_KEY = "C"
+"""Key the stems are named after when none was detected (as before)."""
 
 
 def convert_to_mp3(src, dest_mp3):
@@ -40,10 +45,20 @@ def convert_stems_to_mp3(vocals_src, vocals_mp3, instrumental_src, instrumental_
         job.result()
 
 
+def _reject_constant(name):
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def _load_json(path):
+    """Parse ``path`` as the app reads it: NaN/Infinity, which Python accepts
+    but serde_json does not, make the file unreadable. Raises OSError/ValueError."""
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f, parse_constant=_reject_constant)
+
+
 def _readable_json(path):
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            json.load(f)
+        _load_json(path)
         return True
     except (OSError, ValueError):
         return False
@@ -54,7 +69,7 @@ def normalize_tempo(tempo):
         t = float(tempo)
     except (TypeError, ValueError):
         return 1.0
-    if t <= 0:
+    if not math.isfinite(t) or t <= 0:
         return 1.0
     return round(t + 1e-8, 1)
 
@@ -165,6 +180,15 @@ def transcribe_or_align(
     )
 
 
+def _stamp_key(transcript, found_key, stem_key):
+    """Write the key the stems are named after; mark it when it is only the default."""
+    transcript["key"] = stem_key
+    if found_key is None:
+        transcript["key_detected"] = False
+    else:
+        transcript.pop("key_detected", None)
+
+
 def run_pipeline(
     audio_path, output_dir, file_hash, device, *,
     model_name="large-v3", beam_size=5, batch_size=16,
@@ -200,11 +224,26 @@ def run_pipeline(
         progress(100, "Already analyzed, skipping")
         return
 
+    provided = None
+    if skip_transcription:
+        # A key-only or stems-only pass keeps the provided (LRC) transcript.
+        # Without one, writing key and tempo alone would leave a "finished"
+        # transcript with no lyrics that the app counts as analyzed.
+        try:
+            provided = _load_json(transcript_path)
+        except (OSError, ValueError) as e:
+            raise RuntimeError(f"No provided transcript to keep for this pass: {e}") from e
+        if not isinstance(provided, dict):
+            raise RuntimeError("No provided transcript to keep for this pass: not a JSON object")
+
     progress(2, f"Using device: {device}")
 
     try:
         log_vram("phase:start")
-        detected_key = detect_key(audio_path)
+        found_key = detect_key_or_none(audio_path)
+        # Stem files are named after the key, so they need one even when
+        # detection failed; ``key_detected`` then tells the two cases apart.
+        detected_key = found_key or STEM_DEFAULT_KEY
         tempo = 1.0
 
         vocals_path = None
@@ -219,14 +258,14 @@ def run_pipeline(
 
         if skip_transcription:
             # Keep the provided LRC transcript; only stamp key/tempo onto it.
-            transcript = {}
-            if transcript_exists:
-                try:
-                    with open(transcript_path, "r", encoding="utf-8") as f:
-                        transcript = json.load(f)
-                except (OSError, ValueError) as e:
-                    print(f"[nightingale:LOG] Failed to read provided transcript: {e}", flush=True)
-            transcript["key"] = detected_key
+            transcript = provided
+            if skip_separation:
+                # No stems are named after the key: leave it unknown (null),
+                # which the app records instead of a made-up "C".
+                transcript["key"] = found_key
+                transcript.pop("key_detected", None)
+            else:
+                _stamp_key(transcript, found_key, detected_key)
             transcript["tempo"] = normalize_tempo(tempo)
             progress(95, "Writing transcript...")
             write_json_atomic(transcript_path, transcript)
@@ -265,7 +304,7 @@ def run_pipeline(
                 transcript["tj_unused"] = tj_unused[0]
         log_vram("phase:after_transcribe_or_align")
 
-        transcript["key"] = detected_key
+        _stamp_key(transcript, found_key, detected_key)
         transcript["tempo"] = normalize_tempo(tempo)
 
         progress(95, "Writing transcript...")

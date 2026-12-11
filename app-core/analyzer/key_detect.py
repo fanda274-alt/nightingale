@@ -54,18 +54,24 @@ def _pc_profile(audio: np.ndarray, sr: int = ALIGNMENT_SAMPLE_RATE) -> np.ndarra
     return chroma
 
 
-def detect_key(audio_path: str) -> str:
+DEFAULT_KEY = "C"
+"""What :func:`detect_key` answers when no key could be found."""
+
+
+def detect_key_or_none(audio_path: str):
+    """The song's key (e.g. ``"C"``, ``"F#m"``), or ``None`` when it could not
+    be found: the audio did not load, was silent or too short."""
     try:
         audio = whisperx.load_audio(audio_path)
         if audio is None or len(audio) == 0:
-            return "C"
+            return None
 
         profile = _pc_profile(audio)
-        if profile.sum() <= 0:
-            return "C"
+        if not profile.sum() > 0:
+            return None
 
         best_score = float("-inf")
-        best_key = "C"
+        best_key = None
 
         for i, note in enumerate(NOTE_NAMES):
             score_major = float(np.dot(profile, np.roll(KRUMHANSL_MAJOR, i)))
@@ -79,5 +85,11 @@ def detect_key(audio_path: str) -> str:
                 best_key = f"{note}m"
 
         return best_key
-    except Exception:
-        return "C"
+    except Exception as e:
+        print(f"[nightingale:LOG] Key detection failed: {e!r}", flush=True)
+        return None
+
+
+def detect_key(audio_path: str) -> str:
+    """Like :func:`detect_key_or_none`, but ``DEFAULT_KEY`` when no key was found."""
+    return detect_key_or_none(audio_path) or DEFAULT_KEY
