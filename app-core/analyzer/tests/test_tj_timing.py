@@ -258,6 +258,58 @@ class EnglishTest(unittest.TestCase):
 
 
 @unittest.skipUnless(E2E, "needs ffmpeg and Pillow")
+class HardLooksTest(unittest.TestCase):
+    """Looks that once read as passing with wrong times: each must be timed
+    right or given up on (TjTimingError), never timed wrong."""
+
+    def _time(self, lines, fetched, style, max_err, log=None):
+        import tj_synth as S
+
+        tmp = tempfile.mkdtemp(prefix="tj_hard_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        score = S.make_score(4, lines)
+        orig_path, video = os.path.join(tmp, "orig.wav"), os.path.join(tmp, "tj.mp4")
+        S.write_wav(orig_path, S.render_audio(score, karaoke=False))
+        layouts = S.render_video(score, video, S.render_audio(score, karaoke=True), S.find_font(), style=style)
+        try:
+            with _Quiet():
+                if log is not None:
+                    T._log = log.append
+                segments, _ = T.time_lyrics(video, orig_path, fetched)
+        except T.TjTimingError:
+            return None
+        starts, _ = _errors(S, score, layouts, fetched, segments)
+        self.assertLess(float(starts.max()), max_err, f"start errors {np.round(starts, 3)}")
+        return starts
+
+    def test_wide_latin_word_is_not_cut_off_a_line(self):
+        # Latin drawn ~20 % wider than the width model: "Oh yeah 내 사랑 My
+        # love" is too wide for its words and fits once "Oh" is cut off, which
+        # timed every word of the line one word late (up to 2 s) and passed.
+        lines = ["하나 둘 세어 보다가", "I love you 오늘 밤", "괜찮아 천천히 가도 돼", "Hey 오늘 밤 Baby love me",
+                 "손을 잡고 노래해 봐", "Oh yeah 내 사랑 My love", "어느새 별이 떠오르네", "환한 햇살 아래서"]
+        style = __import__("tj_synth").Style(latin_font="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
+        if not os.path.isfile(style.latin_font):
+            self.skipTest("needs DejaVu Sans Bold")
+        self._time(lines, lines, style, 0.4)
+
+    def test_caption_box_changing_colour_is_not_an_unsung_colour(self):
+        # A box behind the lyrics cutting between orange and blue: the
+        # orange inside the letters turning blue was learnt as a second
+        # unsung colour (like yellow backing parts).
+        import tj_synth as S
+
+        style = S.Style(lyric_box=(230, 120, 30), lyric_box_to=(30, 100, 230), lyric_box_cut=3.7)
+        lines = TjVideoTest.LINES
+        fetched = [lines[0], lines[1] + " " + lines[2], "라라라 라라라 라라라"] + lines[3:]
+        logs = []
+        starts = self._time(lines, fetched, style, 0.3, log=logs)
+        self.assertIsNotNone(starts)
+        colours = next(m for m in logs if m.startswith("wipe colours"))
+        self.assertTrue(colours.startswith("wipe colours [1] ->"), colours)
+
+
+@unittest.skipUnless(E2E, "needs ffmpeg and Pillow")
 class SyncTest(unittest.TestCase):
     def test_key_shift_and_tempo(self):
         import tj_synth as S
@@ -557,6 +609,27 @@ class HelperTest(unittest.TestCase):
         cols = np.nonzero((U >= 2).sum(axis=0) >= 4)[0]
         kept = T._drop_unwiped_ends(cols, U, S, 25.0)
         self.assertEqual((int(kept[0]), int(kept[-1])), (60, 249))
+
+    def test_trim_needs_the_wipe_to_confirm(self):
+        # Columns 0..300, a gap at 60..70; the wipe's time at each column.
+        def line(ts):
+            ln = T.TjLine(0, float(ts[0]), float(ts[-1]), 0, 300, np.arange(0, 301.0), np.asarray(ts, float))
+            ln.words = [(60, 70)]
+            return ln
+
+        reading = T.WipeReading([], 30.0, 640)
+        xs = np.arange(0, 301.0)
+        # A word wiped on into the next one: it is one of the line's words.
+        word = line(10.0 + xs / 100)
+        self.assertFalse(T._trim_confirmed(reading, word, 60, 70, 30.0))
+        # A marker coloured all at once when the line shows up.
+        marker = line(np.where(xs < 70, 10.0, 10.0 + (xs - 70) / 100))
+        self.assertTrue(T._trim_confirmed(reading, marker, 60, 70, 30.0))
+        # Countdown dots filled one by one, then a beat before the first word.
+        dots = line(np.where(xs < 65, 8.0 + xs / 30, 11.0 + (xs - 65) / 100))
+        self.assertTrue(T._trim_confirmed(reading, dots, 60, 70, 30.0))
+        # Text after the line, wiped on from its last word: kept.
+        self.assertFalse(T._trim_confirmed(reading, line(10.0 + xs / 100), 250, 240, 30.0))
 
     def test_pick_gaps_prefers_wide_gap(self):
         ln = T.TjLine(0, 0.0, 1.0, 0, 200, np.arange(0, 201.0), np.linspace(0, 1, 201))

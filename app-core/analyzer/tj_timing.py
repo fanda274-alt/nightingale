@@ -285,6 +285,17 @@ LEARN_HOLD = 3  # a colour switch counts when each side holds this many frames
 WHITE_PRIOR = 3.0
 SECOND_COLOUR_SHARE = 0.12  # a duet colour needs this share of the main wipe's switches
 EXTRA_UNSUNG_SHARE = 0.03  # a second unsung colour (yellow backing parts) needs this share
+EXTRA_UNSUNG_FRONT_SHARE = 0.08  # ...and this share of the main wipe's switches made at the wipe's front
+
+
+WIPE_STEP_SPREAD = 0.25  # a wipe recolours at most this share of the picture width in one learning step
+WIDE_SHARE = 0.5  # a colour pair switched this much all across at once is not a wipe
+
+
+def _mostly_wide(pair_wide: np.ndarray, counts: np.ndarray, src: set[int], dst: set[int]) -> bool:
+    wide = sum(int(pair_wide[x, y]) for x in src for y in dst)
+    total = sum(int(counts[x, y]) for x in src for y in dst)
+    return wide > WIDE_SHARE * max(1, total)
 
 
 HUE_CLUSTER_FLOOR = 0.1  # a colour's hue bins: falling away from its peak, down to this share of it
@@ -332,6 +343,7 @@ def learn_palette(path: str, info: VideoInfo) -> Palette:
     crop_h = info.height - y0
     h = max(2, int(round(crop_h * w / info.width / 2)) * 2)
     pair_rows = np.zeros((N_CLASSES, N_CLASSES, h), dtype=np.int64)
+    pair_wide = np.zeros((N_CLASSES, N_CLASSES), dtype=np.int64)  # switches made all across the picture at once
     buf: list[np.ndarray] = []
     hold = LEARN_HOLD
     for frame in iter_frames(path, LEARN_FPS, w, h, crop=(0, y0, info.width, crop_h), packed=True):
@@ -351,8 +363,22 @@ def learn_palette(path: str, info: VideoInfo) -> Palette:
         for f in after[1:]:
             hit &= f == b
         if hit.any():
-            ys, _ = np.nonzero(hit)
-            np.add.at(pair_rows, (a[hit], b[hit], ys), 1)
+            ys, xs = np.nonzero(hit)
+            ah, bh = a[hit], b[hit]
+            np.add.at(pair_rows, (ah, bh, ys), 1)
+            # How far across the picture each colour pair switched in this one
+            # step: a wipe recolours text just at its front, a cut or a
+            # recoloured caption box everywhere at once.
+            key = ah.astype(np.int32) * N_CLASSES + bh
+            uk, inv = np.unique(key, return_inverse=True)
+            lo = np.full(uk.size, w, dtype=np.int64)
+            hi = np.zeros(uk.size, dtype=np.int64)
+            np.minimum.at(lo, inv, xs)
+            np.maximum.at(hi, inv, xs)
+            wide = (hi - lo) > WIPE_STEP_SPREAD * w
+            if wide.any():
+                n_k = np.bincount(inv, minlength=uk.size)
+                pair_wide.reshape(-1)[uk[wide]] += n_k[wide]
 
     counts = pair_rows.sum(axis=2)
     best = None
@@ -406,6 +432,8 @@ def learn_palette(path: str, info: VideoInfo) -> Palette:
             rows2 = sum(pair_rows[x, y] for x in ga for y in classes)
             if rows2[text_rows].sum() < 0.6 * rows2.sum():
                 continue  # spread over the picture: background, not lyrics
+            if _mostly_wide(pair_wide, counts, ga, classes):
+                continue  # recoloured all across at once: not a wipe
             picked.append(_FIRST_HUE + max(cl, key=lambda hb: hist[hb]))
             for c in classes:
                 sung |= _class_group(c)
@@ -415,6 +443,7 @@ def learn_palette(path: str, info: VideoInfo) -> Palette:
     # wiped into the same sung colour. Another colour that switches into a
     # sung colour in the lyric rows is such a second unsung colour.
     raw_best = best[0] / (WHITE_PRIOR if a == WHITE else 1.0)
+    main_total = sum(int(counts[x, y]) for x in _class_group(a) for y in sung)
     extra = []
     for top, a2, b2, rows2 in sorted(cands, key=lambda c: -c[0]):
         if a2 == a or a2 < _FIRST_HUE or b2 not in sung or top < EXTRA_UNSUNG_SHARE * raw_best:
@@ -423,6 +452,14 @@ def learn_palette(path: str, info: VideoInfo) -> Palette:
                              for p in picked + extra):
             continue
         if rows2[text_rows].sum() < 0.7 * rows2.sum():
+            continue
+        # Text being wiped switches at the wipe's front, a few syllables at a
+        # time. A caption box behind the lyrics that changes colour switches
+        # all across at once, and text edges tinted by the box (chroma bleed)
+        # are few: neither makes a second unsung colour.
+        g2 = _class_group(a2)
+        front_like = sum(int(counts[x, y]) - int(pair_wide[x, y]) for x in g2 for y in sung)
+        if front_like < EXTRA_UNSUNG_FRONT_SHARE * main_total:
             continue
         extra.append(a2)
         unsung |= _class_group(a2)
@@ -1023,6 +1060,32 @@ def _trim_line(ln: TjLine, x0: int, x1: int) -> TjLine:
     return TjLine(ln.band, ln.time_at(x0), ln.time_at(x1), x0, x1, ln.xs, ln.ts, words, ln.text_height, prof)
 
 
+TRIM_PAUSE_S = 0.3  # the wipe stands this long at a gap between a line and text beside it
+
+
+def _trim_confirmed(reading: WipeReading, ln: TjLine, drop_edge: int, keep_edge: int, k: float) -> bool:
+    """Whether the wipe shows the text beyond ``drop_edge`` (cut off at the gap
+    ending at ``keep_edge``) is not one of the line's words.
+
+    The width alone cannot tell: a word whose letters are wider than the
+    width model says (Latin in a Hangul line, an unusual font) also leaves a
+    line too wide that fits once that word is cut off, and every word of the
+    line would then be timed a word off. A sung word is wiped on into the
+    next one. A marker beside the line is coloured all at once (or never),
+    and countdown dots are done with well before the first word: the wipe
+    stands still at the gap.
+    """
+    if drop_edge < keep_edge:  # text cut off on the left
+        span = ln.time_at(drop_edge) - ln.time_at(ln.x0)
+    else:
+        span = ln.time_at(ln.x1) - ln.time_at(drop_edge)
+    if span <= 1.5 / reading.fps:
+        return True
+    lo, hi = min(drop_edge, keep_edge) - 0.5 * k, max(drop_edge, keep_edge) + 0.5 * k
+    ts = ln.ts[(ln.xs >= lo) & (ln.xs <= hi)]
+    return ts.size >= 2 and float(np.diff(ts).max()) >= TRIM_PAUSE_S
+
+
 def _trim_extra(reading: WipeReading, m: LineMatch, spans: _Spans, k: float, edge: float) -> LineMatch:
     """A matched line clearly wider than its words: drop text beyond a gap at
     either end when what is left fits the words well.
@@ -1040,11 +1103,14 @@ def _trim_extra(reading: WipeReading, m: LineMatch, spans: _Spans, k: float, edg
     fracs = spans.boundaries(m.w0, m.w1)
     min_gap = max(3.0, 0.15 * k)
     best = None
-    cands = [(b, ln.x1) for a, b in ln.words if b - a >= min_gap]
-    cands += [(ln.x0, a) for a, b in ln.words if b - a >= min_gap]
-    for x0, x1 in cands:
+    # (kept columns, the gap's edge on the dropped side, its edge on the kept side)
+    cands = [(b, ln.x1, a, b) for a, b in ln.words if b - a >= min_gap]
+    cands += [(ln.x0, a, b, a) for a, b in ln.words if b - a >= min_gap]
+    for x0, x1, drop_edge, keep_edge in cands:
         r = (x1 - x0 + edge) / (k * units)
         if abs(math.log(r)) >= GOOD_RATIO or (x1 - x0) < 0.5 * (ln.x1 - ln.x0):
+            continue
+        if not _trim_confirmed(reading, ln, drop_edge, keep_edge, k):
             continue
         cut = _trim_line(ln, x0, x1)
         if _gap_score(cut, fracs, k) < GOOD_GAP:

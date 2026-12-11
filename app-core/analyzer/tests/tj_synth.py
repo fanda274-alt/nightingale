@@ -296,6 +296,14 @@ class Style:
     chorus_yellow: bool = False  # the last word of every other line is a yellow backing part, wiped too
     countdown_inline: bool = False  # the countdown dots sit in the lyric row left of the line, filling left to right
     flash_back: bool = False  # a finished line turns white again for a moment before it goes
+    # Latin letters drawn in this (wider) font: their on-screen widths then
+    # differ from the matcher's width model (mixed Latin/Hangul lines).
+    latin_font: str = ""
+    # A steady coloured box behind both lyric rows (a caption panel), filled
+    # with this colour, or shading to ``lyric_box_to`` from left to right.
+    lyric_box: tuple[int, int, int] | None = None
+    lyric_box_to: tuple[int, int, int] | None = None
+    lyric_box_cut: float = 0.0  # instead of shading: the box cuts between its two colours every this many s
 
     @property
     def scale(self) -> float:
@@ -357,8 +365,12 @@ PURPLE = (160, 70, 230)
 RUBY_ROW_TOP = (196, 268)  # rows moved up to make room for the reading under each line
 
 
+def _char_font(ch: str, font, latin_font):
+    return latin_font if (latin_font is not None and ch.isascii() and ch != " ") else font
+
+
 def _strip(text: str, x0: float, font, fill, char_x, width: int, strip_h: int, sc: float, stroke: int,
-           st: Style | None = None, fills: list | None = None, ruby_font=None) -> np.ndarray:
+           st: Style | None = None, fills: list | None = None, ruby_font=None, latin_font=None) -> np.ndarray:
     """One lyric line drawn in one colour state (RGBA, ``strip_h x width``).
 
     ``fills`` gives each character its own colour (backing parts); ``st``
@@ -377,10 +389,17 @@ def _strip(text: str, x0: float, font, fill, char_x, width: int, strip_h: int, s
             d.text((x0 + off, y_text + off), text, font=font, fill=(0, 0, 0, 200), stroke_width=stroke,
                    stroke_fill=(0, 0, 0, 200))
         # Outline first, then each character's fill on top (one colour per character).
-        d.text((x0, y_text), text, font=font, fill=OUTLINE + (255,), stroke_width=stroke, stroke_fill=OUTLINE + (255,))
+        if latin_font is None:
+            d.text((x0, y_text), text, font=font, fill=OUTLINE + (255,), stroke_width=stroke,
+                   stroke_fill=OUTLINE + (255,))
+        else:
+            for (a, _), ch in zip(char_x, text):
+                if ch != " ":
+                    d.text((a, y_text), ch, font=_char_font(ch, font, latin_font), fill=OUTLINE + (255,),
+                           stroke_width=stroke, stroke_fill=OUTLINE + (255,))
         for (a, _), ch, f in zip(char_x, text, fills):
             if ch != " ":
-                d.text((a, y_text), ch, font=font, fill=f + (255,))
+                d.text((a, y_text), ch, font=_char_font(ch, font, latin_font), fill=f + (255,))
         if ruby_font is not None:
             ry = y_text + int(round((FONT_SIZE + 3) * sc))
             for (a, b), ch, f in zip(char_x, text, fills):
@@ -427,6 +446,7 @@ def layout_lines(score: Score, font_path: str | None, style: Style | None = None
     sc = st.scale
     fs = int(round(FONT_SIZE * sc))
     font = ImageFont.truetype(font_path, fs) if font_path else None
+    latin_font = ImageFont.truetype(st.latin_font, fs) if (font_path and st.latin_font) else None
     ruby_font = ImageFont.truetype(font_path, int(round(13 * sc))) if (font_path and st.ruby) else None
     strip_h = int(round((FONT_SIZE + 16 + (17 if ruby_font else 0)) * sc))
     stroke = max(2, int(round(st.outline * sc)))
@@ -436,7 +456,11 @@ def layout_lines(score: Score, font_path: str | None, style: Style | None = None
     for li, line in enumerate(score.lines):
         row = li % 2
         shown = line + "~" if (st.tilde and li % 3 == 2) else line
-        if font is not None:
+        if font is not None and latin_font is not None:
+            widths = [0.0]
+            for ch in shown:
+                widths.append(widths[-1] + _char_font(ch, font, latin_font).getlength(ch))
+        elif font is not None:
             widths = [font.getlength(shown[:k]) for k in range(len(shown) + 1)]
         else:
             widths, x = [0.0], 0.0
@@ -451,9 +475,10 @@ def layout_lines(score: Score, font_path: str | None, style: Style | None = None
         if st.chorus_yellow and li % 2 == 1:
             yellow_from = line.rfind(" ") + 1
         unsung_fills = [YELLOW if ci >= yellow_from else UNSUNG for ci in range(len(shown))]
-        layers = [_strip(shown, x0, font, colour, char_x, st.width, strip_h, sc, stroke, st, None, ruby_font),
+        layers = [_strip(shown, x0, font, colour, char_x, st.width, strip_h, sc, stroke, st, None, ruby_font,
+                         latin_font),
                   _strip(shown, x0, font, UNSUNG, char_x, st.width, strip_h, sc, stroke, st, unsung_fills,
-                         ruby_font)]
+                         ruby_font, latin_font)]
         syl = []
         for s, ci in zip(score.syllables[li], score.char_index[li]):
             a, b = char_x[ci]
@@ -623,6 +648,17 @@ def render_video(score: Score, path: str, audio: np.ndarray, font_path: str | No
                        stroke_width=1, stroke_fill=OUTLINE + (255,))
             variants.append(np.asarray(img))
         logo = variants
+    box = None
+    if st.lyric_box is not None:
+        # Both rows and a margin round them, steady on screen the whole song.
+        b0, b1 = int((ROW_TOP[0] - 14) * sc), int((ROW_TOP[1] + FONT_SIZE + 16) * sc)
+        c0 = np.array(st.lyric_box, dtype=np.float32)
+        c1 = np.array(st.lyric_box_to or st.lyric_box, dtype=np.float32)
+        if st.lyric_box_cut > 0:
+            box = (b0, [np.broadcast_to(c, (b1 - b0, Wd, 3)).astype(np.float32) for c in (c0, c1)])
+        else:
+            ramp = np.linspace(0.0, 1.0, Wd, dtype=np.float32)[None, :, None]
+            box = (b0, [np.broadcast_to(c0 + (c1 - c0) * ramp, (b1 - b0, Wd, 3)).astype(np.float32)])
     cmd = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{Wd}x{Hd}", "-r", str(fps),
            "-i", "-", "-i", wav, "-c:v", "libx264", "-preset", "veryfast", "-crf", str(st.crf), "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "96k", "-shortest", path]
@@ -643,6 +679,9 @@ def render_video(score: Score, path: str, audio: np.ndarray, font_path: str | No
                 frame = tex[int(t / 2.7) % len(tex)][oy:oy + Hd, ox:ox + Wd].copy()
             else:
                 frame = tex[oy:oy + Hd, ox:ox + Wd].copy()
+            if box is not None:
+                fill = box[1][int(t / st.lyric_box_cut) % 2] if st.lyric_box_cut > 0 else box[1][0]
+                frame[box[0]:box[0] + fill.shape[0]] = 0.1 * frame[box[0]:box[0] + fill.shape[0]] + 0.9 * fill
             if t < TJ_OFFSET and title is not None:
                 _paste(frame, title)
             if ending is not None and t > last_end + 1.0:
@@ -693,6 +732,14 @@ def render_video(score: Score, path: str, audio: np.ndarray, font_path: str | No
     if proc.returncode != 0:
         raise RuntimeError("ffmpeg failed to write the test video")
     return layouts
+
+
+def youtube_like(src: str, dst: str, height: int = 360, kbps: int = 250) -> None:
+    """Re-encode ``src`` the way a YouTube 360p stream looks: scaled down,
+    4:2:0 chroma (half the already-small picture) and a low H.264 bitrate."""
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-vf", f"scale=-2:{height}:flags=bilinear",
+                    "-c:v", "libx264", "-preset", "veryfast", "-b:v", f"{kbps}k", "-maxrate", f"{kbps}k",
+                    "-bufsize", f"{2 * kbps}k", "-pix_fmt", "yuv420p", "-c:a", "copy", dst], check=True)
 
 
 def truth_words(score: Score, layouts: list[LineLayout]):
