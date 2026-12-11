@@ -58,3 +58,27 @@ htdemucs, large-v3-turbo, beam 2), so htdemucs is the default separator there.
   ~2.5-3.5 min. With Roformer: ~28 min.
 - TJ timing itself saves ~1 min over wav2vec2 alignment; the separator choice
   dominates everything else.
+
+## Separation speed settings (measured 2026-12-11, same VM, 4 threads)
+
+The host was shared (load 3-36 during the runs), so wall times below vary a
+lot; compare configs within a round.
+
+| Setting | Wall time (246 s song) | Peak RSS |
+|---|---|---|
+| htdemucs overlap 0.25 (old low tier) | 107-139 s (2 runs, busy host) | 2.1 GB |
+| htdemucs overlap 0.1 (new low/minimal tier) | 77-117 s (2 runs) | 2.1 GB |
+| htdemucs 2 workers x 2 threads, overlap 0.25 | 67-112 s (2 runs) | 3.1 GB |
+| htdemucs one 7.8 s window, 4 vs 2 threads | 1.4-1.9 s vs 2.5-3.0 s | 1.4 GB |
+| htdemucs `inference_mode` vs `no_grad` | no difference (1.4-1.9 s per window) | - |
+| Roformer karaoke, one 8 s chunk | 25-28 s (45 s user + 22 s sys CPU) | 2.7 GB |
+
+- overlap 0.1 runs 36 instead of 43 windows: ~16% less work by count, 16-28%
+  faster measured, peak memory unchanged. Now the low/minimal-tier default.
+- 2 parallel workers cost +1 GB peak for an unclear gain: not used.
+- htdemucs pads every window to its 7.8 s training length, so a shorter
+  `segment` only adds windows.
+- Roformer: 61 chunks x ~26 s = ~26 min, as before. overlap=1 would halve it
+  but leaves no crossfade between chunks (audible seams every 8 s), so it
+  stays 2. A third of its CPU time is the kernel zero-filling freshly mapped
+  pages (~10.8 M page faults per chunk) for its large temporary tensors.
