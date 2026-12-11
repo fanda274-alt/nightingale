@@ -213,6 +213,9 @@ def _transcribe_whisper(
             language=language,
             chunk_size=30,
         )
+        # gpu_model drops its own reference on exit; this local one kept the
+        # Whisper pipeline (and its VAD model) past gpu_model's cleanup.
+        del model
 
     raw_segments = result.get("segments", [])
     for seg in raw_segments:
@@ -244,6 +247,7 @@ def _transcribe_parakeet_or_fallback(
             )
             held.append(tiny)
             language = detect_language_multiwindow(tiny, full_audio)
+            del tiny
         print(f"[nightingale:LOG] Final detected language: '{language}'", flush=True)
         progress(59, f"Detected language: {language}")
 

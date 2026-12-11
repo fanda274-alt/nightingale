@@ -158,6 +158,10 @@ def qwen_align(raw_segments, audio, language: str, device: str) -> dict:
                 for local, i in enumerate(chunk):
                     results[i] = decoded[local]
 
+            # Release the ~2.4 GB float32 model (and the last batch's
+            # tensors) before gpu_model's cleanup runs, not after it.
+            model = processor = inputs = outputs = None
+
     aligned_segments = []
     word_segments: list[dict] = []
     total_tokens = 0

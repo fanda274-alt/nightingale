@@ -162,6 +162,7 @@ def _transcribe_nemo(vocals_path: str, batch_size: int = 8) -> list[dict]:
         with tempfile.TemporaryDirectory(prefix="nightingale_parakeet_", ignore_cleanup_errors=True) as work_dir:
             wav_path = _ensure_wav_16k_mono(vocals_path, work_dir)
             outputs = model.transcribe([wav_path], timestamps=True, batch_size=batch_size)
+        del model
 
     if not outputs:
         return []
@@ -204,6 +205,7 @@ def _transcribe_onnx(vocals_path: str) -> list[dict]:
         with tempfile.TemporaryDirectory(prefix="nightingale_parakeet_", ignore_cleanup_errors=True) as work_dir:
             wav_path = _ensure_wav_16k_mono(vocals_path, work_dir)
             result = model.recognize(wav_path, timestamps=True)
+        del model
 
     return _extract_words_from_onnx_result(result)
 

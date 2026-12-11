@@ -133,57 +133,67 @@ def free_gpu():
 
 
 def _run_align(raw_segments, audio, language, device, model_name=None, return_chars=False):
-    import whisperx
     key_suffix = model_name or language
     with gpu_model(f"wav2vec2:{key_suffix}:{device}") as held:
-        if model_name:
+        # The model is loaded and used in a helper so its locals are gone when
+        # gpu_model's cleanup (gc + heap trim) runs; a local here would keep
+        # the align model (~1.2 GB for wav2vec2-large) alive past that point.
+        return _align_with_loaded_model(
+            held, raw_segments, audio, language, device, model_name, return_chars,
+        )
+
+
+def _align_with_loaded_model(held, raw_segments, audio, language, device, model_name, return_chars):
+    import whisperx
+
+    if model_name:
+        print(
+            f"[nightingale:LOG] Loading align model '{model_name}' for "
+            f"language='{language}' on device='{device}'",
+            flush=True,
+        )
+    else:
+        print(
+            f"[nightingale:LOG] Loading align model for language='{language}' on device='{device}'",
+            flush=True,
+        )
+    align_model, metadata = whisperx.load_align_model(
+        language_code=language, device=device, model_name=model_name,
+    )
+    held.append(align_model)
+    # On low-memory machines, bound the audio per forward pass: a
+    # whole-song segment otherwise needs several GB (chunked_emissions.py).
+    chunk_secs = resources.align_chunk_secs()
+    if device == "cpu" and chunk_secs:
+        align_model = maybe_chunk(align_model, metadata.get("type"), chunk_secs)
+
+    if get_align_backend() == "ctc":
+        try:
+            import ctc_align
             print(
-                f"[nightingale:LOG] Loading align model '{model_name}' for "
-                f"language='{language}' on device='{device}'",
+                f"[nightingale:LOG] Aligning with torchaudio forced_align (ctc) on {device}",
                 flush=True,
             )
-        else:
+            return ctc_align.ctc_align(
+                raw_segments, align_model, metadata, audio, device,
+                return_char_alignments=return_chars,
+            )
+        except Exception as e:
+            if is_oom(e):
+                # Let align_with_fallback's OOM handling retry (it re-enters
+                # _run_align, keeping the fast ctc path, and finally drops to
+                # CPU) instead of silently switching to the slow whisperx path.
+                raise
             print(
-                f"[nightingale:LOG] Loading align model for language='{language}' on device='{device}'",
+                f"[nightingale:LOG] ctc align backend failed ({e}); "
+                f"falling back to whisperx.align",
                 flush=True,
             )
-        align_model, metadata = whisperx.load_align_model(
-            language_code=language, device=device, model_name=model_name,
-        )
-        held.append(align_model)
-        # On low-memory machines, bound the audio per forward pass: a
-        # whole-song segment otherwise needs several GB (chunked_emissions.py).
-        chunk_secs = resources.align_chunk_secs()
-        if device == "cpu" and chunk_secs:
-            align_model = maybe_chunk(align_model, metadata.get("type"), chunk_secs)
 
-        if get_align_backend() == "ctc":
-            try:
-                import ctc_align
-                print(
-                    f"[nightingale:LOG] Aligning with torchaudio forced_align (ctc) on {device}",
-                    flush=True,
-                )
-                return ctc_align.ctc_align(
-                    raw_segments, align_model, metadata, audio, device,
-                    return_char_alignments=return_chars,
-                )
-            except Exception as e:
-                if is_oom(e):
-                    # Let align_with_fallback's OOM handling retry (it re-enters
-                    # _run_align, keeping the fast ctc path, and finally drops to
-                    # CPU) instead of silently switching to the slow whisperx path.
-                    raise
-                print(
-                    f"[nightingale:LOG] ctc align backend failed ({e}); "
-                    f"falling back to whisperx.align",
-                    flush=True,
-                )
-
-        return whisperx.align(
-            raw_segments, align_model, metadata, audio, device,
-            return_char_alignments=return_chars,
-        )
+    return whisperx.align(
+        raw_segments, align_model, metadata, audio, device,
+        return_char_alignments=return_chars,
+    )
 
 
 def align_with_fallback(
