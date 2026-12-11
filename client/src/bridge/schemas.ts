@@ -179,7 +179,7 @@ export const appConfigSchema: z.ZodType<AppConfig> = z.object({
   song_list_sort: z
     .array(
       z.object({
-        column: z.enum(['title', 'artist', 'album', 'duration', 'status']),
+        column: z.enum(['title', 'artist', 'album', 'source', 'duration', 'status']),
         direction: z.enum(['ascending', 'descending']),
       }),
     )
