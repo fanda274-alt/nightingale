@@ -38,7 +38,12 @@ function updateCountdown(el: HTMLSpanElement | null, showCountdown: boolean, tim
 
   if (showCountdown) {
     el.style.display = '';
-    el.textContent = String(Math.ceil(timeUntil));
+    // Runs every frame; rewriting the same digit replaces the text node and
+    // forces a relayout, so only write when the number changes.
+    const count = String(Math.ceil(timeUntil));
+    if (el.textContent !== count) {
+      el.textContent = count;
+    }
   } else {
     el.style.display = 'none';
   }
