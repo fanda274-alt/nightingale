@@ -1298,4 +1298,47 @@ mod tests {
         assert_eq!(transcript["segments"][0]["end"], 1.0);
         assert_eq!(transcript["segments"][0]["words"][0]["start"], 0.5);
     }
+
+    #[test]
+    fn tempo_variant_on_disk_keeps_tj_timing_and_scales_every_word() {
+        let dir = std::env::temp_dir().join(format!(
+            "ng-tempo-{}-{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cache = CacheDir { path: dir.clone() };
+        let base = serde_json::json!({
+            "language": "ko", "source": "lyrics", "timing": "tj", "key": "C", "tempo": 1.0,
+            "segments": [
+                {"text": "하나 둘", "start": 2.0, "end": 4.0, "words": [
+                    {"word": "하나", "start": 2.0, "end": 3.0, "lead": 0.0, "fill": [[0.0, 1.0]]},
+                    {"word": "둘", "start": 3.0, "end": 4.0}]},
+                {"text": "셋", "start": 6.0, "end": 7.5, "words": [
+                    {"word": "셋", "start": 6.0, "end": 7.5}]}],
+        });
+        std::fs::write(cache.transcript_path("h"), base.to_string()).expect("base");
+
+        let path = write_tempo_transcript(&cache, "h", "C", 0.8).expect("variant");
+        assert_eq!(path, cache.variant_transcript_path("h", 0.8));
+        let variant: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(variant["timing"], "tj", "the lyrics-timing label survives");
+        assert_eq!(variant["source"], "lyrics");
+        assert_eq!(variant["tempo"], 0.8);
+        // Slower playback stretches the timeline by 1/0.8.
+        let words = &variant["segments"][0]["words"];
+        assert_eq!(words[0]["start"], 2.5);
+        assert_eq!(words[0]["end"], 3.75);
+        assert_eq!(words[1]["end"], 5.0);
+        assert_eq!(variant["segments"][1]["start"], 7.5);
+        assert_eq!(variant["segments"][1]["words"][0]["end"], 9.375);
+        // The display lead (0 for TJ) and the fill fractions stay as they are.
+        assert_eq!(words[0]["lead"], 0.0);
+        assert_eq!(words[0]["fill"], serde_json::json!([[0.0, 1.0]]));
+        // The base transcript is untouched.
+        assert_eq!(base["segments"][0]["start"], 2.0);
+    }
 }

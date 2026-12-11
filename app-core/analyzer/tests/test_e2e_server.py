@@ -455,6 +455,24 @@ class AnalyzeTest(E2EBase):
         for seg, (start, _end) in zip(transcript["segments"], self.timeline):
             self.assertAlmostEqual(seg["start"], start, delta=0.4, msg=seg)
 
+    def test_unreadable_tj_video_with_lrc_windows_is_labelled_lrc_sync(self):
+        # The label names what ran instead of the video, not the video.
+        bad = os.path.join(self.work, "broken.mp4")
+        with open(bad, "wb") as f:
+            f.write(b"\x00not a video" * 100)
+        windows = [(s, (self.timeline[i + 1][0] if i + 1 < len(LINES) else e + 2.0))
+                   for i, (s, e) in enumerate(self.timeline)]
+        lyrics = write_lyrics(os.path.join(self.work, "lrc_lyrics.json"), LINES, windows)
+        server = self.start()
+        messages = server.run(self.analyze_cmd("lrctj1", lyrics=lyrics, language="en", tj_video=bad))
+        self.assert_done(messages, "lrctj1")
+        transcript = self.check_cache("lrctj1", source="lyrics")
+        log = server.read_log()
+        self.assertIn("TJ transcript: not used", log)
+        self.assertIn("LRC line timings fit the vocals", log)
+        self.assertEqual(transcript["timing"], "lrc_sync")
+        self.assertEqual([a["segments"] for a in server.calls("whisperx.align")], [len(LINES)])
+
     def test_lrc_windows_that_do_not_fit_are_not_used(self):
         # Timings of another cut: every line 1.6x later than it is sung.
         windows = [(s * 1.6 + 3.0, e * 1.6 + 4.0) for s, e in self.timeline]
@@ -742,6 +760,77 @@ class TjVideoTest(E2EBase):
         aligns = server.calls("whisperx.align")
         self.assertEqual([(a["segments"], a["chars"]) for a in aligns], [(1, True)])  # Korean: char timings
         self.assertIn("TJ transcript: not used", server.read_log())
+
+    def test_tj_video_wins_over_lrc_windows(self):
+        windows = [(s - 0.3, e + 0.5) for s, e in self.tj_timeline]
+        lyrics = write_lyrics(os.path.join(self.work, "tj_lrc.json"), TJ_LINES, windows)
+        server = self.start()
+        cmd = self.analyze_cmd("tj3", audio_path=self.tj_song, lyrics=lyrics, tj_video=self.tj_video)
+        messages = server.run(cmd, timeout=120)
+        self.assert_done(messages, "tj3")
+        transcript = self.check_cache("tj3", source="lyrics", words_within=self.tj_timeline)
+        self.assertEqual(transcript["timing"], "tj")
+        self.assertEqual(server.calls("whisperx.align"), [])
+
+    def test_realign_with_tj_after_ai_alignment_reuses_stems(self):
+        # analyzer.rs: first analysis without a TJ video (none found yet),
+        # then "realign with TJ": transcript removed, lyrics kept, video given.
+        server = self.start(vocals_file=self.tj_vocals)
+        first = self.analyze_cmd("tj5", audio_path=self.tj_song, lyrics=self.lyrics, language="ko")
+        self.assert_done(server.run(first), "tj5")
+        self.assertEqual(self.load_transcript("tj5")["timing"], "ai")
+        os.remove(os.path.join(self.cache, "tj5_transcript.json"))
+        server.clear_calls()
+        messages = server.run(dict(first, tj_video=self.tj_video), timeout=120)
+        self.assert_done(messages, "tj5")
+        transcript = self.check_cache("tj5", source="lyrics", words_within=self.tj_timeline)
+        self.assertEqual(transcript["timing"], "tj")
+        self.assertEqual(server.calls("Separator"), [], "stems of the first analysis are reused")
+        self.assertEqual(server.calls("whisperx.align"), [])
+
+    def test_unreadable_tj_video_then_aligner_oom_retries_lighter(self):
+        bad = os.path.join(self.work, "broken.mp4")
+        with open(bad, "wb") as f:
+            f.write(b"\x00not a video" * 100)
+        server = self.start(machine=MemoryTest.LOW_MACHINE, align_oom_tiers=["low"],
+                            vocals_file=self.tj_vocals)
+        cmd = self.analyze_cmd("tj6", audio_path=self.tj_song, lyrics=self.lyrics, tj_video=bad,
+                               language="ko")
+        messages = server.run(cmd)
+        self.assert_done(messages, "tj6")
+        transcript = self.check_cache("tj6", source="lyrics", words_within=self.tj_timeline)
+        self.assertEqual(transcript["timing"], "ai")
+        self.assertTrue(any("retrying with lighter settings" in m.get("msg", "") for m in messages))
+        self.assertEqual(server.calls("whisperx.align")[-1]["tier"], "minimal")
+        self.assertEqual(len(server.calls("Separator")), 1, "stems from the first attempt are reused")
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "needs ffmpeg")
+class RestartTest(E2EBase):
+    """What an app closed mid-analysis leaves in the cache."""
+
+    def test_partial_files_of_a_killed_run_do_not_count_as_done(self):
+        lyrics = write_lyrics(os.path.join(self.work, "lyrics.json"), LINES)
+        # The killed run's half-written transcript (write_json_atomic's .part).
+        # Other stale .part names are the app's startup sweep's (cache.rs).
+        with open(os.path.join(self.cache, "restart1_transcript.json.part"), "wb") as f:
+            f.write(b'{"language": "en", "segm')
+        server = self.start()
+        messages = server.run(self.analyze_cmd("restart1", lyrics=lyrics, language="en"))
+        self.assert_done(messages, "restart1")
+        # check_cache: no .part left, stems and transcript whole.
+        self.check_cache("restart1", source="lyrics", words_within=self.timeline)
+        self.assertEqual(len(server.calls("Separator.separate")), 1)
+
+    def test_truncated_transcript_is_analyzed_again(self):
+        # Written by an older, non-atomic build when the power was cut.
+        with open(os.path.join(self.cache, "restart2_transcript.json"), "w", encoding="utf-8") as f:
+            f.write('{"language": "en", "segments": [{"text": "Morn')
+        server = self.start(transcribe_lines=LINES)
+        messages = server.run(self.analyze_cmd("restart2", language="en"))
+        self.assert_done(messages, "restart2")
+        self.check_cache("restart2", source="generated", words_within=self.timeline)
+        self.assertIn("Transcript unreadable, analyzing again", server.read_log())
 
 
 if __name__ == "__main__":
