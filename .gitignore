@@ -60,3 +60,6 @@ replit.md
 .windsurf/
 .github/copilot-instructions.md
 .github/instructions/
+
+# Downloaded by the Windows workflow and bundled into the NSIS installer
+client/src-tauri/windows/vc_redist.x64.exe
