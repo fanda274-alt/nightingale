@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from gpu import end_of_song_cleanup, hard_free_gpu, log_vram, reset_peak_stats, vram_snapshot
 from whisper_compat import detect_device, is_oom, set_align_backend, set_progress_sink
-from audio import set_vocal_threshold_pct
+from audio import set_vocal_threshold_pct, sweep_stale_temp_dirs
 from pipeline import run_pipeline
 
 
@@ -130,6 +130,10 @@ def _exit_with_parent():
 
 def main():
     threading.Thread(target=_exit_with_parent, daemon=True).start()
+    try:
+        sweep_stale_temp_dirs()
+    except Exception as e:
+        print(f"[nightingale:LOG] Temp folder cleanup failed: {e}", file=sys.stderr, flush=True)
     device = detect_device()
     token = secrets.token_hex(16)
 

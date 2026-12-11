@@ -153,6 +153,42 @@ class TruncatedTranscriptTest(unittest.TestCase):
         self.assertEqual(out, {"segments": [], "key": "C"})
 
 
+class StaleTempSweepTest(unittest.TestCase):
+    def test_removes_only_old_folders_of_ours(self):
+        with tempfile.TemporaryDirectory() as root:
+            now = 1_000_000.0
+            old, fresh = now - 4 * 3600, now - 60
+
+            def make(name, mtime, is_dir=True):
+                path = os.path.join(root, name)
+                if is_dir:
+                    os.mkdir(path)
+                    with open(os.path.join(path, "input.wav"), "wb") as f:
+                        f.write(b"x" * 10)
+                else:
+                    with open(path, "wb") as f:
+                        f.write(b"x")
+                os.utime(path, (mtime, mtime))
+                return path
+
+            leaked = make("nightingale_ab1_cd2e", old)
+            leaked_parakeet = make("nightingale_parakeet_zz9_0000", old)
+            running = make("nightingale_q1w2e3r4", fresh)
+            other_app = make("nightingale_models", old)  # not a TemporaryDirectory name
+            other_file = make("nightingale_abcdefgh", old, is_dir=False)
+            unrelated = make("other_abcdefgh", old)
+
+            removed = audio.sweep_stale_temp_dirs(root=root, now=now)
+            self.assertEqual(removed, 2)
+            self.assertFalse(os.path.exists(leaked))
+            self.assertFalse(os.path.exists(leaked_parakeet))
+            for kept in (running, other_app, other_file, unrelated):
+                self.assertTrue(os.path.exists(kept), kept)
+
+    def test_missing_temp_root_is_harmless(self):
+        self.assertEqual(audio.sweep_stale_temp_dirs(root="/nonexistent/없는 폴더"), 0)
+
+
 def _load_real_whisper_compat():
     """whisper_compat itself, with torch and gpu stood in (neither is installed here)."""
     import importlib.util

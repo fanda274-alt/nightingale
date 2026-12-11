@@ -1,0 +1,83 @@
+"""song_finder.py download plumbing: temp folders left by cancelled downloads.
+
+yt-dlp is not installed here (and YouTube is unreachable), so a fake
+``yt_dlp`` module stands in for it.
+"""
+
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+import song_finder  # noqa: E402
+
+
+def fake_yt_dlp(title="좋은 날", channel="아이유 - Topic"):
+    module = types.ModuleType("yt_dlp")
+
+    class YoutubeDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def extract_info(self, url, download=False):
+            path = self.opts["outtmpl"]["default"].replace("%(id)s", "abcdefghijk").replace("%(ext)s", "m4a")
+            Path(path).write_bytes(b"\0" * 64)
+            for hook in self.opts["progress_hooks"]:
+                hook({"status": "finished", "info_dict": {}})
+            return {"id": "abcdefghijk", "title": title, "channel": channel,
+                    "extractor_key": "Generic", "requested_downloads": [{"filepath": path}]}
+
+    module.YoutubeDL = YoutubeDL
+    return module
+
+
+class StaleFetchSweepTest(unittest.TestCase):
+    def test_removes_only_old_fetch_folders(self):
+        with tempfile.TemporaryDirectory() as root:
+            now = 1_000_000.0
+
+            def make(name, age):
+                path = os.path.join(root, name)
+                os.mkdir(path)
+                Path(path, "abcdefghijk.f137.mp4.part").write_bytes(b"x")
+                os.utime(path, (now - age, now - age))
+                return path
+
+            leaked = make("nightingale-fetch-k2j_4h1x", 5 * 3600)
+            in_progress = make("nightingale-fetch-a1b2c3d4", 120)
+            not_ours = make("nightingale-fetch-cache", 5 * 3600)
+            self.assertEqual(song_finder.sweep_stale_fetch_dirs(root, now), 1)
+            self.assertFalse(os.path.exists(leaked))
+            self.assertTrue(os.path.exists(in_progress))
+            self.assertTrue(os.path.exists(not_ours))
+
+
+class DownloadTest(unittest.TestCase):
+    def test_download_moves_file_and_leaves_no_temp(self):
+        with tempfile.TemporaryDirectory() as tmp_root, tempfile.TemporaryDirectory() as music:
+            logs = []
+            with mock.patch.dict(sys.modules, {"yt_dlp": fake_yt_dlp()}), \
+                    mock.patch.object(song_finder.tempfile, "tempdir", tmp_root):
+                dest, info = song_finder.download_song(
+                    "https://example.invalid/v", "audio", Path(music, "노래 폴더"),
+                    song_finder.Tools(None, None), logs.append, lambda *a: None)
+            self.assertEqual(dest.name, "아이유 - 좋은 날.m4a")
+            self.assertTrue(dest.is_file())
+            self.assertEqual(os.listdir(tmp_root), [])
+            self.assertEqual([p.name for p in dest.parent.iterdir()], [dest.name])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,7 +2,10 @@
 
 import json
 import os
+import re
+import shutil
 import subprocess
+import tempfile
 import time
 
 import numpy as np
@@ -84,6 +87,50 @@ def run_ffmpeg_atomic(args, dest, what, fmt) -> None:
     except BaseException:
         _remove_quietly(part)
         raise
+
+
+ANALYZER_TEMP_PREFIXES = ("nightingale_", "nightingale_parakeet_")
+"""``tempfile.TemporaryDirectory`` prefixes of the analyzer's work folders."""
+
+STALE_TEMP_SECONDS = 3 * 3600
+_TEMP_NAME_TAIL = re.compile(r"[a-z0-9_]{8}")
+
+
+def sweep_stale_temp_dirs(prefixes=ANALYZER_TEMP_PREFIXES, max_age=STALE_TEMP_SECONDS,
+                          root=None, now=None) -> int:
+    """Delete our own temp work folders that a killed run left behind.
+
+    Cancelling an analysis ends the process without running its cleanup, and
+    each such folder holds hundreds of MB of decoded WAV stems. Only folders
+    named exactly like ``TemporaryDirectory(prefix=...)`` makes them and untouched
+    for ``max_age`` seconds are removed. Returns how many were removed.
+    """
+    root = root or tempfile.gettempdir()
+    now = time.time() if now is None else now
+    removed = 0
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return 0
+    for entry in entries:
+        if not any(
+            entry.name.startswith(prefix) and _TEMP_NAME_TAIL.fullmatch(entry.name[len(prefix):])
+            for prefix in prefixes
+        ):
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            if now - entry.stat(follow_symlinks=False).st_mtime < max_age:
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(entry.path, ignore_errors=True)
+        if not os.path.exists(entry.path):
+            removed += 1
+    if removed:
+        print(f"[nightingale:LOG] Removed {removed} leftover temp folder(s) from {root}", flush=True)
+    return removed
 
 
 ALIGNMENT_SAMPLE_RATE = 16000

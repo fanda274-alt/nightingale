@@ -88,7 +88,9 @@ def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key
             convert_to_mp3(legacy_i, final_instrumental)
             return final_vocals
 
-    with tempfile.TemporaryDirectory(prefix="nightingale_") as work_dir:
+    # ignore_cleanup_errors: on Windows an antivirus scan can still hold a
+    # just-written stem; failing the finished analysis over that is wrong.
+    with tempfile.TemporaryDirectory(prefix="nightingale_", ignore_cleanup_errors=True) as work_dir:
         if separator == "karaoke":
             torch_home = os.environ.get("TORCH_HOME", "")
             models_base = os.path.dirname(torch_home) if torch_home else output_dir
