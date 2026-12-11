@@ -1278,3 +1278,24 @@ pub fn prefetch_one_per_flavor(mut on_progress: impl FnMut(&str) + Send) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tempo_scaling_keeps_the_recorded_lyrics_timing() {
+        let mut transcript = serde_json::json!({
+            "language": "ko",
+            "source": "lyrics",
+            "timing": "lrc_sync",
+            "segments": [{"text": "a", "start": 1.0, "end": 2.0,
+                          "words": [{"word": "a", "start": 1.0, "end": 2.0}]}],
+        });
+        scale_transcript_timestamps(&mut transcript, 0.5);
+        assert_eq!(transcript["timing"], "lrc_sync");
+        assert_eq!(transcript["source"], "lyrics");
+        assert_eq!(transcript["segments"][0]["end"], 1.0);
+        assert_eq!(transcript["segments"][0]["words"][0]["start"], 0.5);
+    }
+}

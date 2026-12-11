@@ -663,9 +663,9 @@ fn lyrics_from_candidate(candidate: &LrclibCandidate, song_duration_secs: f64) -
 
 /// How the lyric timing of an analyzed song was made, for the song details:
 /// `"tj"` read from a TJ karaoke video, `"lrc_sync"` AI-placed words inside
-/// LRC line timings, `"ai"` AI alignment alone. `None` when the transcript
-/// was not aligned to lyrics (provided LRC, USDX, transcription, karaoke
-/// video): its source already names the timing.
+/// LRC line timings, `"ai"` AI alignment of the whole song. `None` when the
+/// transcript was not aligned to lyrics (provided LRC, USDX, transcription,
+/// karaoke video): its source already names the timing.
 pub fn lyrics_timing(file_hash: &str) -> Option<&'static str> {
     let transcript = crate::playback::load_transcript(file_hash).ok()?;
     timing_of(&transcript, &CacheDir::new().lyrics_path(file_hash))
@@ -675,9 +675,16 @@ fn timing_of(transcript: &serde_json::Value, lyrics_path: &Path) -> Option<&'sta
     if transcript.get("source").and_then(|v| v.as_str()) != Some("lyrics") {
         return None;
     }
-    if transcript.get("timing").and_then(|v| v.as_str()) == Some("tj") {
-        return Some("tj");
+    // The analyzer records the method it actually used: LRC timings it
+    // rejected, or a TJ video it could not read, leave "ai" or "lrc_sync".
+    match transcript.get("timing").and_then(|v| v.as_str()) {
+        Some("tj") => return Some("tj"),
+        Some("lrc_sync") => return Some("lrc_sync"),
+        Some("ai") => return Some("ai"),
+        _ => {}
     }
+    // Transcripts analyzed before the method was recorded: LRC windows in the
+    // lyrics file were most likely used.
     let windowed = std::fs::read(lyrics_path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<LyricsFile>(&bytes).ok())
@@ -875,6 +882,46 @@ mod tests {
                 Some("ai"),
                 Some("ai"),
                 None,
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn recorded_timing_wins_over_the_lyrics_file() {
+        let dir = std::env::temp_dir().join(format!("ng-timing-rec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let windowed = dir.join("windowed.json");
+        let plain = dir.join("plain.json");
+        std::fs::write(
+            &windowed,
+            r#"{"lines":["a"],"windows":[{"start":1.0,"end":2.0}]}"#,
+        )
+        .expect("write");
+        std::fs::write(&plain, r#"{"lines":["a"]}"#).expect("write");
+        let with = |timing: &str| serde_json::json!({"source": "lyrics", "timing": timing});
+        let found = (
+            // LRC windows rejected by the analyzer: the whole song was aligned.
+            timing_of(&with("ai"), &windowed),
+            timing_of(&with("lrc_sync"), &windowed),
+            timing_of(&with("lrc_sync"), &plain),
+            timing_of(&with("tj"), &plain),
+            // An unknown value from a newer analyzer falls back to the guess.
+            timing_of(&with("something_new"), &windowed),
+            timing_of(
+                &serde_json::json!({"source": "generated", "timing": "ai"}),
+                &plain,
+            ),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            found,
+            (
+                Some("ai"),
+                Some("lrc_sync"),
+                Some("lrc_sync"),
+                Some("tj"),
+                Some("lrc_sync"),
                 None
             )
         );

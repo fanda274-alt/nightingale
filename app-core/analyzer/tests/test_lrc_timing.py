@@ -525,11 +525,13 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
     confidently wrong times.
     """
 
-    def run_align(self, lrc_shift, fail_lines=()):
+    def run_align(self, lrc_shift, fail_lines=(), lrc="windows", backend="whisperx", patches=None):
         import json
         import tempfile
 
         windows, texts, sung, duration = make_song(n=24, breaks=(9,))
+        if lrc == "other_song":
+            windows = make_song(seed=7, n=24, breaks=(3,))[0]
         duration += abs(lrc_shift) + 5
         audio = voice(duration, sung)
         truth = {}
@@ -548,7 +550,7 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
             calls.append(raw_segments)
             out = []
             for seg in raw_segments:
-                if seg["text"] in fail_lines:
+                if seg["text"] in fail_lines or seg["text"] not in truth:  # whole song: untimed
                     out.append({"text": seg["text"], "words": []})
                     continue
                 words = []
@@ -562,16 +564,23 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
         whisperx = types.ModuleType("whisperx")
         whisperx.load_audio = lambda path: audio
         qwen = types.ModuleType("qwen_align")
-        qwen.is_supported = lambda lang: False
-        with stubbed({"whisperx": whisperx, "qwen_align": qwen}), \
+        qwen.is_supported = lambda lang: backend == "qwen"
+        two_pass = types.ModuleType("wav2vec2_bert_2pass")
+        two_pass.is_supported = lambda lang: True
+        two_pass.refine_with_pauses = mock.Mock(side_effect=RuntimeError("no pass 2"))
+        with stubbed({"whisperx": whisperx, "qwen_align": qwen, "wav2vec2_bert_2pass": two_pass}), \
                 mock.patch.multiple(align, align_with_fallback=fake_align,
-                                    get_align_backend=lambda: "whisperx", progress=lambda *a: None,
-                                    align_device_for=lambda d: "cpu", compute_type_for=lambda d: "int8"), \
+                                    get_align_backend=lambda: backend, progress=lambda *a: None,
+                                    align_device_for=lambda d: "cpu", compute_type_for=lambda d: "int8",
+                                    **(patches or {})), \
                 tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "lyrics.json")
-            lrc = [{"start": s - lrc_shift, "end": e - lrc_shift} for s, e in windows]
+            data = {"lines": ["작사 : 누구"] + texts}
+            if lrc != "none":
+                lrc_windows = [{"start": s - lrc_shift, "end": e - lrc_shift} for s, e in windows]
+                data["windows"] = [{"start": 0.0, "end": 5.0}] + lrc_windows
             with open(path, "w", encoding="utf-8") as f:
-                json.dump({"lines": ["작사 : 누구"] + texts, "windows": [{"start": 0.0, "end": 5.0}] + lrc}, f)
+                json.dump(data, f)
             result = align.align_lyrics(path, "vocals.wav", "cpu", language_override="ko")
         return result, truth, texts, calls
 
@@ -587,6 +596,45 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
             for w, t in zip(by_text[text]["words"], truth[text])
         ]
         self.assertLess(max(errors), 0.05)
+
+    def test_timing_records_the_lrc_windows_used(self):
+        result, _, _, _ = self.run_align(lrc_shift=3.0)
+        self.assertEqual(result["timing"], "lrc_sync")
+
+    def test_rejected_lrc_is_recorded_as_whole_song_ai_timing(self):
+        result, _, texts, calls = self.run_align(lrc_shift=0.0, lrc="other_song")
+        self.assertEqual([len(c) for c in calls], [1])  # whole song, no windows
+        self.assertEqual(result["timing"], "ai")
+
+    def test_lyrics_without_lrc_are_recorded_as_ai_timing(self):
+        result, _, _, calls = self.run_align(lrc_shift=0.0, lrc="none")
+        self.assertEqual([len(c) for c in calls], [1])
+        self.assertEqual(result["timing"], "ai")
+
+    def test_qwen_backend_records_whether_it_used_the_windows(self):
+        seen = []
+
+        def fake_qwen(clean_lines, line_spans, audio, language, vocal_start, vocal_end,
+                      cleanup=None, line_windows=None, active=None):
+            seen.append(line_windows is not None)
+            return [{"text": t, "start": 1.0, "end": 2.0, "words": []} for t in clean_lines]
+
+        for lrc, timing in (("windows", "lrc_sync"), ("other_song", "ai"), ("none", "ai")):
+            with self.subTest(lrc=lrc):
+                result, _, _, calls = self.run_align(
+                    lrc_shift=0.0, lrc=lrc, backend="qwen", patches={"_align_lyrics_qwen": fake_qwen},
+                )
+                self.assertEqual(calls, [], "qwen result used")
+                self.assertEqual(result["timing"], timing)
+        self.assertEqual(seen, [True, False, False])
+
+    def test_two_pass_backend_ignores_windows_and_records_ai_timing(self):
+        result, _, _, calls = self.run_align(
+            lrc_shift=0.0, backend="wav2vec2_bert_2pass",
+            patches={"_map_words_to_lines": lambda *a, **k: []},
+        )
+        self.assertEqual([len(c) for c in calls], [1])
+        self.assertEqual(result["timing"], "ai")
 
     def test_failed_line_gets_estimated_words_near_its_time(self):
         windows, texts, sung, _ = make_song(n=24, breaks=(9,))
