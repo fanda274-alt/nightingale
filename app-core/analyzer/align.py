@@ -225,9 +225,17 @@ def align_lyrics(
 
     return {"language": language, "segments": segments, "source": "lyrics"}
 
-# LRC line timestamps are often a little early or late, so each line is aligned
-# against its window widened by this much on both sides.
-WINDOW_PAD_SECONDS = 0.5
+# LRC line timestamps are often a little early or late (they are tapped in by
+# hand, usually a beat after the singer starts), so each line is aligned
+# against its window widened by these amounts.
+WINDOW_PAD_BEFORE_SECONDS = 1.0
+WINDOW_PAD_AFTER_SECONDS = 0.6
+# A window runs until the next line, which after the last line before an
+# interlude can be half a minute of no singing. The aligner only gets this
+# much per sung syllable (and at least WINDOW_MIN_SECONDS) of it: less audio
+# through the model, and less room to stretch the line over the break.
+WINDOW_SECONDS_PER_UNIT = 1.0
+WINDOW_MIN_SECONDS = 6.0
 
 
 def _line_windows(raw, line_count: int) -> list[tuple[float, float]] | None:
@@ -257,16 +265,19 @@ def _line_windows(raw, line_count: int) -> list[tuple[float, float]] | None:
 def _window_segments(
     texts: list[str], windows: list[tuple[float, float]], duration: float,
 ) -> list[dict]:
-    """One alignment segment per non-empty line, spanning its padded window."""
-    return [
-        {
+    """One alignment segment per non-empty line, spanning its padded window
+    (cut short when it runs far past what the line could take to sing)."""
+    segments = []
+    for text, (start, end) in zip(texts, windows):
+        if not text:
+            continue
+        end = min(end, start + max(WINDOW_MIN_SECONDS, _units(text) * WINDOW_SECONDS_PER_UNIT))
+        segments.append({
             "text": text,
-            "start": max(0.0, start - WINDOW_PAD_SECONDS),
-            "end": min(duration, end + WINDOW_PAD_SECONDS),
-        }
-        for text, (start, end) in zip(texts, windows)
-        if text
-    ]
+            "start": round(max(0.0, start - WINDOW_PAD_BEFORE_SECONDS), 3),
+            "end": round(min(duration, end + WINDOW_PAD_AFTER_SECONDS), 3),
+        })
+    return segments
 
 
 def _visible_len(text: str) -> int:

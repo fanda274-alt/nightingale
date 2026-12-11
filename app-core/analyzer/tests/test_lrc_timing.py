@@ -197,6 +197,16 @@ class WindowMappingTest(unittest.TestCase):
         self.assertEqual(segs[1]["words"][0]["start"], 4.0)
         self.assertFalse(any(w.get("estimated") for s in segs for w in s["words"]))
 
+    def test_window_segments_are_padded_and_cut_before_long_breaks(self):
+        segs = align._window_segments(
+            ["사랑해 너를", "", "보고 싶어"], [(10.0, 13.0), (13.0, 14.0), (14.0, 44.0)], 60.0,
+        )
+        self.assertEqual(len(segs), 2)
+        self.assertEqual((segs[0]["start"], segs[0]["end"]), (9.0, 13.6))
+        # 4 syllables: the 30 s window is cut to the 6 s minimum.
+        self.assertEqual((segs[1]["start"], segs[1]["end"]), (13.0, 20.6))
+        self.assertEqual(align._window_segments(["가"], [(0.3, 59.9)], 60.0)[0]["start"], 0.0)
+
     def test_segments_per_line_skips_empty_lines(self):
         result = {"segments": [out_seg("ab", []), out_seg("cd", [])]}
         grouped = align._segments_per_line(result, ["ab", "", "cd"])
