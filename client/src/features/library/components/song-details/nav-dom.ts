@@ -32,3 +32,10 @@ export function getNavigationRows(focusables: HTMLElement[]): NavigationRow[] {
 
   return rows.length > 0 ? rows : [{ size: 1, horizontal: false }];
 }
+
+export function sameRows(a: readonly NavigationRow[], b: readonly NavigationRow[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((row, index) => row.size === b[index].size && row.horizontal === b[index].horizontal)
+  );
+}

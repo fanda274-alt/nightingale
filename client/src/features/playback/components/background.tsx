@@ -125,9 +125,11 @@ function ActiveBackground() {
           <FallbackBackground isPlaying={isPlaying} />
         ) : (
           <>
-            {typeof sourceVideoPath === 'string' && sourceVideoPath !== '' && (
-              <SourceVideo isActive={theme.kind === 'source'} />
-            )}
+            {/* Theme changes remount this tree, so a hidden source video would
+                only load and keep seeking in the background for nothing. */}
+            {theme.kind === 'source' &&
+              typeof sourceVideoPath === 'string' &&
+              sourceVideoPath !== '' && <SourceVideo isActive />}
             {theme.kind === 'shader' && (
               <ShaderBranch id={theme.id} shaderIndex={theme.shaderIndex} isPlaying={isPlaying} />
             )}

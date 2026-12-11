@@ -24,8 +24,11 @@ export function splitLongSegments(
       result.push(seg);
       continue;
     }
-    for (let i = 0; i < seg.words.length; i += maxWords) {
-      const chunk = seg.words.slice(i, i + maxWords);
+    // Even chunks: 9 words become 5 + 4, not 8 + a lone word on its own line.
+    const chunkCount = Math.ceil(seg.words.length / maxWords);
+    const chunkSize = Math.ceil(seg.words.length / chunkCount);
+    for (let i = 0; i < seg.words.length; i += chunkSize) {
+      const chunk = seg.words.slice(i, i + chunkSize);
       result.push({
         text: chunk.map((w) => w.word).join(' '),
         start: chunk[0].start,

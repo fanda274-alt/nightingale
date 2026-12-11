@@ -4,7 +4,7 @@ import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useDialogNav } from '@/features/menu/hooks/use-dialog-nav';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
 
-import { getDetailsFocusables, getNavigationRows, type NavigationRow } from './nav-dom';
+import { getDetailsFocusables, getNavigationRows, sameRows, type NavigationRow } from './nav-dom';
 
 export function useSongDetailsNav(onClose: () => void) {
   const { focus, setFocus, actionsRef } = useMenuFocus();
@@ -81,17 +81,30 @@ export function useSongDetailsNav(onClose: () => void) {
     };
   }, [actionsRef, setFocus]);
 
+  // Buttons appear or get enabled after mount (analysis finishing, the key
+  // landing, playback preparing), so keep the gamepad rows in step with the DOM;
+  // rows measured once at mount left new buttons unreachable.
   useLayoutEffect(() => {
-    const nextRows = getNavigationRows(getDetailsFocusables(detailsRef.current));
-    setNavigationRows((currentRows) => {
-      const unchanged =
-        currentRows.length === nextRows.length &&
-        currentRows.every(
-          (row, index) =>
-            row.size === nextRows[index].size && row.horizontal === nextRows[index].horizontal,
-        );
-      return unchanged ? currentRows : nextRows;
+    const container = detailsRef.current;
+    const measure = () => {
+      const nextRows = getNavigationRows(getDetailsFocusables(container));
+      setNavigationRows((currentRows) =>
+        sameRows(currentRows, nextRows) ? currentRows : nextRows,
+      );
+    };
+
+    measure();
+    if (!container) {
+      return undefined;
+    }
+    const observer = new MutationObserver(measure);
+    observer.observe(container, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['disabled', 'hidden', 'style', 'class', 'data-disabled'],
     });
+    return () => observer.disconnect();
   }, []);
 
   useEffect(() => {

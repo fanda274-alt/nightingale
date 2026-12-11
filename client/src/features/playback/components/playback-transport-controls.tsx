@@ -10,11 +10,18 @@ import {
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import { usePlaybackTransportActions } from '@/features/playback/providers';
-import { findCurrentSegment } from '@/features/playback/utils/lyrics-gap';
+import { lineJumpTarget } from '@/features/playback/utils/lyrics-gap';
 import { t } from '@/i18n';
 import { cn } from '@/shared/utils/cn';
 import { formatSeconds } from '@/shared/utils/format-duration';
 import type { Segment } from '@/types/Transcript';
+
+/** Called ~30 times a second: rewriting an unchanged text still relays out the HUD. */
+function setText(el: HTMLElement | null, text: string) {
+  if (el && el.textContent !== text) {
+    el.textContent = text;
+  }
+}
 
 const isSeekKey = (key: string) =>
   ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(key);
@@ -95,9 +102,7 @@ export function TransportControls({
         if (sliderRef.current) {
           sliderRef.current.value = String(clamped);
         }
-        if (timerRef.current) {
-          timerRef.current.textContent = `${formatSeconds(clamped)} / ${formatSeconds(duration)}`;
-        }
+        setText(timerRef.current, `${formatSeconds(clamped)} / ${formatSeconds(duration)}`);
       }
 
       const available = lines.isAvailable();
@@ -213,26 +218,19 @@ export function PlaybackTransportControls({
   const hintRef = useRef(0);
 
   const lines = useMemo<TransportLines>(() => {
-    const currentLine = () => {
-      if (segments.length === 0) {
-        return -1;
-      }
-      const index = findCurrentSegment(segments, getCurrentTime(), hintRef.current);
-      hintRef.current = index;
-      return index;
+    const jumpTarget = (delta: 1 | -1) => {
+      const { index, target } = lineJumpTarget(segments, getCurrentTime(), hintRef.current, delta);
+      hintRef.current = Math.max(0, index);
+      return target;
     };
 
     return {
-      isAvailable: () => {
-        const index = currentLine();
-        return { previous: index > 0, next: index >= 0 && index < segments.length - 1 };
-      },
+      isAvailable: () => ({ previous: jumpTarget(-1) >= 0, next: jumpTarget(1) >= 0 }),
       seek: (delta) => {
-        const index = currentLine();
-        if (index < 0) {
-          return;
+        const target = jumpTarget(delta);
+        if (target >= 0) {
+          seek(segments[target].start);
         }
-        seek(segments[Math.max(0, Math.min(segments.length - 1, index + delta))].start);
       },
     };
   }, [getCurrentTime, seek, segments]);
