@@ -260,6 +260,9 @@ pub fn startup() -> Result<(), String> {
 
     let cache_path = cache.path.clone();
     std::thread::spawn(move || {
+        analyzer::settle_interrupted_retimings(&CacheDir {
+            path: cache_path.clone(),
+        });
         let removed = cache::sweep_stale_partial_files(&cache_path, cache::STALE_PARTIAL_AGE);
         if removed > 0 {
             tracing::info!("Removed {removed} partial file(s) left by interrupted writes");

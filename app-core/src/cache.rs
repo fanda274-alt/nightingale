@@ -36,6 +36,13 @@ impl CacheDir {
         self.path.join(format!("{hash}_transcript.json"))
     }
 
+    /// The transcript a re-timing replaces, kept until the new one is written
+    /// so a re-timing that fails, is cancelled or is cut off by closing the app
+    /// gives the song its previous timing back.
+    pub(crate) fn previous_transcript_path(&self, hash: &str) -> PathBuf {
+        self.path.join(format!("{hash}_previous_transcript.json"))
+    }
+
     pub fn variant_transcript_path(&self, hash: &str, tempo: f64) -> PathBuf {
         self.path
             .join(format!("{hash}_transcript_{}.json", format_tempo(tempo)))
@@ -135,6 +142,7 @@ impl CacheDir {
     pub fn delete_song_cache(&self, hash: &str) {
         for path in [
             self.transcript_path(hash),
+            self.previous_transcript_path(hash),
             self.instrumental_path(hash),
             self.vocals_path(hash),
             self.legacy_instrumental_path(hash),

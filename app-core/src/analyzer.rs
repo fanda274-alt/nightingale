@@ -814,6 +814,8 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
         .any(|status| matches!(status, QueuedStatus::Analyzing(_)));
     let mut state = lock_unpoisoned(&ANALYZER);
     let mut affected = Vec::new();
+    // The worker puts back the timing of a running re-timing once it stops.
+    let mut not_started = Vec::new();
     let mut interrupt = false;
 
     for hash in hashes {
@@ -839,6 +841,8 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
         if state.is_active(&hash) {
             // A request that waited for this analysis would start it again.
             state.waiting.clear();
+        } else {
+            not_started.push(hash.clone());
         }
         if persisted_analyzing || (active && has_active_row) {
             interrupt = true;
@@ -851,6 +855,10 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
         remove_from_queue(hash);
         lock_unpoisoned(&FORCE_TRANSCRIBE).remove(hash);
         lock_unpoisoned(&STEMS_ONLY).remove(hash);
+    }
+    let cache = CacheDir::new();
+    for hash in &not_started {
+        settle_set_aside_transcript(&cache, hash);
     }
 
     if interrupt && let Some(stream) = lock_unpoisoned(&SERVER_INTERRUPT).as_ref() {
@@ -959,7 +967,7 @@ fn realign_now(file_hash: &str, language: Option<String>, use_tj: bool) {
         .flatten()
         .and_then(|song| song.language);
     materialize_lyrics_from_transcript(&cache, file_hash);
-    let _ = std::fs::remove_file(cache.transcript_path(file_hash));
+    set_transcript_aside(&cache, file_hash);
     cache.delete_transcript_variants(file_hash);
     crate::song_finder::set_tj_allowed(&cache.path, file_hash, use_tj);
     update_song_analyzed(
@@ -1044,7 +1052,7 @@ fn reanalyze_now(file_hash: &str, full: bool) {
     if full {
         cache.delete_song_cache(file_hash);
     } else {
-        let _ = std::fs::remove_file(cache.transcript_path(file_hash));
+        set_transcript_aside(&cache, file_hash);
         cache.delete_transcript_variants(file_hash);
         let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
         // New lyrics may use a TJ video again, and look for one anew: it may
@@ -1053,6 +1061,77 @@ fn reanalyze_now(file_hash: &str, full: bool) {
     }
     update_song_analyzed(file_hash, false, None, None, None, None);
     enqueue_one(file_hash);
+}
+
+/// Moves the transcript of a song about to be timed again aside instead of
+/// deleting it: a re-timing that fails, is cancelled or is cut off by closing
+/// the app then gives the song its previous timing back instead of leaving it
+/// unplayable. The stems stay, so the old transcript plays as before.
+pub(crate) fn set_transcript_aside(cache: &CacheDir, file_hash: &str) {
+    let current = cache.transcript_path(file_hash);
+    if cache.transcript_exists(file_hash)
+        && crate::song::try_read_transcript_meta(cache, file_hash).is_some()
+        && std::fs::rename(&current, cache.previous_transcript_path(file_hash)).is_ok()
+    {
+        return;
+    }
+    // Nothing playable to keep, or it could not be moved. A transcript set
+    // aside by an earlier re-timing still waiting to run stays.
+    let _ = std::fs::remove_file(&current);
+}
+
+/// After a re-timing of `file_hash` ended: drops the transcript set aside for
+/// it once a new one was written, or puts it back when none was. Returns
+/// whether the previous transcript was put back.
+fn put_back_set_aside_transcript(cache: &CacheDir, file_hash: &str) -> bool {
+    let previous = cache.previous_transcript_path(file_hash);
+    if !previous.is_file() {
+        return false;
+    }
+    if cache.transcript_path(file_hash).is_file() {
+        let _ = std::fs::remove_file(&previous);
+        return false;
+    }
+    if let Err(error) = std::fs::rename(&previous, cache.transcript_path(file_hash)) {
+        warn!("[analyzer] Could not put the previous timing of {file_hash} back: {error}");
+        return false;
+    }
+    // The stems may have gone meanwhile (cache cleared): then the song needs
+    // a full analysis anyway.
+    cache.transcript_exists(file_hash)
+}
+
+/// [`put_back_set_aside_transcript`], marking the song ready again with the
+/// timing it had before when it was put back.
+pub(crate) fn settle_set_aside_transcript(cache: &CacheDir, file_hash: &str) {
+    if !put_back_set_aside_transcript(cache, file_hash) {
+        return;
+    }
+    let meta = read_transcript_meta(cache, file_hash);
+    update_song_analyzed(
+        file_hash,
+        true,
+        meta.language,
+        Some(meta.source),
+        meta.key,
+        Some(meta.tempo),
+    );
+    info!("[analyzer] Re-timing of {file_hash} did not finish; its previous timing is kept");
+}
+
+/// Puts back the timing of songs whose re-timing was cut off by the app
+/// closing.
+pub(crate) fn settle_interrupted_retimings(cache: &CacheDir) {
+    const SUFFIX: &str = "_previous_transcript.json";
+    let Ok(entries) = std::fs::read_dir(&cache.path) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if let Some(hash) = name.to_str().and_then(|name| name.strip_suffix(SUFFIX)) {
+            settle_set_aside_transcript(cache, hash);
+        }
+    }
 }
 
 fn materialize_lyrics_from_transcript(cache: &CacheDir, file_hash: &str) {
@@ -1125,6 +1204,11 @@ fn spawn_worker() {
 
             let finished = lock_unpoisoned(&ANALYZER).finish_active();
             if let Some((hash, waiting)) = finished {
+                // A re-timing that failed or was cancelled keeps the timing
+                // the song had, before a waiting request sets it aside again.
+                for settled in [file_hash.as_str(), hash.as_str()] {
+                    settle_set_aside_transcript(&cache, settled);
+                }
                 for request in waiting {
                     if let Err(message) = run_guarded(|| request(&hash)) {
                         warn!("[analyzer] A request for {hash} stopped by a panic: {message}");
@@ -2229,6 +2313,58 @@ mod tests {
         // Already analyzed: the analyzer skips it, so no lookup either.
         std::fs::write(cache.transcript_path("h"), "{}").expect("transcript");
         assert!(!wanted(true, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_retiming_that_writes_no_transcript_keeps_the_previous_timing() {
+        let dir = std::env::temp_dir().join(format!(
+            "ng-retime-{}-{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cache = CacheDir { path: dir.clone() };
+        std::fs::write(cache.instrumental_path("h"), b"i").expect("stem");
+        std::fs::write(cache.vocals_path("h"), b"v").expect("stem");
+        let old = r#"{"source":"lyrics","timing":"tj","segments":[]}"#;
+        std::fs::write(cache.transcript_path("h"), old).expect("transcript");
+
+        // Set aside: the analyzer sees no transcript and times the song again.
+        set_transcript_aside(&cache, "h");
+        assert!(!cache.transcript_path("h").exists());
+        // A second request before the first ran keeps the good copy.
+        set_transcript_aside(&cache, "h");
+        assert!(cache.previous_transcript_path("h").is_file());
+
+        // The re-timing failed or was cancelled: the old timing comes back.
+        assert!(put_back_set_aside_transcript(&cache, "h"));
+        assert_eq!(
+            std::fs::read_to_string(cache.transcript_path("h")).expect("transcript"),
+            old
+        );
+        assert!(!cache.previous_transcript_path("h").exists());
+
+        // The re-timing wrote a new transcript: that one stays.
+        set_transcript_aside(&cache, "h");
+        std::fs::write(cache.transcript_path("h"), "{}").expect("new transcript");
+        assert!(!put_back_set_aside_transcript(&cache, "h"));
+        assert_eq!(
+            std::fs::read_to_string(cache.transcript_path("h")).expect("transcript"),
+            "{}"
+        );
+        assert!(!cache.previous_transcript_path("h").exists());
+
+        // A transcript that is not playable (no stems) is not kept.
+        std::fs::write(cache.transcript_path("x"), old).expect("transcript");
+        set_transcript_aside(&cache, "x");
+        assert!(!cache.transcript_path("x").exists());
+        assert!(!cache.previous_transcript_path("x").exists());
+
+        // Clearing the song's cache takes the set-aside copy too.
+        set_transcript_aside(&cache, "h");
+        cache.delete_song_cache("h");
+        assert!(!cache.previous_transcript_path("h").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
