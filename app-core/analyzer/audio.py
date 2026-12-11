@@ -1,7 +1,9 @@
 """Audio analysis utilities: vocal region detection, silence splitting, normalization."""
 
+import json
 import os
 import subprocess
+import time
 
 import numpy as np
 
@@ -25,6 +27,63 @@ def run_ffmpeg(args, what):
         raise RuntimeError(
             f"{what} failed (ffmpeg exit {proc.returncode})" + (f":\n{detail}" if detail else "")
         )
+
+
+def replace_file(src, dest, attempts: int = 20, delay: float = 0.25) -> None:
+    """``os.replace`` that waits out a short-lived lock on the target.
+
+    On Windows replacing a file fails with PermissionError while another
+    process has it open (the app reading the previous transcript, an antivirus
+    scan of a new file); those locks clear within moments.
+    """
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dest)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(delay)
+
+
+def _remove_quietly(path) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def write_json_atomic(path, obj) -> None:
+    """Write ``obj`` as JSON so ``path`` is either the old file or the whole new one.
+
+    A plain write cut short (power lost in the car, the process killed) left a
+    truncated file that still counted as a finished analysis.
+    """
+    part = f"{path}.part"
+    try:
+        with open(part, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        replace_file(part, path)
+    except BaseException:
+        _remove_quietly(part)
+        raise
+
+
+def run_ffmpeg_atomic(args, dest, what, fmt) -> None:
+    """Run ffmpeg writing ``dest`` (muxer ``fmt``) only once the output is complete.
+
+    ffmpeg writes to ``dest.part`` first, so an interrupted run never leaves a
+    half-written file under the final name for later runs to treat as done.
+    """
+    part = f"{dest}.part"
+    try:
+        run_ffmpeg([*args, "-f", fmt, part], what)
+        replace_file(part, dest)
+    except BaseException:
+        _remove_quietly(part)
+        raise
 
 
 ALIGNMENT_SAMPLE_RATE = 16000

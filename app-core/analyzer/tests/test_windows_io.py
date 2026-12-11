@@ -4,18 +4,48 @@ decoding, cache files written in place, and temp folders left behind.
 Run from ``app-core/analyzer``: ``python -m unittest discover tests``.
 """
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ANALYZER = os.path.dirname(HERE)
 sys.path.insert(0, ANALYZER)
 
 import audio  # noqa: E402
+
+FFMPEG = os.environ.get("FFMPEG_PATH", "ffmpeg")
+
+
+def _stub(name, *attrs):
+    """Import ``name`` or stand in an empty module; make sure ``attrs`` exist."""
+    if name not in sys.modules:
+        try:
+            __import__(name)
+        except ImportError:
+            sys.modules[name] = types.ModuleType(name)
+    module = sys.modules[name]
+    for attr in attrs:
+        if not hasattr(module, attr):
+            setattr(module, attr, None)
+    return module
+
+
+_stub("gpu", "hard_free_gpu", "log_vram", "gpu_model")
+_stub("language", "detect_language_multiwindow")
+_stub("whisper_compat", "progress", "align_device_for", "compute_type_for", "align_with_fallback",
+      "get_align_backend", "load_whisper_model")
+_stub("key_detect", "detect_key")
+_stub("stems", "separate_stems", "separate_stems_uvr")
+_stub("transcribe", "transcribe_vocals")
+_stub("align", "align_lyrics")
+import pipeline  # noqa: E402
 
 
 class RunFfmpegDecodingTest(unittest.TestCase):
@@ -48,6 +78,79 @@ class RunFfmpegDecodingTest(unittest.TestCase):
             out = proc.stdout.decode("utf-8")
             self.assertIn("Audio decode failed (ffmpeg exit 1)", out)
             self.assertIn("아이유 - 좋은 날.m4a", out)
+
+
+class AtomicWriteTest(unittest.TestCase):
+    def test_failed_json_write_keeps_the_old_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "h_transcript.json")
+            audio.write_json_atomic(path, {"lines": ["좋은 날"]})
+            with self.assertRaises(TypeError):
+                audio.write_json_atomic(path, {"lines": ["x"], "bad": object()})
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read().count("좋은 날"), 1)
+            self.assertEqual(os.listdir(tmp), ["h_transcript.json"])
+
+    def test_replace_waits_out_a_windows_lock(self):
+        real = os.replace
+        calls = []
+
+        def flaky(src, dest):
+            calls.append(src)
+            if len(calls) < 3:
+                raise PermissionError(13, "The process cannot access the file")
+            real(src, dest)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "t.json")
+            with mock.patch("audio.os.replace", flaky), mock.patch("audio.time.sleep"):
+                audio.write_json_atomic(path, {"ok": True})
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(os.listdir(tmp), ["t.json"])
+
+    def test_mp3_is_written_whole_or_not_at_all(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "보컬 원본.wav")
+            subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=1", src], check=True)
+            dest = os.path.join(tmp, "h_vocals_C_1.0.mp3")
+            pipeline.convert_to_mp3(src, dest)
+            self.assertTrue(os.path.getsize(dest) > 0)
+            self.assertFalse(os.path.exists(src))
+            self.assertFalse(os.path.exists(dest + ".part"))
+
+            missing = os.path.join(tmp, "없는 파일.wav")
+            dest2 = os.path.join(tmp, "h_instrumental_C_1.0.mp3")
+            with self.assertRaises(RuntimeError):
+                pipeline.convert_to_mp3(missing, dest2)
+            self.assertFalse(os.path.exists(dest2))
+            self.assertFalse(os.path.exists(dest2 + ".part"))
+
+
+class TruncatedTranscriptTest(unittest.TestCase):
+    def _run(self, transcript_text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "h_transcript.json")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(transcript_text)
+            with mock.patch.object(pipeline, "progress", lambda *a: None), \
+                    mock.patch.object(pipeline, "hard_free_gpu", lambda *a: None), \
+                    mock.patch.object(pipeline, "log_vram", lambda *a: None), \
+                    mock.patch.object(pipeline, "detect_key", lambda p: "Am"), \
+                    mock.patch.object(pipeline, "separate_and_cache", lambda *a, **k: "v.mp3"), \
+                    mock.patch.object(pipeline, "transcribe_or_align",
+                                      lambda *a, **k: {"segments": [{"text": "다시"}]}) as _:
+                pipeline.run_pipeline("song.m4a", tmp, "h", "cpu")
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+
+    def test_truncated_transcript_is_analyzed_again(self):
+        out = self._run('{"segments": [{"text": "좋')
+        self.assertEqual(out["segments"][0]["text"], "다시")
+        self.assertEqual(out["key"], "Am")
+
+    def test_complete_transcript_is_kept(self):
+        out = self._run('{"segments": [], "key": "C"}')
+        self.assertEqual(out, {"segments": [], "key": "C"})
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ import json
 import os
 import tempfile
 
-from audio import run_ffmpeg
+from audio import run_ffmpeg_atomic, write_json_atomic
 from gpu import hard_free_gpu, log_vram
 from whisper_compat import progress
 from key_detect import detect_key
@@ -14,9 +14,18 @@ from align import align_lyrics
 
 
 def convert_to_mp3(src, dest_mp3):
-    run_ffmpeg(["-y", "-i", src, "-c:a", "libmp3lame", "-q:a", "2", dest_mp3], "MP3 conversion")
+    run_ffmpeg_atomic(["-y", "-i", src, "-c:a", "libmp3lame", "-q:a", "2"], dest_mp3, "MP3 conversion", "mp3")
     if os.path.isfile(dest_mp3):
         os.remove(src)
+
+
+def _readable_json(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            json.load(f)
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def normalize_tempo(tempo):
@@ -48,7 +57,7 @@ def sanitize_key(key):
 
 
 def copy_stem(src, dest):
-    run_ffmpeg(["-y", "-i", src, "-c:a", "copy", dest], "Stem copy")
+    run_ffmpeg_atomic(["-y", "-i", src, "-c:a", "copy"], dest, "Stem copy", "mp3")
 
 
 def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key, tempo, free_gpu_fn=None):
@@ -149,6 +158,11 @@ def run_pipeline(
 
     transcript_path = os.path.join(output_dir, f"{file_hash}_transcript.json")
     transcript_exists = os.path.isfile(transcript_path)
+    if transcript_exists and not skip_transcription and not _readable_json(transcript_path):
+        # Left truncated by an older, non-atomic write: analyze again
+        # instead of keeping a broken song "already analyzed" forever.
+        print(f"[nightingale:LOG] Transcript unreadable, analyzing again: {transcript_path}", flush=True)
+        transcript_exists = False
     if transcript_exists and not skip_transcription:
         progress(100, "Already analyzed, skipping")
         return
@@ -182,8 +196,7 @@ def run_pipeline(
             transcript["key"] = detected_key
             transcript["tempo"] = normalize_tempo(tempo)
             progress(95, "Writing transcript...")
-            with open(transcript_path, "w", encoding="utf-8") as f:
-                json.dump(transcript, f, ensure_ascii=False, indent=2)
+            write_json_atomic(transcript_path, transcript)
             return
 
         if callable(whisper_model):
@@ -206,7 +219,6 @@ def run_pipeline(
         transcript["tempo"] = normalize_tempo(tempo)
 
         progress(95, "Writing transcript...")
-        with open(transcript_path, "w", encoding="utf-8") as f:
-            json.dump(transcript, f, ensure_ascii=False, indent=2)
+        write_json_atomic(transcript_path, transcript)
     finally:
         hard_free_gpu("pipeline_end")
