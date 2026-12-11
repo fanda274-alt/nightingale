@@ -171,8 +171,9 @@ impl Drop for SetupPause {
 
 /// Stops the analyzer server before setup touches the venv: on Windows a
 /// running `python.exe` keeps its DLLs and `.pyd` files locked, so reinstalling
-/// packages failed. A request in flight is cut off (that song fails and can be
-/// analyzed again later) and no new server starts until the pause is dropped.
+/// packages failed. A request in flight is cut off (the worker runs that song
+/// again once setup is done) and no new server starts until the pause is
+/// dropped.
 /// The song finder has a venv of its own and is left alone.
 pub(crate) fn pause_for_setup() -> SetupPause {
     SETUP_RUNS.fetch_add(1, Ordering::SeqCst);
@@ -1188,12 +1189,13 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     // (realign with AI, align LRC). A lookup that could not run (song finder
     // busy or offline) is not retried later on its own: re-timing a finished
     // song is the user's call, with "realign with TJ".
-    if lyrics_path.is_some()
-        && config.tj_timing()
-        && !cache.transcript_path(file_hash).is_file()
-        && crate::song_finder::tj_allowed(&cache.path, file_hash)
-        && crate::song_finder::tj_allowed(&cache.path, initial_hash)
-        && let Some(video) = find_tj_video(&song, &local_path, cache, initial_hash, file_hash)
+    if tj_lookup_wanted(
+        cache,
+        lyrics_path.is_some(),
+        config.tj_timing(),
+        initial_hash,
+        file_hash,
+    ) && let Some(video) = find_tj_video(&song, &local_path, cache, initial_hash, file_hash)
     {
         cmd_json["tj_video"] = serde_json::json!(video.to_string_lossy());
     }
@@ -1304,23 +1306,56 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     return;
                 }
 
-                warn!("[analyzer] Server crashed: {e}");
                 *guard = None;
 
-                if !retried {
-                    retried = true;
-                    info!("[analyzer] Respawning server and retrying");
-                    // A crash on a CPU-only PC is usually memory running out in
-                    // native code; retry with the analyzer's lightest settings.
-                    json_str = with_memory_retry(&mut cmd_json, json_str);
-                    update_queue_status(file_hash, QueuedStatus::Analyzing(0));
-                    continue;
+                match after_broken_connection(setup_running(), retried) {
+                    AfterBrokenConnection::WaitForSetup => {
+                        info!("[analyzer] Setup stopped the analyzer; analyzing again after it");
+                        update_queue_status(file_hash, QueuedStatus::Analyzing(0));
+                        continue;
+                    }
+                    AfterBrokenConnection::RetryLighter => {
+                        warn!("[analyzer] Server crashed: {e}");
+                        retried = true;
+                        info!("[analyzer] Respawning server and retrying");
+                        json_str = with_memory_retry(&mut cmd_json, json_str);
+                        update_queue_status(file_hash, QueuedStatus::Analyzing(0));
+                        continue;
+                    }
+                    AfterBrokenConnection::Fail => {
+                        warn!("[analyzer] Server crashed: {e}");
+                        let failure = oom_message.unwrap_or_else(|| format!("Server crashed: {e}"));
+                        update_queue_status(file_hash, QueuedStatus::Failed(failure));
+                        return;
+                    }
                 }
-                let failure = oom_message.unwrap_or_else(|| format!("Server crashed: {e}"));
-                update_queue_status(file_hash, QueuedStatus::Failed(failure));
-                return;
             }
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AfterBrokenConnection {
+    /// `pause_for_setup` cut the request off: run the song again, unchanged,
+    /// once setup is done (the worker loop waits for it).
+    WaitForSetup,
+    /// A crash on a CPU-only PC is usually memory running out in native code;
+    /// retry once with the analyzer's lightest settings.
+    RetryLighter,
+    Fail,
+}
+
+/// What to do when the connection to the analyzer broke mid-song (and the
+/// song was not cancelled). A setup run is no memory problem: treating it as
+/// a crash analyzed the song with the lightest settings and used up its one
+/// retry.
+fn after_broken_connection(setup_cut_it_off: bool, retried: bool) -> AfterBrokenConnection {
+    if setup_cut_it_off {
+        AfterBrokenConnection::WaitForSetup
+    } else if retried {
+        AfterBrokenConnection::Fail
+    } else {
+        AfterBrokenConnection::RetryLighter
     }
 }
 
@@ -1329,6 +1364,24 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
 fn is_cancelled(initial_hash: &str, file_hash: &str) -> bool {
     let state = lock_unpoisoned(&ANALYZER);
     state.cancelled.contains(initial_hash) || state.cancelled.contains(file_hash)
+}
+
+/// Whether `process_song` looks for a TJ video to time the lyrics with: only
+/// for lyrics to align, with TJ timing on in the settings, for a song not
+/// analyzed yet whose timing the user did not choose themselves (an `.off`
+/// marker under either of its hashes).
+fn tj_lookup_wanted(
+    cache: &CacheDir,
+    has_lyrics: bool,
+    tj_timing: bool,
+    initial_hash: &str,
+    file_hash: &str,
+) -> bool {
+    has_lyrics
+        && tj_timing
+        && !cache.transcript_path(file_hash).is_file()
+        && crate::song_finder::tj_allowed(&cache.path, file_hash)
+        && crate::song_finder::tj_allowed(&cache.path, initial_hash)
 }
 
 /// The song's TJ노래방 karaoke video for timing its lyrics, found (and
@@ -1810,6 +1863,107 @@ mod tests {
             Ok(SongResult::Oom(msg)) => assert!(msg.starts_with("메모리가 부족해")),
             _ => panic!("expected an out-of-memory result"),
         }
+    }
+
+    #[test]
+    fn oom_is_retried_but_oom_final_and_generic_errors_are_shown() {
+        let result_for = |kind: &str| {
+            monitor_events(
+                &mut events(&format!(
+                    "{{\"type\":\"progress\",\"pct\":10,\"msg\":\"Separating\"}}\n\
+                     {{\"type\":\"error\",\"kind\":\"{kind}\",\"msg\":\"Not enough memory\\n\\nTraceback\"}}\n\
+                     {{\"type\":\"done\",\"hash\":\"h\"}}\n"
+                )),
+                NO_PROGRESS_LIMIT,
+                || false,
+                |_| {},
+            )
+        };
+        assert!(matches!(result_for("oom"), Ok(SongResult::Oom(_))));
+        // The analyzer already ran the lightest settings: one readable error,
+        // no restart, and the worker goes on to the next song.
+        match result_for("oom_final") {
+            Ok(SongResult::Error(msg)) => assert!(msg.starts_with("Not enough memory"), "{msg}"),
+            _ => panic!("oom_final must not be retried"),
+        }
+        assert!(matches!(result_for("generic"), Ok(SongResult::Error(_))));
+    }
+
+    #[test]
+    fn setup_cutting_a_song_off_is_not_a_memory_crash() {
+        use std::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let (_server_side, _) = listener.accept().expect("accept");
+        *lock_unpoisoned(&SERVER_INTERRUPT) = Some(client.try_clone().expect("clone"));
+        let mut reader = BufReader::new(client);
+
+        // Setup starts while the song is analyzed: the request is cut off.
+        let pause = pause_for_setup();
+        let result = monitor_events(&mut reader, NO_PROGRESS_LIMIT, || false, |_| {});
+        assert!(result.is_err(), "the cut-off reads as a broken connection");
+        assert_eq!(
+            after_broken_connection(setup_running(), false),
+            AfterBrokenConnection::WaitForSetup
+        );
+        // Even after an earlier crash retry the song is not failed for it.
+        assert_eq!(
+            after_broken_connection(setup_running(), true),
+            AfterBrokenConnection::WaitForSetup
+        );
+        drop(pause);
+        lock_unpoisoned(&SERVER_INTERRUPT).take();
+
+        // A real crash still gets one retry with lighter settings, then fails.
+        assert_eq!(
+            after_broken_connection(setup_running(), false),
+            AfterBrokenConnection::RetryLighter
+        );
+        assert_eq!(
+            after_broken_connection(setup_running(), true),
+            AfterBrokenConnection::Fail
+        );
+    }
+
+    #[test]
+    fn tj_lookup_follows_settings_markers_and_realign() {
+        use crate::song_finder::set_tj_allowed;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ng-tj-gate-{}-{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cache = CacheDir { path: dir.clone() };
+        let wanted = |lyrics, tj_timing| tj_lookup_wanted(&cache, lyrics, tj_timing, "remote", "h");
+
+        assert!(wanted(true, true));
+        assert!(!wanted(false, true), "transcription needs no lyric timing");
+        assert!(!wanted(true, false), "TJ timing off in the settings");
+        let files = |dir: &Path| std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(
+            files(&dir),
+            0,
+            "turning it off leaves no marker or download"
+        );
+
+        // Realign with AI (under either hash, the song may have been rekeyed).
+        set_tj_allowed(&dir, "h", false);
+        assert!(!wanted(true, true));
+        set_tj_allowed(&dir, "h", true);
+        set_tj_allowed(&dir, "remote", false);
+        assert!(!wanted(true, true));
+        // Realign with TJ, after "not found" was remembered.
+        std::fs::write(dir.join("remote_tj.none"), "a\nt\n").expect("marker");
+        set_tj_allowed(&dir, "remote", true);
+        assert!(wanted(true, true));
+
+        // Already analyzed: the analyzer skips it, so no lookup either.
+        std::fs::write(cache.transcript_path("h"), "{}").expect("transcript");
+        assert!(!wanted(true, true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
