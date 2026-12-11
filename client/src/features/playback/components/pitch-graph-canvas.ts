@@ -139,10 +139,17 @@ function setupCanvas(
 ): void {
   const dpr = window.devicePixelRatio || 1;
 
-  canvas.width = Math.floor(layout.width * dpr);
-  canvas.height = Math.floor(layout.height * dpr);
-  canvas.style.width = `${layout.width}px`;
-  canvas.style.height = `${layout.height}px`;
+  const pixelWidth = Math.floor(layout.width * dpr);
+  const pixelHeight = Math.floor(layout.height * dpr);
+
+  // Assigning width/height reallocates the backing store even when unchanged;
+  // this runs on every audio tick, so only resize when the layout changes.
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+    canvas.style.width = `${layout.width}px`;
+    canvas.style.height = `${layout.height}px`;
+  }
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, layout.width, layout.height);

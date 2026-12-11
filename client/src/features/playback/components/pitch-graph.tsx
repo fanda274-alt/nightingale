@@ -6,6 +6,7 @@ import {
   renderPitchGraph,
 } from '@/features/playback/components/pitch-graph-canvas';
 import { clampPlaybackScale } from '@/features/playback/lib/display-scale';
+import type { PitchSeriesSource } from '@/features/playback/lib/pitch/series-store';
 import type { PitchSeries } from '@/features/playback/lib/pitch/state';
 import { usePlaybackMicState } from '@/features/playback/providers';
 import { playerColorOption } from '@/shared/player-colors';
@@ -101,7 +102,7 @@ function currentNotes(
   states: Map<string, StableNoteState>,
 ): PitchGraphNotes {
   const activePlayers = multiplayer ? players.filter((player) => player.micReady) : [];
-  const referenceSeries = activePlayers[0]?.series ?? series;
+  const referenceSeries = activePlayers[0]?.pitchSeries.getSnapshot() ?? series;
   const time = referenceSeries.currentTime;
   const reference = stableNote(states, 'reference', referenceSeries.refPitches.at(-1), time);
 
@@ -113,48 +114,90 @@ function currentNotes(
   return {
     reference,
     singers: activePlayers.flatMap((player, index) => {
-      const note = stableNote(states, `singer-${index}`, player.series.userPitches.at(-1), time);
+      const note = stableNote(
+        states,
+        `singer-${index}`,
+        player.pitchSeries.getSnapshot().userPitches.at(-1),
+        time,
+      );
       return note === null ? [] : [{ note, color: playerColorOption(player.color).rgb }];
     }),
   };
 }
 
 type PitchGraphProps = {
-  series: PitchSeries;
   position?: 'top' | 'bottom';
   scale?: number | null;
 };
 
-export function PitchGraph({ series, position = 'top', scale = 1 }: PitchGraphProps) {
-  const { micReady, multiplayer, players } = usePlaybackMicState();
-  const visible = multiplayer ? players.some((player) => player.micReady) : micReady;
+type PitchGraphCanvasProps = {
+  scale: number | null | undefined;
+  multiplayer: boolean;
+  players: PlaybackMicPlayers;
+  series: PitchSeriesSource;
+};
+
+/**
+ * Draws straight from the live pitch series on each published tick; React only
+ * re-renders this when the players, the window size or the scale change.
+ */
+function PitchGraphCanvas({ scale, multiplayer, players, series }: PitchGraphCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stableNotesRef = useRef(new Map<string, StableNoteState>());
   const { height: windowHeight, width: windowWidth } = useWindowSize();
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!visible || !canvas) {
-      return;
-    }
+    const activePlayers = multiplayer ? players.filter((player) => player.micReady) : [];
+    const draw = () => {
+      const canvas = canvasRef.current;
+      if (!canvas) {
+        return;
+      }
+      const snapshot = series.getSnapshot();
+      renderPitchGraph({
+        canvas,
+        windowHeight,
+        windowWidth,
+        scale: clampPlaybackScale(scale),
+        series: snapshot,
+        players: activePlayers.map((player) => ({
+          series: player.pitchSeries.getSnapshot(),
+          color: playerColorOption(player.color).rgb,
+        })),
+        notes: currentNotes(multiplayer, players, snapshot, stableNotesRef.current),
+      });
+    };
 
-    renderPitchGraph({
-      canvas,
-      windowHeight,
-      windowWidth,
-      scale: clampPlaybackScale(scale),
-      series,
-      players: multiplayer
-        ? players
-            .filter((player) => player.micReady)
-            .map((player) => ({
-              series: player.series,
-              color: playerColorOption(player.color).rgb,
-            }))
-        : [],
-      notes: currentNotes(multiplayer, players, series, stableNotesRef.current),
-    });
-  }, [multiplayer, players, series, visible, windowHeight, windowWidth, scale]);
+    // Every player's series publishes on the same audio tick; draw once after
+    // all of them have, like the single batched render this replaces.
+    let drawQueued = false;
+    const queueDraw = () => {
+      if (drawQueued) {
+        return;
+      }
+      drawQueued = true;
+      queueMicrotask(() => {
+        drawQueued = false;
+        draw();
+      });
+    };
+
+    draw();
+    const sources = new Set([series, ...activePlayers.map((player) => player.pitchSeries)]);
+    const unsubscribers = [...sources].map((source) => source.subscribe(queueDraw));
+    return () => {
+      for (const unsubscribe of unsubscribers) {
+        unsubscribe();
+      }
+    };
+  }, [multiplayer, players, series, windowHeight, windowWidth, scale]);
+
+  return <canvas ref={canvasRef} className="block" aria-hidden="true" />;
+}
+
+export function PitchGraph({ position = 'top', scale = 1 }: PitchGraphProps) {
+  const { micReady, multiplayer, players, pitchSeries } = usePlaybackMicState();
+  const visible = multiplayer ? players.some((player) => player.micReady) : micReady;
 
   if (!visible) {
     return null;
@@ -166,7 +209,12 @@ export function PitchGraph({ series, position = 'top', scale = 1 }: PitchGraphPr
     <div
       className={`pointer-events-none absolute left-1/2 z-20 -translate-x-1/2 rounded-sm border-white/15 bg-black/40 p-1 ${positionClass}`}
     >
-      <canvas ref={canvasRef} className="block" aria-hidden="true" />
+      <PitchGraphCanvas
+        scale={scale}
+        multiplayer={multiplayer}
+        players={players}
+        series={pitchSeries}
+      />
     </div>
   );
 }

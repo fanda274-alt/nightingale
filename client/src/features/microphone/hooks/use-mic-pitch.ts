@@ -16,8 +16,13 @@ const RING_CAPACITY = PITCH_WINDOW_SAMPLES * 2;
 
 const defaultAdapter = microphoneAdapter;
 
+/**
+ * Detects the singer's pitch ~30 times a second. The latest value lives in a
+ * ref, not React state: the scorer reads it on its own audio tick, so storing
+ * it in state only re-rendered the whole playback tree 30 times a second.
+ */
 export function useMicPitch(captureId: string, enabled: boolean) {
-  const [latestPitch, setLatestPitch] = useState<number | null>(null);
+  const latestPitchRef = useRef<number | null>(null);
   const ringRef = useRef<SampleRing | null>(null);
   const sampleRateRef = useRef(0);
 
@@ -35,6 +40,7 @@ export function useMicPitch(captureId: string, enabled: boolean) {
   );
 
   useEffect(() => {
+    latestPitchRef.current = null;
     if (!enabled) {
       ringRef.current?.reset();
       sampleRateRef.current = 0;
@@ -53,17 +59,19 @@ export function useMicPitch(captureId: string, enabled: boolean) {
       if (!ring.readMostRecent(window)) {
         return;
       }
-      const hz = detectPitchFromSamples(detector, window, sr);
-      setLatestPitch(hz);
+      latestPitchRef.current = detectPitchFromSamples(detector, window, sr);
     };
 
     const id = setInterval(tick, PITCH_TICK_MS);
 
-    return () => clearInterval(id);
+    return () => {
+      clearInterval(id);
+      latestPitchRef.current = null;
+    };
   }, [enabled]);
 
   const error: string | null = null;
-  return { latestPitch: enabled ? latestPitch : null, active: enabled, error };
+  return { latestPitchRef, active: enabled, error };
 }
 
 type MicCaptureInput = {
