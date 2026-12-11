@@ -48,13 +48,19 @@ function applyPlaybackRate(video: HTMLVideoElement, ratio: number): void {
   video.playbackRate = Math.min(PLAYBACK_RATE_MAX, Math.max(PLAYBACK_RATE_MIN, ratio));
 }
 
-function correctDrift(
-  video: HTMLVideoElement,
+type SyncedVideo = Pick<HTMLVideoElement, 'currentTime' | 'duration'>;
+
+/** Snaps the video to `target` when it drifted too far. Exported for tests. */
+export function correctDrift(
+  video: SyncedVideo,
   target: number,
   lastSyncRef: { current: number },
   mode: 'throttled' | 'aggressive',
 ): void {
-  const drift = Math.abs(video.currentTime - target);
+  // Past the video's own end (a video a little shorter than the audio) there is
+  // nothing to show: keep the last frame instead of seeking to the end twice a second.
+  const clamped = clampSeekTarget(target, video);
+  const drift = Math.abs(video.currentTime - clamped);
   if (drift <= DRIFT_CORRECT_SEC) {
     return;
   }
@@ -66,12 +72,12 @@ function correctDrift(
     now - lastSyncRef.current > DRIFT_THROTTLE_MS;
 
   if (shouldSnap) {
-    video.currentTime = target;
+    video.currentTime = clamped;
     lastSyncRef.current = now;
   }
 }
 
-function clampSeekTarget(target: number, video: HTMLVideoElement): number {
+function clampSeekTarget(target: number, video: SyncedVideo): number {
   if (Number.isFinite(video.duration) && video.duration > 0) {
     return Math.min(target, Math.max(0, video.duration - INITIAL_SEEK_END_PADDING_SEC));
   }
@@ -240,8 +246,12 @@ export function useSourceVideoSync({
       }
 
       correctDrift(video, toSourceTime(time), lastSyncRef, 'throttled');
+      // A video that ended before the audio stays paused after a seek back.
+      if (isPlayingRef.current && video.paused && !video.ended) {
+        safePlay(video);
+      }
     });
-  }, [subscribe, toSourceTime, videoRef]);
+  }, [isPlayingRef, subscribe, toSourceTime, videoRef]);
 
   return { ready };
 }
