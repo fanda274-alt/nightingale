@@ -858,9 +858,7 @@ def _fit_scale(matches: list[LineMatch], raw_widths: np.ndarray, spans: _Spans):
 def _line_dp(lines, widths, words, spans: _Spans, k: float) -> tuple[list[LineMatch], float]:
     n, m = len(lines), len(words)
     INF = float("inf")
-    D = np.full((n + 1, m + 1), INF)
     back: dict[tuple[int, int], tuple[int, int, int]] = {}
-    D[0, 0] = 0.0
     unit_cost = [SKIP_UNIT_COST * w.units for w in words]
     line_of = [w.line for w in words]
 
@@ -874,30 +872,45 @@ def _line_dp(lines, widths, words, spans: _Spans, k: float) -> tuple[list[LineMa
         if j1 < m and line_of[j1 - 1] == line_of[j1]:
             c += LINE_EDGE_COST
         return c + LINE_JOIN_COST * (line_of[j1 - 1] - line_of[j0])
+    # Spans whose width is off by more than this cost as much as skipping
+    # them, so they are not even looked at.
+    max_log = RATIO_SIGMA * math.sqrt(MAX_RATIO_COST)
+    Dl = [[INF] * (m + 1) for _ in range(n + 1)]
+    Dl[0][0] = 0.0
     for i in range(n + 1):
+        row = Dl[i]
+        prev_row = Dl[i - 1] if i > 0 else None
         for j in range(m + 1):
-            best = D[i, j]
+            best = row[j]
             arg = back.get((i, j))
-            if j > 0 and D[i, j - 1] + unit_cost[j - 1] < best:
-                best, arg = D[i, j - 1] + unit_cost[j - 1], (i, j - 1, 0)
-            if i > 0:
-                if D[i - 1, j] + SKIP_LINE_COST < best:
-                    best, arg = D[i - 1, j] + SKIP_LINE_COST, (i - 1, j, 0)
+            if j > 0 and row[j - 1] + unit_cost[j - 1] < best:
+                best, arg = row[j - 1] + unit_cost[j - 1], (i, j - 1, 0)
+            if prev_row is not None:
+                if prev_row[j] + SKIP_LINE_COST < best:
+                    best, arg = prev_row[j] + SKIP_LINE_COST, (i - 1, j, 0)
                 w = widths[i - 1]
-                for j0 in range(max(0, j - MAX_WORDS_PER_LINE), j):
-                    prev = D[i - 1, j0]
+                u_lo = w / (k * math.exp(max_log))
+                u_hi = w / (k * math.exp(-max_log))
+                for j0 in range(j - 1, max(0, j - MAX_WORDS_PER_LINE) - 1, -1):
+                    u = spans.units(j0, j)
+                    if u > u_hi:
+                        break
+                    if u < u_lo:
+                        continue
+                    prev = prev_row[j0]
                     if prev == INF:
                         continue
-                    r = math.log(w / (k * spans.units(j0, j)))
+                    r = math.log(w / (k * u))
                     c = min(MAX_RATIO_COST, (r / RATIO_SIGMA) ** 2)
                     if c < 9.0:
                         c -= GAP_BONUS * _gap_score(lines[i - 1], spans.boundaries(j0, j), k)
                     c += edge_cost(j0, j)
                     if prev + c < best:
                         best, arg = prev + c, (i - 1, j0, 1)
-            D[i, j] = best
+            row[j] = best
             if arg is not None:
                 back[(i, j)] = arg
+    D = np.array(Dl)
     out: list[LineMatch] = []
     i, j = n, m
     while (i, j) != (0, 0):
