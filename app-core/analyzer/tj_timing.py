@@ -161,7 +161,8 @@ def classify(frame: np.ndarray) -> np.ndarray:
     chroma = mx - mn
     out = np.zeros(frame.shape[:2], dtype=np.uint8)
     out[(mx >= 195) & (chroma <= 50)] = WHITE
-    sat = (chroma >= 70) & (mx >= 90) & (chroma * 255 >= 90 * mx)
+    # chroma / mx >= 90 / 255 (= 6 / 17); chroma * 255 would overflow int16.
+    sat = (chroma >= 70) & (mx >= 90) & (chroma * 17 >= mx * 6)
     if sat.any():
         rs, gs, bs = r[sat].astype(np.float32), g[sat].astype(np.float32), b[sat].astype(np.float32)
         mxs, cs = mx[sat].astype(np.float32), chroma[sat].astype(np.float32)
@@ -313,6 +314,7 @@ def learn_palette(path: str, info: VideoInfo) -> Palette:
 # ---------------------------------------------------------------------------
 
 MEASURE_WIDTH = 640
+SUNG_MEMORY_S = 12.0  # a text pixel stays sung this long after it was last seen unsung
 MAX_MEASURE_FPS = 30.0
 
 
@@ -347,10 +349,15 @@ class WipeReading:
     width: int
 
 
+FRONT_COLUMN_COST = 0.1
+
+
 def _front(s: np.ndarray, u: np.ndarray) -> int:
     """How many columns from the left are wiped: sung colour to the left of
     the front, unsung to its right. 0 when nothing is wiped yet."""
-    score = np.cumsum(s.astype(np.int32) - u.astype(np.int32))
+    # Every column costs a little, so stray sung-coloured pixels in the
+    # background (or in the gaps between letters) cannot pull the front ahead.
+    score = np.cumsum(s.astype(np.float32) - u.astype(np.float32) - FRONT_COLUMN_COST)
     best = int(np.argmax(score))
     return best + 1 if score[best] > 0 else 0
 
@@ -377,10 +384,17 @@ def read_wipes(path: str, info: VideoInfo, palette: Palette) -> WipeReading:
     lut_u, lut_s = _lut(palette.unsung), _lut(palette.sung)
     per_band_u: list[list[np.ndarray]] = [[] for _ in band_rows]
     per_band_s: list[list[np.ndarray]] = [[] for _ in band_rows]
-    for frame in iter_frames(path, fps, width, out_h, crop=(0, y_top, info.width, crop_h)):
+    # A pixel only counts as sung when it was seen unsung (lyric text) not
+    # long before: the wipe recolours text, while sung-coloured patches of the
+    # background were never white text in that spot.
+    last_unsung = np.full((out_h, width), -(10 ** 6), dtype=np.int32)
+    memory = int(round(SUNG_MEMORY_S * fps))
+    for i, frame in enumerate(iter_frames(path, fps, width, out_h, crop=(0, y_top, info.width, crop_h))):
         cls = classify(frame)
         cls[~near_outline(frame)] = 0
         um, sm = lut_u[cls], lut_s[cls]
+        last_unsung[um] = i
+        sm &= (i - last_unsung) <= memory
         for k, (r0, r1) in enumerate(band_rows):
             per_band_u[k].append(um[r0:r1].sum(axis=0).astype(np.uint16))
             per_band_s[k].append(sm[r0:r1].sum(axis=0).astype(np.uint16))
@@ -400,6 +414,17 @@ def read_wipes(path: str, info: VideoInfo, palette: Palette) -> WipeReading:
     return WipeReading(lines, fps, width)
 
 
+SPLIT_CHANGE = 0.3  # share of text columns that must change at once for a new line
+
+
+def _dilate(x: np.ndarray, r: int = 2) -> np.ndarray:
+    y = x.copy()
+    for d in range(1, r + 1):
+        y[d:] |= x[:-d]
+        y[:-d] |= x[d:]
+    return y
+
+
 def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: float) -> list[TjLine]:
     n, w = U.shape
     tot = U.sum(axis=1).astype(np.float64) + S.sum(axis=1)
@@ -408,10 +433,12 @@ def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: flo
     occ = (U + S) >= 2
     present = tot >= present_thr
 
-    # Cut the frames into runs that show one line of text.
+    # Cut the frames into runs that show one line of text. A new line shows
+    # up as text in other columns than the last few frames had (compared with
+    # a little slack, so the wipe changing how many outline pixels classify
+    # does not count), or as the sung colour suddenly dropping away.
     runs: list[tuple[int, int]] = []
     start = None
-    ref = None
     for t in range(n):
         if not present[t]:
             if start is not None:
@@ -419,18 +446,16 @@ def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: flo
                 start = None
             continue
         if start is None:
-            start, ref = t, occ[t]
+            start = t
             continue
-        inter = np.count_nonzero(occ[t] & ref)
-        union = np.count_nonzero(occ[t] | ref)
-        jac = inter / union if union else 1.0
-        prev_s = s_tot[max(start, t - 3):t].max() if t - start >= 1 else 0.0
+        ref = np.logical_or.reduce(occ[max(start, t - 3):t], axis=0)
+        new_cols = np.count_nonzero(occ[t] & ~_dilate(ref)) / max(1, np.count_nonzero(occ[t]))
+        gone_cols = np.count_nonzero(ref & ~_dilate(occ[t])) / max(1, np.count_nonzero(ref))
+        prev_s = s_tot[max(start, t - 3):t].max()
         reset = prev_s > 0.2 * present_thr * 3 and s_tot[t] < 0.4 * prev_s
-        if jac < 0.55 or reset:
+        if max(new_cols, gone_cols) > SPLIT_CHANGE or reset:
             runs.append((start, t))
-            start, ref = t, occ[t]
-        elif t - start < 4:
-            ref = ref | occ[t]
+            start = t
     if start is not None:
         runs.append((start, n))
 
@@ -582,6 +607,8 @@ MAX_RATIO_COST = 25.0
 SKIP_LINE_COST = 8.0
 SKIP_UNIT_COST = 0.9
 GAP_BONUS = 3.0
+LINE_EDGE_COST = 2.5
+LINE_JOIN_COST = 1.5
 
 
 class _Spans:
@@ -601,23 +628,62 @@ class _Spans:
         return out
 
 
-def _gap_score(ln: TjLine, fracs: list[float], unit_px: float) -> float:
-    """How well the spaces the lyrics predict line up with gaps on screen (0..1)."""
-    if not fracs:
-        return 1.0 if not ln.words else 0.5
+GAP_TOL = 0.5  # how far (in syllable widths) a space may sit from where the lyrics predict it
+SPACE_REF = 0.45  # a typical space between words, in syllable widths
+
+
+def _pick_gaps(ln: TjLine, fracs: list[float], unit_px: float) -> list[tuple[int, int] | None]:
+    """The gap on screen that each predicted space (fraction of the line) falls on.
+
+    Spaces between words are wider than the gaps between syllables, so among
+    the gaps near the predicted spot the widest wins, closer ones a little
+    preferred. Gaps are used once each and stay in order.
+    """
     width = ln.x1 - ln.x0
-    centers = [((a + b) / 2 - ln.x0) for a, b in ln.words]
-    tol = 0.6 * unit_px
-    hit = 0
+    tol = GAP_TOL * unit_px
+    out: list[tuple[int, int] | None] = []
+    last = -1
     for f in fracs:
-        p = f * width
-        if any(abs(c - p) <= tol for c in centers):
-            hit += 1
-    explained = 0
-    for c in centers:
-        if any(abs(c - f * width) <= tol for f in fracs):
-            explained += 1
-    return 0.5 * hit / len(fracs) + 0.5 * (explained / len(centers) if centers else 1.0)
+        p = ln.x0 + f * width
+        best = None
+        for gi, (a, b) in enumerate(ln.words):
+            if gi <= last:
+                continue
+            d = abs((a + b) / 2 - p)
+            if d > tol:
+                continue
+            score = (b - a) * (1.0 - 0.6 * d / tol)
+            if best is None or score > best[0]:
+                best = (score, gi)
+        if best is None:
+            out.append(None)
+        else:
+            last = best[1]
+            out.append(ln.words[best[1]])
+    return out
+
+
+def _gap_score(ln: TjLine, fracs: list[float], unit_px: float) -> float:
+    """How well the spaces the lyrics predict line up with the widest gaps on screen.
+
+    1 when every predicted space sits on one of the widest gaps and no other
+    gap is as wide as a space; lower otherwise (can go a little negative).
+    """
+    widths = sorted((b - a for a, b in ln.words), reverse=True)
+    n = len(fracs)
+    if n == 0:
+        if not widths:
+            return 1.0
+        return 1.0 - min(1.0, max(0.0, (widths[0] / (SPACE_REF * unit_px) - 0.6) / 0.4))
+    picked = _pick_gaps(ln, fracs, unit_px)
+    top = widths[:n]
+    if not top:
+        return 0.0
+    explained = sum(b - a for g in picked if g is not None for a, b in [g]) / max(1e-6, sum(top))
+    ref = sum(top) / len(top)
+    extra = widths[n] if len(widths) > n else 0.0
+    extra_pen = min(1.0, max(0.0, (extra / max(1e-6, ref) - 0.6) / 0.4))
+    return explained - 0.5 * extra_pen
 
 
 def match_lines(reading: WipeReading, lyric_words: list[LyricWord]) -> tuple[list[LineMatch], float, float]:
@@ -661,6 +727,18 @@ def _line_dp(lines, widths, words, spans: _Spans, k: float) -> list[LineMatch]:
     back: dict[tuple[int, int], tuple[int, int, int]] = {}
     D[0, 0] = 0.0
     unit_cost = [SKIP_UNIT_COST * w.units for w in words]
+    line_of = [w.line for w in words]
+
+    def edge_cost(j0: int, j1: int) -> float:
+        # A screen line nearly always starts and ends where a lyric line does;
+        # other cuts happen (lyric sites join or split lines differently) but
+        # must earn their place.
+        c = 0.0
+        if j0 > 0 and line_of[j0 - 1] == line_of[j0]:
+            c += LINE_EDGE_COST
+        if j1 < m and line_of[j1 - 1] == line_of[j1]:
+            c += LINE_EDGE_COST
+        return c + LINE_JOIN_COST * (line_of[j1 - 1] - line_of[j0])
     for i in range(n + 1):
         for j in range(m + 1):
             best = D[i, j]
@@ -679,6 +757,7 @@ def _line_dp(lines, widths, words, spans: _Spans, k: float) -> list[LineMatch]:
                     c = min(MAX_RATIO_COST, (r / RATIO_SIGMA) ** 2)
                     if c < 9.0:
                         c -= GAP_BONUS * _gap_score(lines[i - 1], spans.boundaries(j0, j), k)
+                    c += edge_cost(j0, j)
                     if prev + c < best:
                         best, arg = prev + c, (i - 1, j0, 1)
             D[i, j] = best
@@ -878,14 +957,11 @@ def _word_spans(ln: TjLine, words: list[LyricWord], spans: _Spans, w0: int, w1: 
     total = spans.units(w0, w1)
     half_space = 0.5 * SPACE_UNITS / total * width
     cuts: list[tuple[float, float]] = []
-    tol = 0.6 * unit_px
-    for f in fracs:
-        p = ln.x0 + f * width
-        near = [(abs((a + b) / 2 - p), a, b) for a, b in ln.words if abs((a + b) / 2 - p) <= tol]
-        if near:
-            _, a, b = min(near)
-            cuts.append((float(a), float(b)))
+    for f, g in zip(fracs, _pick_gaps(ln, fracs, unit_px)):
+        if g is not None:
+            cuts.append((float(g[0]), float(g[1])))
         else:
+            p = ln.x0 + f * width
             cuts.append((p - half_space, p + half_space))
     out = []
     left = float(ln.x0)
@@ -896,6 +972,45 @@ def _word_spans(ln: TjLine, words: list[LyricWord], spans: _Spans, w0: int, w1: 
     return out
 
 
+# The wipe colours a syllable's whole box, but only the fill inside the dark
+# outline is measured: the box starts a little left of the first fill column
+# and ends a little right of the last one (outline plus side bearing), in
+# syllable widths.
+BOX_LEAD = 0.10
+BOX_TRAIL = 0.15
+SPEED_SPAN = 0.3  # syllable widths over which the local wipe speed is measured
+
+
+def _box_times(ln: TjLine, a: float, b: float, unit_px: float, lo: float, hi: float):
+    """Wipe time at a word's box edges and a function giving the time at any
+    fraction of the box. ``a``/``b`` are the word's first fill column and the
+    column after its last; ``lo``/``hi`` bound the result (neighbouring words)."""
+    span = max(1.0, SPEED_SPAN * unit_px)
+    last = max(a, b - 1.0)
+    t_a = ln.time_at(a)
+    t_l = ln.time_at(last)
+    dt_in = ln.time_at(min(last, a + span)) - t_a
+    dt_out = t_l - ln.time_at(max(a, last - span))
+    d_in = min(last, a + span) - a
+    d_out = last - max(a, last - span)
+    lead = BOX_LEAD * unit_px
+    trail = BOX_TRAIL * unit_px
+    start = t_a - (lead * dt_in / d_in if d_in > 0 and dt_in > 0 else 0.0)
+    end = t_l + (trail * dt_out / d_out if d_out > 0 and dt_out > 0 else 0.0)
+    start = min(max(start, lo), t_a)
+    end = max(min(end, hi), t_l)
+
+    def at(f: float) -> float:
+        x = (a - lead) + f * ((last + trail) - (a - lead))
+        if x <= a:
+            return start + (t_a - start) * (x - (a - lead)) / max(1e-6, lead)
+        if x >= last:
+            return t_l + (end - t_l) * (x - last) / max(1e-6, trail)
+        return ln.time_at(x)
+
+    return start, end, at
+
+
 def word_timings(reading: WipeReading, lyric_words: list[LyricWord], matches: list[LineMatch],
                  unit_px: float, to_orig) -> list[dict | None]:
     """Start, end and fill knots (original-recording seconds) for each lyric word."""
@@ -903,13 +1018,18 @@ def word_timings(reading: WipeReading, lyric_words: list[LyricWord], matches: li
     spans = _Spans(lyric_words)
     for m in matches:
         ln = reading.lines[m.tj_line]
-        for j, (a, b) in zip(range(m.w0, m.w1), _word_spans(ln, lyric_words, spans, m.w0, m.w1, unit_px)):
-            start = to_orig(ln.time_at(a))
-            end = to_orig(ln.time_at(b))
+        cols = _word_spans(ln, lyric_words, spans, m.w0, m.w1, unit_px)
+        prev_end = -math.inf
+        for n_w, (j, (a, b)) in enumerate(zip(range(m.w0, m.w1), cols)):
+            # The next word's box starts where the wipe leaves this gap.
+            nxt = ln.time_at(cols[n_w + 1][0]) if n_w + 1 < len(cols) else math.inf
+            s_tj, e_tj, at = _box_times(ln, a, b, unit_px, prev_end, nxt)
+            prev_end = e_tj
+            start = to_orig(s_tj)
+            end = to_orig(e_tj)
             if end <= start:
                 end = start + 0.05
-            knots = [(to_orig(ln.time_at(a + (b - a) * kk / FILL_KNOTS)), kk / FILL_KNOTS)
-                     for kk in range(1, FILL_KNOTS)]
+            knots = [(round(to_orig(at(kk / FILL_KNOTS)), 3), kk / FILL_KNOTS) for kk in range(1, FILL_KNOTS)]
             out[j] = {"start": round(start, 3), "end": round(end, 3), "_syl": knots}
     return out
 
