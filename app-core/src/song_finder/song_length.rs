@@ -46,17 +46,21 @@ fn last_failure() -> &'static Mutex<Option<Instant>> {
 /// `lookup` on its own thread, waited for at most `wait`. An answer (also
 /// "no clear length") is cached by `key`; a failed request is not, so a later
 /// search asks again. `Err` when the lookup failed or took too long.
+fn cached(key: &str) -> Option<Option<f64>> {
+    cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(key)
+        .copied()
+}
+
 fn cached_lookup(
     key: String,
     wait: Duration,
     lookup: impl FnOnce() -> Result<Option<f64>, ()> + Send + 'static,
 ) -> Result<Option<f64>, ()> {
-    if let Some(length) = cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&key)
-    {
-        return Ok(*length);
+    if let Some(length) = cached(&key) {
+        return Ok(length);
     }
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
@@ -80,6 +84,11 @@ pub(super) fn typed_song_length(query: &str) -> Option<f64> {
     let key = normalize_key(query);
     if key.is_empty() {
         return None;
+    }
+    // A known answer needs no request, so the pause after a failure does not
+    // apply to it (a lookup that was too slow is usually kept by then).
+    if let Some(length) = cached(&key) {
+        return length;
     }
     let mut failed = last_failure()
         .lock()
@@ -106,7 +115,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use super::cached_lookup;
+    use super::{cached_lookup, last_failure, normalize_key, remember, typed_song_length};
 
     fn unique_key(name: &str) -> String {
         format!("{name}{:08x}", rand::random::<u32>())
@@ -155,5 +164,15 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         let again = cached_lookup(key, Duration::from_millis(50), || Ok(Some(1.0)));
         assert_eq!(again, Ok(Some(201.0)));
+    }
+
+    #[test]
+    fn a_known_length_is_used_during_the_failure_pause() {
+        let query = unique_key("아이유 좋은 날 ");
+        remember(normalize_key(&query), Some(233.0));
+        *last_failure()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+        assert_eq!(typed_song_length(&query), Some(233.0));
     }
 }
