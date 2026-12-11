@@ -12,9 +12,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { PlaybackAdapter } from '@/bridge/playback';
 import { playbackAdapter } from '@/bridge/playback';
+import {
+  audibleTime,
+  OUTPUT_DELAY_REFRESH_MS,
+  outputDelaySec,
+} from '@/features/playback/lib/audio-clock';
 import { t } from '@/i18n';
 
-export type TimeSubscriber = (time: number) => void;
+/**
+ * `time` is the audible song position (render position minus the device's
+ * output delay) for lyrics, video and HUD. `renderTime` is the raw render
+ * position, for mic scoring whose latency calibration already includes the
+ * output delay.
+ */
+export type TimeSubscriber = (time: number, renderTime: number) => void;
 
 type InitialVolumes = {
   guide: number;
@@ -68,6 +79,8 @@ export function useAudioPlayer(
   /** ctx.currentTime at the moment the current sources started (anchors wall-clock math). */
   const startContextTimeRef = useRef(0);
   const playingRef = useRef(false);
+  /** Seconds between rendering and hearing a sample, as the context reports it. */
+  const outputDelayRef = useRef(0);
   /** Set on cleanup so async decode/start and onended ignore stale work after unmount. */
   const cancelledRef = useRef(false);
 
@@ -95,7 +108,8 @@ export function useAudioPlayer(
       return currentTimeRef.current;
     }
 
-    return startOffsetRef.current + (ctx.currentTime - startContextTimeRef.current);
+    const renderTime = startOffsetRef.current + (ctx.currentTime - startContextTimeRef.current);
+    return audibleTime(renderTime, startOffsetRef.current, outputDelayRef.current);
   }, []);
 
   const subscribe = useCallback((fn: TimeSubscriber) => {
@@ -108,7 +122,7 @@ export function useAudioPlayer(
 
   const notifySubscribers = useCallback((currentTime: number) => {
     for (const fn of subscribersRef.current) {
-      fn(currentTime);
+      fn(currentTime, currentTime);
     }
   }, []);
 
@@ -201,6 +215,7 @@ export function useAudioPlayer(
     startOffsetRef.current = 0;
     startContextTimeRef.current = 0;
     currentTimeRef.current = 0;
+    outputDelayRef.current = 0;
 
     const ctx = new AudioContext();
     ctxRef.current = ctx;
@@ -282,6 +297,7 @@ export function useAudioPlayer(
       });
 
     let lastNotify = 0;
+    let lastDelayRead = Number.NEGATIVE_INFINITY;
     const NOTIFY_INTERVAL = 33;
 
     const tick = () => {
@@ -291,14 +307,20 @@ export function useAudioPlayer(
 
       if (playingRef.current && ctxRef.current) {
         const now = performance.now();
-        const currentTime =
+        if (now - lastDelayRead >= OUTPUT_DELAY_REFRESH_MS) {
+          // Re-read now and then: the device (and its latency) can change mid-song.
+          lastDelayRead = now;
+          outputDelayRef.current = outputDelaySec(ctxRef.current);
+        }
+        const renderTime =
           startOffsetRef.current + (ctxRef.current.currentTime - startContextTimeRef.current);
+        const currentTime = audibleTime(renderTime, startOffsetRef.current, outputDelayRef.current);
         currentTimeRef.current = currentTime;
 
         if (now - lastNotify >= NOTIFY_INTERVAL) {
           lastNotify = now;
           for (const fn of subscribersRef.current) {
-            fn(currentTime);
+            fn(currentTime, renderTime);
           }
         }
       }

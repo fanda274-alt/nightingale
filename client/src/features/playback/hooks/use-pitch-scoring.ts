@@ -94,7 +94,9 @@ export function usePitchScoring(
       return undefined;
     }
 
-    const run = (t: number) => {
+    // Scoring runs on the render clock: the mic latency calibration measures
+    // from the scheduled beep, so it already covers the output delay.
+    const run = (_audibleTime: number, t: number) => {
       const reference = getReferenceBuffer();
       const track = referenceTrackRef.current;
       const mp = micPitchRef.current;
