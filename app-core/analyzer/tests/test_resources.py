@@ -333,6 +333,25 @@ def _gpu_stub():
     }
 
 
+class FrameSecondsTest(unittest.TestCase):
+    def test_frames_sit_on_the_encoder_grid(self):
+        import chunked_emissions as ce
+
+        for seconds in (0.5, 3.0, 5.0, 7.31, 12.9):
+            n = int(seconds * 16000)
+            frames = FakeTorchaudioModel().frames(np.zeros((1, n), np.float32)).shape[1]
+            self.assertEqual(ce.frame_seconds(n, frames), 0.02)
+            # The last frame starts where the encoder put it, not stretched to
+            # the end of the line (up to 25 ms late with duration / frames).
+            self.assertAlmostEqual((frames - 1) * ce.frame_seconds(n, frames), (frames - 1) * 320 / 16000)
+
+    def test_other_frame_counts_keep_the_input_length(self):
+        import chunked_emissions as ce
+
+        self.assertAlmostEqual(ce.frame_seconds(16000, 40), 1.0 / 40)
+        self.assertEqual(ce.frame_seconds(16000, 0), 0.0)
+
+
 class AlignRetryTest(unittest.TestCase):
     """whisper_compat.align_with_fallback on CPU retries with smaller windows."""
 

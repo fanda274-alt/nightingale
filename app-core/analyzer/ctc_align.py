@@ -24,6 +24,7 @@ from nltk.data import load as nltk_load
 from whisperx.utils import interpolate_nans, PUNKT_LANGUAGES
 
 from audio import ALIGNMENT_SAMPLE_RATE
+from chunked_emissions import frame_seconds
 
 LANGUAGES_WITHOUT_SPACES = ["ja", "zh"]
 
@@ -208,8 +209,8 @@ def ctc_align(
             aligned_segments.append(aligned_seg)
             continue
 
-        duration = t2 - t1
-        ratio = duration * waveform_segment.size(0) / num_frame
+        # Frame i starts at sample 320 * i of the segment (see frame_seconds).
+        ratio = frame_seconds(int(waveform_segment.shape[-1]), int(num_frame), ALIGNMENT_SAMPLE_RATE)
 
         # 3. Assign timestamps to aligned characters (identical to WhisperX).
         char_segments_arr = []

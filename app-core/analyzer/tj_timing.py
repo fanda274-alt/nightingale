@@ -1519,7 +1519,14 @@ def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
     # path: those whose offset at the overall tempo matches the running
     # median offset there (a median keeps steps sharp).
     vals = _piecewise_map(tt, to, grid, tempo, vals)
+    # The chroma path moves in whole 0.1 s frames, so where both soundtracks
+    # run at the same speed the map sits up to half a frame (50 ms) off;
+    # line the note onsets up to remove that.
+    fine = _onset_correction(grid, vals, onset_envelope(tj_audio, sr), onset_envelope(orig_audio, sr),
+                             (lo, hi))
+    vals = np.maximum.accumulate(vals + fine)
     _log(f"soundtrack sync: key shift {shift}, tempo x{tempo:.3f}, offset {offset:+.2f}s, "
+         f"onset fine-tune {1000 * float(np.median(fine)):+.0f} ms, "
          f"mean distance {mean_cost:.3f} ({contrast:.2f} of typical)")
     if mean_cost > MAX_SYNC_COST or contrast > MAX_SYNC_CONTRAST:
         raise TjTimingError(f"the karaoke soundtrack does not match the song (distance {mean_cost:.2f}, "
@@ -1529,6 +1536,92 @@ def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
         if np.percentile(s, 10) < SYNC_SPEED_RANGE[0] or np.percentile(s, 90) > SYNC_SPEED_RANGE[1]:
             raise TjTimingError("the karaoke soundtrack runs at a very different speed")
     return SyncMap(grid, vals, shift, mean_cost, offset, tempo, contrast)
+
+
+ONSET_HOP = 0.005  # s between onset-envelope frames
+ONSET_WIN = 1024  # samples per onset-envelope frame (46 ms at 22.05 kHz)
+ONSET_MAX_LAG = SYNC_HOP  # the chroma map is within one chroma frame of the truth
+ONSET_SPAN_S = 6.0  # seconds of the video compared around each map knot
+ONSET_SMOOTH_S = 8.0  # half-width of the running median over the knots' corrections
+ONSET_MIN_SCORE = 0.2  # normalised onset correlation at the best lag
+ONSET_MIN_PEAK = 0.1  # ... above the median over all lags
+ONSET_MIN_SHARE = 0.3  # share of knots in the region that must show a clear lag
+ONSET_MAX_IQR = 0.04  # s: spread (interquartile) of those lags; chance peaks spread over the whole range
+
+
+def onset_envelope(audio: np.ndarray, sr: int = SYNC_SR) -> np.ndarray:
+    """Spectral flux every ``ONSET_HOP`` s (frame i starts at sample i * hop),
+    less its running mean over half a second, so only note onsets stand out."""
+    hop = int(round(sr * ONSET_HOP))
+    audio = np.asarray(audio, dtype=np.float32)
+    if len(audio) < ONSET_WIN:
+        audio = np.pad(audio, (0, ONSET_WIN - len(audio)))
+    n = 1 + (len(audio) - ONSET_WIN) // hop
+    frames = np.lib.stride_tricks.sliding_window_view(audio, ONSET_WIN)[::hop]
+    window = np.hanning(ONSET_WIN).astype(np.float32)
+    out = np.zeros(n, dtype=np.float32)
+    prev = None
+    step = 2048  # frames per FFT batch: about 8 MB of scratch
+    for s0 in range(0, n, step):
+        mag = np.log1p(1000.0 * np.abs(np.fft.rfft(frames[s0:s0 + step] * window, axis=1)))
+        first = mag[:1] if prev is None else prev[None]
+        rise = np.maximum(np.diff(mag, axis=0, prepend=first), 0.0)
+        out[s0:s0 + len(mag)] = rise.sum(axis=1)
+        prev = mag[-1]
+    k = int(round(0.25 / ONSET_HOP))
+    base = np.convolve(out, np.ones(2 * k + 1, dtype=np.float32) / (2 * k + 1), mode="same")
+    return np.maximum(out - base, 0.0)
+
+
+def _onset_correction(grid: np.ndarray, vals: np.ndarray, x_on: np.ndarray, y_on: np.ndarray,
+                      region: tuple[float, float]) -> np.ndarray:
+    """Seconds to add to ``vals`` (original time at video time ``grid``) so the
+    onsets of the video's soundtrack land on the original's.
+
+    Around every knot the video's onsets are compared with the original's at
+    the mapped time plus each lag within one chroma frame; the best lag
+    (to a fraction of a frame) of the knots that show a clear peak, smoothed
+    by a running median, is the correction. Zero everywhere when too few
+    knots show one or their lags disagree, so a song without clear onsets
+    keeps the chroma map.
+    """
+    lags = np.arange(-ONSET_MAX_LAG, ONSET_MAX_LAG + 1e-9, ONSET_HOP)
+    half = int(round(ONSET_SPAN_S / 2 / ONSET_HOP))
+    y_idx = np.arange(len(y_on), dtype=np.float64)
+    found = np.full(len(grid), np.nan)
+    for g, t in enumerate(grid):
+        c = int(round(t / ONSET_HOP))
+        i0, i1 = max(0, c - half), min(len(x_on), c + half)
+        if i1 - i0 < half:
+            continue
+        xs = x_on[i0:i1].astype(np.float64)
+        x_norm = float(np.sqrt((xs ** 2).sum()))
+        if x_norm <= 0:
+            continue
+        to = np.interp(np.arange(i0, i1) * ONSET_HOP, grid, vals)
+        ys = np.interp((to[None, :] + lags[:, None]) / ONSET_HOP, y_idx, y_on, left=0.0, right=0.0)
+        score = (ys @ xs) / (np.sqrt((ys ** 2).sum(axis=1)) * x_norm + 1e-12)
+        b = int(np.argmax(score))
+        if (b == 0 or b == len(lags) - 1 or score[b] < ONSET_MIN_SCORE
+                or score[b] - float(np.median(score)) < ONSET_MIN_PEAK):
+            continue
+        a, m, z = score[b - 1], score[b], score[b + 1]
+        curve = a - 2 * m + z
+        found[g] = lags[b] + (0.5 * (a - z) / curve * ONSET_HOP if curve < 0 else 0.0)
+    lo, hi = region
+    in_region = (grid >= lo) & (grid <= hi)
+    ok = ~np.isnan(found)
+    if not in_region.any() or (ok & in_region).sum() < ONSET_MIN_SHARE * in_region.sum():
+        return np.zeros(len(grid))
+    q1, overall, q3 = (float(v) for v in np.percentile(found[ok & in_region], [25, 50, 75]))
+    if q3 - q1 > ONSET_MAX_IQR:
+        return np.zeros(len(grid))
+    reach = ONSET_SMOOTH_S
+    out = np.empty(len(grid))
+    for g, t in enumerate(grid):
+        near = ok & (np.abs(grid - t) <= reach)
+        out[g] = float(np.median(found[near])) if near.sum() >= 5 else overall
+    return out
 
 
 SYNC_PIECE_TOL = 0.3  # s: path points this close to the running median offset are on the same piece

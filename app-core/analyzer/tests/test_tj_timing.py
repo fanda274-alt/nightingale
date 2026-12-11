@@ -366,6 +366,50 @@ class SyncTest(unittest.TestCase):
             self.assertLess(max(errs), 0.12, f"{name}: map errors {np.round(errs, 2)}")
 
 
+class SyncFineTest(unittest.TestCase):
+    """The chroma path steps in 0.1 s frames; the onsets must take the map
+    the rest of the way, or every word of a song is off by up to 50 ms."""
+
+    @classmethod
+    def setUpClass(cls):
+        import tj_synth as S
+
+        cls.S = S
+        cls.score = S.make_score(4, S.LYRICS[:12])
+        cls.orig = S.render_audio(cls.score, karaoke=False)
+
+    def test_same_recording_between_chroma_frames(self):
+        sr = self.S.SR
+        for delay in (0.023, 0.071):  # 23 ms and 29 ms from the nearest chroma frame
+            tj = np.concatenate([np.zeros(int(round(delay * sr)), np.float32), self.orig])
+            with _Quiet():
+                smap = T.sync_map(tj, self.orig, sr)
+            errs = [smap(t + delay) - t for t in np.arange(8.0, 60.0, 0.7)]
+            self.assertLess(max(abs(e) for e in errs), 0.008, f"delay {delay}: {np.round(errs, 3)}")
+
+    def test_tj_backing_track_at_the_same_speed(self):
+        S = self.S
+        rate, offset = S.TJ_RATE, S.TJ_OFFSET
+        S.TJ_RATE, S.TJ_OFFSET = 1.0, 3.06
+        try:
+            tj = S.render_audio(self.score, karaoke=True)
+            with _Quiet():
+                smap = T.sync_map(tj, self.orig, S.SR, (S.TJ_OFFSET, len(tj) / S.SR))
+            errs = np.array([smap(S.tj_time(t)) - t for t in np.arange(8.0, 80.0, 0.7)])
+        finally:
+            S.TJ_RATE, S.TJ_OFFSET = rate, offset
+        self.assertLess(abs(float(errs.mean())), 0.012, f"mean error {errs.mean():+.3f}")
+        self.assertLess(float(errs.std()), 0.006)
+
+    def test_unrelated_onsets_give_no_correction(self):
+        # Chance correlation peaks spread over the whole lag range: keep the chroma map.
+        sr = 22050
+        grid = np.arange(0.0, 20.0, 0.5)
+        x, y = (T.onset_envelope((0.01 * np.random.default_rng(seed).standard_normal(20 * sr)).astype(np.float32), sr)
+                for seed in (0, 1))
+        self.assertTrue(np.all(T._onset_correction(grid, grid, x, y, (0.0, 20.0)) == 0.0))
+
+
 def _warped_chroma(n, seed=0, cut=None):
     """Chroma of a made-up song (n frames) and of a version 2 % slower with
     a short silent lead-in; ``cut`` = (start, length) frames dropped from it."""

@@ -36,6 +36,23 @@ FRAME_STRIDE = 320  # samples per wav2vec2 output frame at 16 kHz
 RECEPTIVE_FIELD = 400
 
 
+def frame_seconds(n_samples: int, num_frames: int, sample_rate: int = 16000) -> float:
+    """Seconds between consecutive emission frames of an ``n_samples`` input.
+
+    wav2vec2's feature encoder gives ``(n - 400) // 320 + 1`` frames, frame i
+    starting at sample ``320 * i``; the frames stop short of the input's end
+    by 80 to 400 samples. Spreading them over the whole input instead (as
+    whisperx does, ``duration / num_frames``) stretched every time in a line
+    by up to 25 ms at its end. A model whose frame count does not fit that
+    encoder keeps the input length over the frame count.
+    """
+    if num_frames <= 0:
+        return 0.0
+    if n_samples >= RECEPTIVE_FIELD and num_frames == (n_samples - RECEPTIVE_FIELD) // FRAME_STRIDE + 1:
+        return FRAME_STRIDE / sample_rate
+    return n_samples / num_frames / sample_rate
+
+
 def _cat(pieces, dim: int):
     import torch
 
