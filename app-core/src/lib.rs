@@ -14,6 +14,7 @@ pub mod nge_format;
 mod playback;
 mod playback_queue;
 mod playback_session;
+mod process_tree;
 mod profile;
 mod remote_control;
 mod scanner;

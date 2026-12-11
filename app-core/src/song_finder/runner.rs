@@ -375,6 +375,10 @@ fn run_command(
         running.push((child.id(), current_job()));
         child
     };
+    // On Windows the Python and its yt-dlp/ffmpeg children share a job that
+    // closes with the app, so an app crash no longer leaves downloads running;
+    // whatever is left once the Python exits is stopped when this drops.
+    let _tree = crate::process_tree::ChildTree::attach(&child);
     let pid = child.id();
 
     let stderr_logger = child.stderr.take().map(|stderr| {
