@@ -297,7 +297,10 @@ def title_coverage(query: str, title: str, channel: str) -> float | None:
     """채널 이름에 없는 검색어 낱말(대개 곡 제목)이 영상 제목에 들어 있는 비율 (0~1).
 
     '아이유 좋은 날'로 찾았는데 '아이유 - Topic'의 '너랑 나'가 나오면 0이에요.
-    비교할 낱말이 없으면(가수 이름뿐이거나 'IU Good Day' ↔ '좋은 날') None."""
+    비교할 낱말이 없으면(가수 이름뿐이거나 'IU Good Day' ↔ '좋은 날') None.
+
+    검색어에 '노래'·'가사'·'원곡' 같은 낱말이 더 있어도 맞는 곡을 놓치지 않게, 영상
+    제목의 낱말이 검색어에 다 들어 있으면('아이유 밤편지 노래' ↔ '밤편지') 그 비율도 봐요."""
     hay_title = normalize(title)
     hay_channel = normalize(channel)
     rest = [tok for tok in query.split() if normalize(tok) and normalize(tok) not in hay_channel]
@@ -306,7 +309,22 @@ def title_coverage(query: str, title: str, channel: str) -> float | None:
     rest = [tok for tok in rest if not _scripts(tok) or _scripts(tok) & title_scripts]
     if not rest:
         return None
-    return sum(1 for tok in rest if normalize(tok) in hay_title) / len(rest)
+    query_side = sum(1 for tok in rest if normalize(tok) in hay_title) / len(rest)
+
+    hay_query = normalize(query)
+    query_tokens = {normalize(tok) for tok in query.split()}
+    query_scripts = _scripts(query)
+    title_tokens = [
+        tok for tok in (normalize(w) for w in re.split(r"[\W_]+", unicodedata.normalize("NFKC", title or "")))
+        if tok and (not _scripts(tok) or _scripts(tok) & query_scripts)
+    ]
+    # 한 글자 낱말('날')은 검색어 낱말과 같을 때만, 나머지는 붙여 쓴 검색어('좋은날')에 들어 있으면 맞아요.
+    title_side = (
+        sum(1 for tok in title_tokens if (tok in query_tokens if len(tok) < 2 else tok in hay_query))
+        / len(title_tokens)
+        if title_tokens else None
+    )
+    return max(query_side, title_side or 0.0)
 
 
 def _asked_categories(query: str) -> set[str]:

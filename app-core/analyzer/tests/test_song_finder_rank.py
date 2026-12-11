@@ -73,6 +73,17 @@ SCENARIOS = [
         "lyric1",
     ),
     (
+        "extra_query_word_keeps_the_topic_track", "아이유 밤편지 노래", "audio",
+        [
+            e("mv", "[MV] IU(아이유) _ Through the Night(밤편지)", "1theK (원더케이)", m(4, 53),
+              200_000_000, True),
+            e("topic", "밤편지", "IU - Topic", m(4, 13), 3_000_000),
+            e("other", "너랑 나", "IU - Topic", m(4, 6), 900_000),
+            e("live", "아이유 밤편지 라이브 콘서트", "Kpop Live", m(4, 30), 3_000_000),
+        ],
+        "topic",
+    ),
+    (
         "stage_mix_is_live", "아이브 러브다이브", "audio",
         [
             e("mix", "아이브 러브다이브 교차편집", "교편장인", m(3, 10), 25_000_000),
@@ -181,7 +192,10 @@ class RankDetails(unittest.TestCase):
         self.assertIsNone(sf.title_coverage("IU Good Day", "좋은 날", "아이유 - Topic"))
         self.assertEqual(sf.title_coverage("아이유 좋은 날", "너랑 나", "아이유 - Topic"), 0.0)
         self.assertEqual(sf.title_coverage("IU 좋은날", "좋은 날", "아이유 - Topic"), 1.0)
-        self.assertEqual(sf.title_coverage("IU 좋은 날 원곡", "좋은 날", "IU - Topic"), 2 / 3)
+        # Extra query words ('원곡', '노래', '가사') don't hide a title fully named in the query.
+        self.assertEqual(sf.title_coverage("IU 좋은 날 원곡", "좋은 날", "IU - Topic"), 1.0)
+        self.assertEqual(sf.title_coverage("아이유 밤편지 노래", "밤편지", "IU - Topic"), 1.0)
+        self.assertEqual(sf.title_coverage("아이유 좋은 날 노래", "너랑 나", "IU - Topic"), 0.0)
         self.assertIsNone(sf.title_coverage("아이유", "좋은 날", "아이유 - Topic"))
 
     def test_expected_duration_wins_over_the_guess(self):
