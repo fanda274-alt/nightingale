@@ -22,13 +22,13 @@ pub struct LrclibCandidate {
     #[serde(default, skip_serializing)]
     #[ts(skip)]
     id: Option<i64>,
-    #[serde(default, alias = "trackName")]
+    #[serde(default, deserialize_with = "null_as_default", alias = "trackName")]
     pub track_name: String,
-    #[serde(default, alias = "artistName")]
+    #[serde(default, deserialize_with = "null_as_default", alias = "artistName")]
     pub artist_name: String,
-    #[serde(default, alias = "albumName")]
+    #[serde(default, deserialize_with = "null_as_default", alias = "albumName")]
     pub album_name: String,
-    #[serde(default, alias = "duration")]
+    #[serde(default, deserialize_with = "null_as_default", alias = "duration")]
     pub duration_secs: f64,
     #[serde(skip_deserializing, default)]
     pub lines: Vec<String>,
@@ -38,9 +38,25 @@ pub struct LrclibCandidate {
     /// but still serializes as `synced_lyrics` for the frontend type.
     #[serde(default, alias = "syncedLyrics")]
     pub synced_lyrics: Option<String>,
-    #[serde(default, rename = "plainLyrics", skip_serializing)]
+    #[serde(
+        default,
+        rename = "plainLyrics",
+        deserialize_with = "null_as_default",
+        skip_serializing
+    )]
     #[ts(skip)]
     plain_lyrics: String,
+}
+
+/// LRCLIB sends `null` for the lyrics of an instrumental entry (and may for
+/// other missing fields); read it as the field's default, or one such entry
+/// would make the whole search answer unreadable.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -952,5 +968,34 @@ mod tests {
                 None
             )
         );
+    }
+}
+
+#[cfg(test)]
+mod lrclib_json_tests {
+    use super::{LrclibCandidate, with_lines};
+
+    /// A search answer as LRCLIB sends it: an instrumental entry carries
+    /// `null` lyrics, and must not make the whole answer unreadable.
+    const SEARCH_ANSWER: &str = r#"[
+        {"id": 11, "name": "좋은 날 (Inst.)", "trackName": "좋은 날 (Inst.)",
+         "artistName": "IU", "albumName": "Real", "duration": 233.0,
+         "instrumental": true, "plainLyrics": null, "syncedLyrics": null},
+        {"id": 12, "name": "좋은 날", "trackName": "좋은 날", "artistName": "IU",
+         "albumName": null, "duration": 233,
+         "instrumental": false, "plainLyrics": "어쩜 이렇게 하늘은\r\n더 파란 건지",
+         "syncedLyrics": "[00:10.00]어쩜 이렇게 하늘은\n[00:14.00]더 파란 건지\n"}
+    ]"#;
+
+    #[test]
+    fn null_lyrics_of_an_instrumental_do_not_break_the_search() {
+        let parsed: Vec<LrclibCandidate> =
+            serde_json::from_str(SEARCH_ANSWER).expect("LRCLIB answer parses");
+        assert_eq!(parsed.len(), 2);
+        let with: Vec<LrclibCandidate> = parsed.into_iter().filter_map(with_lines).collect();
+        assert_eq!(with.len(), 1);
+        assert_eq!(with[0].track_name, "좋은 날");
+        assert_eq!(with[0].lines, vec!["어쩜 이렇게 하늘은", "더 파란 건지"]);
+        assert!(with[0].synced_lyrics.is_some());
     }
 }
