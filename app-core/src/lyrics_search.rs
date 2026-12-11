@@ -151,6 +151,27 @@ impl SongQuery {
     pub(crate) fn is_searchable(&self) -> bool {
         !self.titles.is_empty()
     }
+
+    /// Takes in the song's other names that another lyrics site listed for
+    /// a sure match ("Good Day" for "좋은 날"), so LRCLIB results under them
+    /// count as this song.
+    pub(crate) fn add_names(&mut self, titles: &[String], artists: &[String]) {
+        let mut seen: HashSet<String> = self.titles.iter().map(|t| normalize_key(t)).collect();
+        for title in titles {
+            for name in name_variants(title) {
+                push_unique(&mut self.titles, &mut seen, name);
+            }
+        }
+        if self.artists.is_empty() {
+            return;
+        }
+        let mut seen: HashSet<String> = self.artists.iter().map(|a| normalize_key(a)).collect();
+        for artist in artists {
+            for name in artist_variants(artist) {
+                push_unique(&mut self.artists, &mut seen, name);
+            }
+        }
+    }
 }
 
 /// One result as far as matching is concerned.
@@ -360,7 +381,108 @@ pub(crate) fn artist_variants(artist: &str) -> Vec<String> {
             push_unique(&mut out, &mut seen, name);
         }
     }
+    let found: Vec<String> = out.clone();
+    for name in found {
+        for other in known_artist_names(&name) {
+            push_unique(&mut out, &mut seen, (*other).to_string());
+        }
+    }
     out
+}
+
+/// Korean and English names of artists that song files and lyrics sites
+/// often tag differently ("아이유" on a file, "IU" on LRCLIB). Each row is one
+/// artist.
+const KNOWN_ARTISTS: &[&[&str]] = &[
+    &["아이유", "IU"],
+    &["방탄소년단", "BTS"],
+    &["블랙핑크", "BLACKPINK"],
+    &["트와이스", "TWICE"],
+    &["빅뱅", "BIGBANG"],
+    &["소녀시대", "Girls' Generation", "SNSD"],
+    &["엑소", "EXO"],
+    &["레드벨벳", "Red Velvet"],
+    &["뉴진스", "NewJeans"],
+    &["아이브", "IVE"],
+    &["르세라핌", "LE SSERAFIM"],
+    &["에스파", "aespa"],
+    &["세븐틴", "SEVENTEEN"],
+    &["악뮤", "악동뮤지션", "AKMU"],
+    &["마마무", "MAMAMOO"],
+    &["태연", "TAEYEON"],
+    &["지드래곤", "G-DRAGON"],
+    &["싸이", "PSY"],
+    &["임영웅", "Lim Young Woong"],
+    &["볼빨간사춘기", "BOL4", "Bolbbalgan4"],
+    &["여자아이들", "(여자)아이들", "(G)I-DLE", "i-dle"],
+    &["있지", "ITZY"],
+    &["스트레이 키즈", "Stray Kids"],
+    &["샤이니", "SHINee"],
+    &["슈퍼주니어", "Super Junior"],
+    &["동방신기", "TVXQ!", "TVXQ"],
+    &["투애니원", "2NE1"],
+    &["원더걸스", "Wonder Girls"],
+    &["카라", "KARA"],
+    &["에일리", "Ailee"],
+    &["백예린", "Yerin Baek"],
+    &["성시경", "Sung Si Kyung"],
+    &["이적", "Lee Juck"],
+    &["윤하", "YOUNHA"],
+    &["잔나비", "JANNABI"],
+    &["십센치", "10cm"],
+    &["폴킴", "Paul Kim"],
+    &["멜로망스", "MeloMance"],
+    &["아이콘", "iKON"],
+    &["위너", "WINNER"],
+    &["에픽하이", "Epik High"],
+    &["다비치", "DAVICHI"],
+    &["거미", "GUMMY"],
+    &["박효신", "Park Hyo Shin"],
+    &["김범수", "Kim Bum Soo"],
+    &["이선희", "Lee Sun Hee"],
+    &["브라운아이드소울", "Brown Eyed Soul"],
+    &["엔시티 드림", "NCT DREAM"],
+    &["엔시티 127", "NCT 127"],
+    &["더보이즈", "THE BOYZ"],
+    &["오마이걸", "OH MY GIRL"],
+    &["에이핑크", "Apink"],
+    &["우주소녀", "WJSN"],
+    &["씨엔블루", "CNBLUE"],
+    &["데이식스", "DAY6"],
+    &["엔믹스", "NMIXX"],
+    &["케플러", "Kep1er"],
+    &["투모로우바이투게더", "TOMORROW X TOGETHER", "TXT"],
+    &["엔하이픈", "ENHYPEN"],
+    &["청하", "CHUNG HA"],
+    &["선미", "SUNMI"],
+    &["화사", "Hwa Sa"],
+    &["헤이즈", "Heize"],
+    &["이하이", "LEE HI"],
+    &["로이킴", "Roy Kim"],
+    &["정승환", "Jung Seung Hwan"],
+    &["김연우", "Kim Yeon Woo"],
+    &["이무진", "Lee Mujin"],
+    &["장범준", "Jang Beom June"],
+    &["버스커 버스커", "Busker Busker"],
+    &["검정치마", "The Black Skirts"],
+    &["혁오", "HYUKOH"],
+    &["자우림", "Jaurim"],
+    &["넬", "NELL"],
+    &["체리필터", "Cherry Filter"],
+    &["신승훈", "Shin Seung Hun"],
+    &["조용필", "Cho Yong Pil"],
+    &["김광석", "Kim Kwang Seok"],
+];
+
+/// The other names of a known artist ([`KNOWN_ARTISTS`]), compared in
+/// [`normalize_key`] form.
+fn known_artist_names(name: &str) -> impl Iterator<Item = &'static &'static str> {
+    let key = normalize_key(name);
+    KNOWN_ARTISTS
+        .iter()
+        .copied()
+        .filter(move |row| !key.is_empty() && row.iter().any(|n| normalize_key(n) == key))
+        .flat_map(|row| row.iter())
 }
 
 /// 0 when one of our names equals one of theirs, 1 when one contains the other
@@ -517,6 +639,47 @@ pub(crate) fn search_plan(query: &SongQuery) -> Vec<Vec<(&'static str, String)>>
     plan
 }
 
+/// LRCLIB searches by the other names another lyrics site listed for the
+/// song: each other title with the artist as listed there, then as tagged,
+/// then alone.
+pub(crate) fn alias_plan(
+    query: &SongQuery,
+    titles: &[String],
+    artists: &[String],
+) -> Vec<Vec<(&'static str, String)>> {
+    let mut plan: Vec<Vec<(&'static str, String)>> = Vec::new();
+    let mut seen_titles = HashSet::new();
+    let titles: Vec<String> = titles
+        .iter()
+        .flat_map(|t| name_variants(t).into_iter().take(1))
+        .filter(|t| seen_titles.insert(normalize_key(t)))
+        .take(2)
+        .collect();
+    let mut seen_artists = HashSet::new();
+    let artist_names: Vec<String> = artists
+        .iter()
+        .flat_map(|a| artist_variants(a))
+        .chain(query.artists.iter().cloned())
+        .filter(|a| seen_artists.insert(normalize_key(a)))
+        .take(2)
+        .collect();
+    for title in &titles {
+        for artist in &artist_names {
+            let params = vec![
+                ("track_name", title.clone()),
+                ("artist_name", artist.clone()),
+            ];
+            if !plan.contains(&params) {
+                plan.push(params);
+            }
+        }
+    }
+    for title in &titles {
+        plan.push(vec![("track_name", title.clone())]);
+    }
+    plan
+}
+
 /// Share of a typed search that a result's title and artist must cover for
 /// its length to count as this song's: "아이유 좋은 날" is covered by "좋은 날"
 /// by "아이유", but "아이유 좋은 날 official audio" is left to the results'
@@ -642,9 +805,9 @@ pub(crate) fn script_language<S: AsRef<str>>(lines: &[S]) -> Option<&'static str
 #[cfg(test)]
 mod tests {
     use super::{
-        Found, GOOD_ENOUGH, MAX_SEARCHES, SongQuery, artist_variants, auto_pick_ok, clean_name,
-        name_variants, normalize_key, score, script_language, search_plan, typed_song_length,
-        windows_fit,
+        Found, GOOD_ENOUGH, MAX_SEARCHES, SongQuery, alias_plan, artist_variants, auto_pick_ok,
+        clean_name, name_variants, normalize_key, score, script_language, search_plan,
+        typed_song_length, windows_fit,
     };
 
     fn found<'a>(track: &'a str, artist: &'a str, duration_secs: f64) -> Found<'a> {
@@ -918,5 +1081,57 @@ mod tests {
     #[test]
     fn keys_ignore_width_case_and_punctuation() {
         assert_eq!(normalize_key("ＩＵ (아이유)!"), "iu아이유");
+    }
+
+    #[test]
+    fn known_artists_match_in_either_language() {
+        let names = artist_variants("아이유");
+        assert!(names.iter().any(|n| n == "IU"));
+        let names = artist_variants("BTS");
+        assert!(names.iter().any(|n| n == "방탄소년단"));
+        // An artist not in the list keeps only its own names.
+        assert_eq!(artist_variants("한동근"), vec!["한동근"]);
+
+        let query = SongQuery::new("좋은 날", "아이유", "", 234.0);
+        let found = Found {
+            track: "좋은 날",
+            artist: "IU",
+            album: "",
+            duration_secs: 234.0,
+            has_synced: true,
+        };
+        assert!(auto_pick_ok(&query, &found));
+    }
+
+    #[test]
+    fn other_names_from_another_site_widen_the_query() {
+        let mut query = SongQuery::new("좋은 날", "아이유", "", 234.0);
+        let found = Found {
+            track: "Good Day",
+            artist: "IU",
+            album: "",
+            duration_secs: 234.0,
+            has_synced: true,
+        };
+        assert!(score(&query, &found).is_none());
+        query.add_names(&["Good Day".to_string()], &["IU".to_string()]);
+        assert!(auto_pick_ok(&query, &found));
+
+        let plan = alias_plan(
+            &SongQuery::new("좋은 날", "아이유", "", 234.0),
+            &["Good Day".to_string()],
+            &["IU".to_string()],
+        );
+        assert_eq!(
+            plan[0],
+            vec![
+                ("track_name", "Good Day".to_string()),
+                ("artist_name", "IU".to_string())
+            ]
+        );
+        assert_eq!(
+            plan.last(),
+            Some(&vec![("track_name", "Good Day".to_string())])
+        );
     }
 }

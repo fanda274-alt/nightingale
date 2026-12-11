@@ -8,6 +8,7 @@ mod library_menu;
 mod library_model;
 mod lrc;
 mod lyrics;
+mod lyrics_netease;
 mod lyrics_search;
 pub mod media_server;
 pub mod nge_format;

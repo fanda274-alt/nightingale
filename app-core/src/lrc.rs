@@ -119,7 +119,7 @@ fn parse_word_tokens(content: &str) -> Vec<(f64, String)> {
 
 /// Extract leading `[...]` tags from a line, returning the parsed line-level
 /// timestamps, the remaining content, and any `[offset:...]` in milliseconds.
-fn split_line(line: &str) -> (Vec<f64>, String, Option<f64>) {
+pub(crate) fn split_line(line: &str) -> (Vec<f64>, String, Option<f64>) {
     let mut timestamps = Vec::new();
     let mut offset_ms = None;
     let mut rest = line.trim();

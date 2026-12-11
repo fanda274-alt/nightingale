@@ -12,6 +12,7 @@ use crate::analyzer::{
 use crate::cache::CacheDir;
 use crate::library_db;
 use crate::lrc::{self, ParsedLrc};
+use crate::lyrics_netease::{self, NeteaseSong};
 use crate::lyrics_search::{self, Found, GOOD_ENOUGH, SongQuery};
 use crate::song::{Song, SongOrigin, TranscriptSource, read_transcript_meta};
 use crate::usdx::decode_text;
@@ -47,12 +48,20 @@ pub struct LrclibCandidate {
     )]
     #[ts(skip)]
     plain_lyrics: String,
+    /// The site the lyrics came from ("LRCLIB", "NetEase"), shown in the
+    /// lyrics editor.
+    #[serde(skip_deserializing, default = "lrclib_source")]
+    pub source: String,
+}
+
+fn lrclib_source() -> String {
+    "LRCLIB".to_string()
 }
 
 /// LRCLIB sends `null` for the lyrics of an instrumental entry (and may for
 /// other missing fields); read it as the field's default, or one such entry
 /// would make the whole search answer unreadable.
-fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de> + Default,
@@ -132,9 +141,18 @@ struct LrclibResults {
 
 /// Each LRCLIB request may take this long before it is given up.
 const LRCLIB_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
-/// The whole lookup for one song stops after this long, so a slow or broken
+/// The LRCLIB searches for one song stop after this long, so a slow or broken
 /// connection never holds up analysis; the song then falls back to transcription.
 const LRCLIB_LOOKUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+/// The whole lookup, the other lyrics site and the searches for the names it
+/// gave included, stops after this long.
+const LYRICS_LOOKUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(32);
+/// Results of the other site whose lyrics are fetched, best first.
+const OTHER_SOURCE_LYRICS_FETCHES: usize = 3;
+/// Searches of the other site per song.
+const OTHER_SOURCE_SEARCHES: usize = 3;
+/// LRCLIB searches for the other names the other site gave.
+const ALIAS_SEARCHES: usize = 4;
 
 /// Pause before the one repeat of a search that failed on a passing network
 /// error.
@@ -226,23 +244,290 @@ fn with_lines(mut r: LrclibCandidate) -> Option<LrclibCandidate> {
     (!r.lines.is_empty()).then_some(r)
 }
 
+/// A second lyrics site, asked when LRCLIB has no sure match
+/// ([`crate::lyrics_netease`]).
+trait OtherSource {
+    fn search(&mut self, text: &str) -> Result<Vec<NeteaseSong>, ()>;
+    fn lyrics(&mut self, id: i64) -> Result<Option<String>, ()>;
+}
+
+struct Netease {
+    agent: ureq::Agent,
+}
+
+impl OtherSource for Netease {
+    fn search(&mut self, text: &str) -> Result<Vec<NeteaseSong>, ()> {
+        lyrics_netease::search(&self.agent, text)
+    }
+
+    fn lyrics(&mut self, id: i64) -> Result<Option<String>, ()> {
+        lyrics_netease::lyrics(&self.agent, id)
+    }
+}
+
 fn lrclib_results(song: &Song) -> LrclibResults {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(LRCLIB_REQUEST_TIMEOUT))
         .build();
     let agent = ureq::Agent::new_with_config(config);
-    lrclib_results_with(
+    let mut netease = Netease {
+        agent: agent.clone(),
+    };
+    lyrics_results_with(
         song,
         |params| lrclib_search_once(&agent, params),
+        &mut netease,
         LRCLIB_RETRY_PAUSE,
     )
 }
 
-/// [`lrclib_results`] with `search` sending one LRCLIB search
-/// ([`lrclib_search_once`]) and `retry_pause` before its one repeat.
+/// No second site: LRCLIB alone, as the older tests expect.
+#[cfg(test)]
+struct NoOtherSource;
+
+#[cfg(test)]
+impl OtherSource for NoOtherSource {
+    fn search(&mut self, _text: &str) -> Result<Vec<NeteaseSong>, ()> {
+        Err(())
+    }
+
+    fn lyrics(&mut self, _id: i64) -> Result<Option<String>, ()> {
+        Err(())
+    }
+}
+
+#[cfg(test)]
 fn lrclib_results_with(
     song: &Song,
+    search: impl FnMut(&[(&'static str, String)]) -> Result<Vec<LrclibCandidate>, bool>,
+    retry_pause: std::time::Duration,
+) -> LrclibResults {
+    lyrics_results_with(song, search, &mut NoOtherSource, retry_pause)
+}
+
+/// The results gathered so far over every search, scored against the song.
+struct Gathered {
+    seen: HashSet<String>,
+    scored: Vec<(i64, bool, LrclibCandidate)>,
+    others: Vec<LrclibCandidate>,
+}
+
+impl Gathered {
+    fn add(&mut self, query: &SongQuery, candidate: LrclibCandidate) {
+        let key = candidate.id.map_or_else(
+            || {
+                format!(
+                    "{}|{}|{}|{}",
+                    candidate.source,
+                    candidate.track_name,
+                    candidate.artist_name,
+                    candidate.duration_secs
+                )
+            },
+            |id| format!("{}|{id}", candidate.source),
+        );
+        if !self.seen.insert(key) {
+            return;
+        }
+        let found = Found {
+            track: &candidate.track_name,
+            artist: &candidate.artist_name,
+            album: &candidate.album_name,
+            duration_secs: candidate.duration_secs,
+            has_synced: candidate.synced_lyrics.is_some(),
+        };
+        match lyrics_search::score(query, &found) {
+            Some(score) => {
+                let sure = lyrics_search::auto_pick_ok(query, &found);
+                self.scored.push((score, sure, candidate));
+            }
+            None => self.others.push(candidate),
+        }
+    }
+
+    /// A sure match close enough that no more searching is needed.
+    fn settled(&self) -> bool {
+        self.scored
+            .iter()
+            .any(|(score, sure, _)| *sure && *score <= GOOD_ENOUGH)
+    }
+}
+
+/// The one repeat of a failed LRCLIB search allowed per lookup, and the
+/// pause before it.
+struct Retry {
+    used: bool,
+    pause: std::time::Duration,
+}
+
+/// Sends LRCLIB `plan`'s searches until one gives a settled match. `true`
+/// when a search failed (no connection, timeout) and the rest were dropped.
+fn run_lrclib_plan(
+    plan: Vec<Vec<(&'static str, String)>>,
+    query: &SongQuery,
+    search: &mut impl FnMut(&[(&'static str, String)]) -> Result<Vec<LrclibCandidate>, bool>,
+    gathered: &mut Gathered,
+    started: std::time::Instant,
+    budget: std::time::Duration,
+    retry: &mut Retry,
+) -> bool {
+    for params in plan {
+        if started.elapsed() >= budget {
+            warn!("[lrclib] Lookup took too long; giving up on the remaining searches");
+            return true;
+        }
+        let found = match search(&params) {
+            Ok(found) => found,
+            Err(true)
+                if !retry.used
+                    && started.elapsed() + retry.pause + LRCLIB_REQUEST_TIMEOUT <= budget =>
+            {
+                retry.used = true;
+                std::thread::sleep(retry.pause);
+                info!("[lrclib] Sending the search again");
+                match search(&params) {
+                    Ok(found) => found,
+                    Err(_) => return true,
+                }
+            }
+            Err(_) => return true,
+        };
+        info!(
+            "[lrclib] Search {params:?} returned {} results",
+            found.len()
+        );
+        for candidate in found.into_iter().filter_map(with_lines) {
+            gathered.add(query, candidate);
+        }
+        if gathered.settled() {
+            break;
+        }
+    }
+    false
+}
+
+/// What the other site gave for the song: whether it answered at all, and
+/// the other names (English title, artist as listed there) of the songs it
+/// surely has, to search LRCLIB by.
+struct OtherSourceFindings {
+    answered: bool,
+    titles: Vec<String>,
+    artists: Vec<String>,
+}
+
+/// Asks the other site ([`OtherSource`]) for the song and adds the lyrics of
+/// its best matches to `gathered`.
+fn ask_other_source(
+    query: &SongQuery,
+    other: &mut dyn OtherSource,
+    gathered: &mut Gathered,
+    started: std::time::Instant,
+) -> OtherSourceFindings {
+    let mut findings = OtherSourceFindings {
+        answered: false,
+        titles: Vec::new(),
+        artists: Vec::new(),
+    };
+    let Some(title) = query.titles.first() else {
+        return findings;
+    };
+    // The artist as tagged and in its other known names, then the title
+    // alone: the site may list the artist under a name the file does not use.
+    let mut texts: Vec<String> = query
+        .artists
+        .iter()
+        .take(OTHER_SOURCE_SEARCHES - 1)
+        .map(|artist| format!("{artist} {title}"))
+        .collect();
+    texts.push(title.clone());
+
+    let mut songs: Vec<(i64, bool, NeteaseSong)> = Vec::new();
+    let mut seen_ids = HashSet::new();
+    for text in texts.into_iter().take(OTHER_SOURCE_SEARCHES) {
+        if started.elapsed() >= LYRICS_LOOKUP_BUDGET {
+            break;
+        }
+        let Ok(found) = other.search(&text) else {
+            // A site that refuses one search refuses the rest too.
+            break;
+        };
+        findings.answered = true;
+        info!(
+            "[{}] Search \"{text}\" returned {} results",
+            lyrics_netease::SOURCE_NAME,
+            found.len()
+        );
+        for song in found {
+            if !seen_ids.insert(song.id) {
+                continue;
+            }
+            let artist = song.artist();
+            let item = Found {
+                track: &song.name,
+                artist: &artist,
+                album: &song.album.name,
+                duration_secs: song.duration_secs(),
+                has_synced: true,
+            };
+            if let Some(score) = lyrics_search::score(query, &item) {
+                let sure = lyrics_search::auto_pick_ok(query, &item);
+                songs.push((score, sure, song));
+            }
+        }
+        if songs
+            .iter()
+            .any(|(score, sure, _)| *sure && *score <= GOOD_ENOUGH)
+        {
+            break;
+        }
+    }
+
+    songs.sort_by_key(|(score, _, _)| *score);
+    for (_, sure, song) in &songs {
+        if *sure {
+            findings.titles.extend(song.other_names());
+            findings.artists.push(song.artist());
+        }
+    }
+    for (_, _, song) in songs.into_iter().take(OTHER_SOURCE_LYRICS_FETCHES) {
+        if started.elapsed() >= LYRICS_LOOKUP_BUDGET {
+            break;
+        }
+        let Ok(lrc) = other.lyrics(song.id) else {
+            break;
+        };
+        let Some(lrc) = lrc else {
+            continue;
+        };
+        let candidate = LrclibCandidate {
+            id: Some(song.id),
+            track_name: song.name.clone(),
+            artist_name: song.artist(),
+            album_name: song.album.name.clone(),
+            duration_secs: song.duration_secs(),
+            lines: Vec::new(),
+            synced_lyrics: Some(lrc),
+            plain_lyrics: String::new(),
+            source: lyrics_netease::SOURCE_NAME.to_string(),
+        };
+        if let Some(candidate) = with_lines(candidate) {
+            gathered.add(query, candidate);
+        }
+    }
+    findings
+}
+
+/// [`lrclib_results`] with `search` sending one LRCLIB search
+/// ([`lrclib_search_once`]), `other` the second lyrics site and
+/// `retry_pause` before the one repeat of a failed LRCLIB search.
+///
+/// LRCLIB is searched first. When it has no sure match, the other site is
+/// asked: its matches' lyrics are added, and LRCLIB is searched again by the
+/// other names it lists for the song ("좋은 날" is "Good Day" by "IU" there).
+fn lyrics_results_with(
+    song: &Song,
     mut search: impl FnMut(&[(&'static str, String)]) -> Result<Vec<LrclibCandidate>, bool>,
+    other: &mut dyn OtherSource,
     retry_pause: std::time::Duration,
 ) -> LrclibResults {
     let query = SongQuery::new(&song.title, &song.artist, &song.album, song.duration_secs);
@@ -262,91 +547,73 @@ fn lrclib_results_with(
     );
 
     let started = std::time::Instant::now();
-    let mut seen = HashSet::new();
-    let mut scored: Vec<(i64, bool, LrclibCandidate)> = Vec::new();
+    let mut gathered = Gathered {
+        seen: HashSet::new(),
+        scored: Vec::new(),
+        others: Vec::new(),
+    };
     // One passing network error is sent again once per lookup; a song whose
     // lookup failed is transcribed for good, so one Wi-Fi drop should not
     // decide that, but a dead connection is not hammered either.
-    let mut retried = false;
+    let mut retry = Retry {
+        used: false,
+        pause: retry_pause,
+    };
 
-    for params in lyrics_search::search_plan(&query) {
-        if started.elapsed() >= LRCLIB_LOOKUP_BUDGET {
-            warn!("[lrclib] Lookup took too long; giving up on the remaining searches");
-            results.failed = true;
-            break;
-        }
-        let found = match search(&params) {
-            Ok(found) => found,
-            Err(true)
-                if !retried
-                    && started.elapsed() + retry_pause + LRCLIB_REQUEST_TIMEOUT
-                        <= LRCLIB_LOOKUP_BUDGET =>
-            {
-                retried = true;
-                std::thread::sleep(retry_pause);
-                info!("[lrclib] Sending the search again");
-                match search(&params) {
-                    Ok(found) => found,
-                    Err(_) => {
-                        results.failed = true;
-                        break;
-                    }
-                }
-            }
-            Err(_) => {
-                results.failed = true;
-                break;
-            }
-        };
-        info!(
-            "[lrclib] Search {params:?} returned {} results",
-            found.len()
-        );
-        for candidate in found.into_iter().filter_map(with_lines) {
-            let key = candidate.id.map_or_else(
-                || {
-                    format!(
-                        "{}|{}|{}",
-                        candidate.track_name, candidate.artist_name, candidate.duration_secs
-                    )
-                },
-                |id| id.to_string(),
+    let lrclib_failed = run_lrclib_plan(
+        lyrics_search::search_plan(&query),
+        &query,
+        &mut search,
+        &mut gathered,
+        started,
+        LRCLIB_LOOKUP_BUDGET,
+        &mut retry,
+    );
+
+    let mut other_answered = false;
+    if !gathered.settled() {
+        let findings = ask_other_source(&query, other, &mut gathered, started);
+        other_answered = findings.answered;
+        if !lrclib_failed && !gathered.settled() && !findings.titles.is_empty() {
+            let mut wider = query.clone();
+            wider.add_names(&findings.titles, &findings.artists);
+            let plan = lyrics_search::alias_plan(&query, &findings.titles, &findings.artists);
+            info!(
+                "[lrclib] Searching again by the other names {:?} / {:?}",
+                findings.titles, findings.artists
             );
-            if !seen.insert(key) {
-                continue;
-            }
-            let found = Found {
-                track: &candidate.track_name,
-                artist: &candidate.artist_name,
-                album: &candidate.album_name,
-                duration_secs: candidate.duration_secs,
-                has_synced: candidate.synced_lyrics.is_some(),
-            };
-            match lyrics_search::score(&query, &found) {
-                Some(score) => {
-                    let sure = lyrics_search::auto_pick_ok(&query, &found);
-                    scored.push((score, sure, candidate));
-                }
-                None => results.others.push(candidate),
-            }
-        }
-        if scored
-            .iter()
-            .any(|(score, sure, _)| *sure && *score <= GOOD_ENOUGH)
-        {
-            break;
+            let _ = run_lrclib_plan(
+                plan.into_iter().take(ALIAS_SEARCHES).collect(),
+                &wider,
+                &mut search,
+                &mut gathered,
+                started,
+                LYRICS_LOOKUP_BUDGET,
+                &mut retry,
+            );
         }
     }
+    results.failed = lrclib_failed && !other_answered;
 
+    let Gathered {
+        mut scored, others, ..
+    } = gathered;
     scored.sort_by_key(|(score, _, _)| *score);
     results.auto_pick = scored.iter().position(|(_, sure, _)| *sure);
     results.matches = scored.into_iter().map(|(_, _, c)| c).collect();
+    results.others = others;
     results
         .others
         .sort_by_key(|c| ((c.duration_secs - song.duration_secs).abs() * 10.0).round() as i64);
     info!(
-        "[lrclib] {} matching results, {} others",
+        "[lyrics] {} matching results ({}), {} others",
         results.matches.len(),
+        results
+            .matches
+            .iter()
+            .map(|c| c.source.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
         results.others.len()
     );
     results
@@ -912,6 +1179,7 @@ mod tests {
             lines: Vec::new(),
             synced_lyrics: synced.map(str::to_string),
             plain_lyrics: plain.to_string(),
+            source: "LRCLIB".to_string(),
         }
     }
 
@@ -1176,5 +1444,152 @@ mod lrclib_offline_tests {
             Duration::ZERO,
         );
         assert_eq!(candidates_of(results).expect("partial").len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod other_source_tests {
+    use std::time::Duration;
+
+    use super::{LrclibCandidate, OtherSource, lyrics_results_with};
+    use crate::lyrics_netease::{NeteaseSong, parse_search};
+    use crate::song::Song;
+
+    fn song(artist: &str) -> Song {
+        serde_json::from_value(serde_json::json!({
+            "path": "/music/좋은 날.mp3",
+            "file_hash": "other",
+            "title": "좋은 날",
+            "artist": artist,
+            "album": "",
+            "duration_secs": 234.0,
+            "album_art_path": null,
+            "is_analyzed": false,
+            "language": null,
+            "is_video": false,
+        }))
+        .expect("song")
+    }
+
+    /// LRCLIB, which only knows the song by its English name.
+    fn lrclib(params: &[(&'static str, String)]) -> Result<Vec<LrclibCandidate>, bool> {
+        let track = params
+            .iter()
+            .find(|(k, _)| *k == "track_name")
+            .map(|(_, v)| v.as_str());
+        if track == Some("Good Day") {
+            return Ok(serde_json::from_str(
+                r#"[{"id": 40, "trackName": "Good Day", "artistName": "IU",
+                     "albumName": "Real", "duration": 234,
+                     "syncedLyrics": "[00:10.00]어쩜 이렇게 하늘은\n[00:14.00]더 파란 건지\n"}]"#,
+            )
+            .expect("answer"));
+        }
+        Ok(Vec::new())
+    }
+
+    struct FakeNetease {
+        lyrics: Option<&'static str>,
+        searches: Vec<String>,
+        fetched: Vec<i64>,
+    }
+
+    impl OtherSource for FakeNetease {
+        fn search(&mut self, text: &str) -> Result<Vec<NeteaseSong>, ()> {
+            self.searches.push(text.to_string());
+            parse_search(
+                r#"{"code": 200, "result": {"songs": [
+                    {"id": 5300112, "name": "좋은 날", "artists": [{"name": "IU"}],
+                     "album": {"name": "Real"}, "duration": 233960, "alias": ["Good Day"]},
+                    {"id": 9, "name": "좋은 날", "artists": [{"name": "다른 가수"}],
+                     "album": {"name": "X"}, "duration": 190000, "alias": []}
+                ]}}"#,
+            )
+        }
+
+        fn lyrics(&mut self, id: i64) -> Result<Option<String>, ()> {
+            self.fetched.push(id);
+            Ok(self.lyrics.map(str::to_string))
+        }
+    }
+
+    #[test]
+    fn korean_artist_name_finds_the_english_tag_on_lrclib() {
+        // "아이유" on the file, "IU" on LRCLIB under the Korean title.
+        let mut other = FakeNetease {
+            lyrics: None,
+            searches: Vec::new(),
+            fetched: Vec::new(),
+        };
+        let results = lyrics_results_with(
+            &song("아이유"),
+            |params| {
+                let artist = params.iter().find(|(k, _)| *k == "artist_name");
+                if artist.is_some_and(|(_, v)| v == "IU") {
+                    return Ok(serde_json::from_str(
+                        r#"[{"id": 41, "trackName": "좋은 날", "artistName": "IU",
+                             "duration": 234, "plainLyrics": "어쩜 이렇게 하늘은"}]"#,
+                    )
+                    .expect("answer"));
+                }
+                Ok(Vec::new())
+            },
+            &mut other,
+            Duration::ZERO,
+        );
+        let pick = results.auto_pick.expect("picked");
+        assert_eq!(results.matches[pick].artist_name, "IU");
+        assert_eq!(results.matches[pick].source, "LRCLIB");
+        assert!(other.searches.is_empty(), "LRCLIB was enough");
+    }
+
+    #[test]
+    fn the_other_site_lyrics_are_taken_when_lrclib_has_none() {
+        let mut other = FakeNetease {
+            lyrics: Some("[00:10.00]어쩜 이렇게 하늘은\n[00:14.00]더 파란 건지\n"),
+            searches: Vec::new(),
+            fetched: Vec::new(),
+        };
+        let results = lyrics_results_with(
+            &song("아이유"),
+            |_| Ok(Vec::new()),
+            &mut other,
+            Duration::ZERO,
+        );
+        let pick = results.auto_pick.expect("picked");
+        assert_eq!(results.matches[pick].source, "NetEase");
+        assert_eq!(results.matches[pick].track_name, "좋은 날");
+        assert_eq!(results.matches[pick].lines.len(), 2);
+        assert_eq!(other.searches[0], "아이유 좋은 날");
+        // Only the matching song's lyrics are fetched.
+        assert_eq!(other.fetched, vec![5300112]);
+        // The other singer's "좋은 날" is not this song.
+        assert!(results.matches.iter().all(|c| c.artist_name == "IU"));
+    }
+
+    #[test]
+    fn lrclib_is_searched_again_by_the_english_name() {
+        let mut other = FakeNetease {
+            lyrics: None,
+            searches: Vec::new(),
+            fetched: Vec::new(),
+        };
+        let results = lyrics_results_with(&song("아이유"), lrclib, &mut other, Duration::ZERO);
+        let pick = results.auto_pick.expect("picked");
+        assert_eq!(results.matches[pick].track_name, "Good Day");
+        assert_eq!(results.matches[pick].source, "LRCLIB");
+        assert!(!results.failed);
+    }
+
+    #[test]
+    fn lrclib_offline_but_the_other_site_answers() {
+        let mut other = FakeNetease {
+            lyrics: Some("[00:10.00]어쩜 이렇게 하늘은\n"),
+            searches: Vec::new(),
+            fetched: Vec::new(),
+        };
+        let results = lyrics_results_with(&song("IU"), |_| Err(false), &mut other, Duration::ZERO);
+        assert!(!results.failed);
+        assert!(results.auto_pick.is_some());
     }
 }
