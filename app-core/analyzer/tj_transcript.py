@@ -27,7 +27,7 @@ import math
 import os
 
 import cjk
-from align import _finalize_fill_marks, _split_long_segments
+from align import _finalize_fill_marks, _is_sung_line, _split_long_segments
 from whisper_compat import progress
 
 MIN_LINE_COVERAGE = 0.9
@@ -50,7 +50,9 @@ def _log(msg: str) -> None:
 def lyric_lines(lyrics_path: str) -> tuple[list[str], list[list[tuple[int, int, str]]]]:
     """Displayed lyric lines (``{base|note}`` markup removed) and their note spans.
 
-    Same cleaning as :func:`align.align_lyrics`, so line texts match.
+    Same cleaning as :func:`align.align_lyrics`, so line texts match: credit
+    lines and section labels (``작사 : ...``, ``[Chorus]``), which TJ never
+    shows, are dropped rather than counted as lines missing from the screen.
     """
     with open(lyrics_path, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -59,7 +61,7 @@ def lyric_lines(lyrics_path: str) -> tuple[list[str], list[list[tuple[int, int, 
     for line in data.get("lines", []) or []:
         text = line.strip() if isinstance(line, str) else str(line).strip()
         text, line_spans = cjk.parse_reading_markup(text)
-        if text:
+        if text and _is_sung_line(text):
             lines.append(text)
             spans.append(line_spans)
     return lines, spans
