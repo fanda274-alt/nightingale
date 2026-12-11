@@ -975,8 +975,11 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         cmd_json["language"] = serde_json::json!(lang);
     }
 
+    // A song whose transcript is already there is skipped by the analyzer,
+    // so it needs no TJ lookup.
     if lyrics_path.is_some()
         && config.tj_timing()
+        && !cache.transcript_path(file_hash).is_file()
         && let Some(video) = find_tj_video(&song, &local_path, cache, initial_hash, file_hash)
     {
         cmd_json["tj_video"] = serde_json::json!(video.to_string_lossy());
