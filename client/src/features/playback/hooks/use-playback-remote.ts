@@ -1,6 +1,7 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useEffect } from 'react';
 
+import { stopAllMicCaptures } from '@/bridge/microphone';
 import {
   onPlaybackCommandRequested,
   setPlaybackStatus,
@@ -70,7 +71,10 @@ export function usePlaybackRemote(status: PlaybackStatus, handlers: PlaybackComm
     void win
       .onCloseRequested((event) => {
         event.preventDefault();
-        void publishIdleStatus().finally(() => void win.destroy().catch(() => undefined));
+        // The mic hooks' cleanup never runs either: release the microphone here.
+        void Promise.allSettled([publishIdleStatus(), stopAllMicCaptures()]).finally(
+          () => void win.destroy().catch(() => undefined),
+        );
       })
       .then((fn) => {
         if (cancelled) {

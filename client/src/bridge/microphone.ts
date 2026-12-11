@@ -3,7 +3,7 @@ import type { MicrophoneInfo } from '@/types/MicrophoneInfo';
 import type { MicSampleFrame } from '@/types/MicSampleFrame';
 
 import type { MicSamplesCallback, StopListening } from './microphone-samples';
-import { tauriMicrophoneAdapter } from './microphone.tauri';
+import { stopAllTauriCaptures, tauriMicrophoneAdapter } from './microphone.tauri';
 import { setWebMicMonitorGain, webMicrophoneAdapter } from './microphone.web';
 import { isTauri } from './runtime';
 
@@ -40,6 +40,10 @@ export const startMicCapture = (
 
 export const stopMicCapture = (): Promise<void> =>
   microphoneAdapter.stopCapture(DEFAULT_CAPTURE_ID);
+
+/** Stops every capture this desktop window still holds (see `stopAllTauriCaptures`). */
+export const stopAllMicCaptures = (): Promise<void> =>
+  isTauri ? stopAllTauriCaptures() : Promise.resolve();
 
 /**
  * Pushes a new monitor gain to the active web capture. In Tauri the same value
