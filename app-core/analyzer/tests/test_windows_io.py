@@ -105,6 +105,41 @@ class AtomicWriteTest(unittest.TestCase):
             self.assertFalse(os.path.exists(dest2))
             self.assertFalse(os.path.exists(dest2 + ".part"))
 
+    def test_locked_source_does_not_fail_a_written_mp3(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "vocals.wav")
+            subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=1", src], check=True)
+            dest = os.path.join(tmp, "h_vocals_C_1.0.mp3")
+            locked = PermissionError(32, "The process cannot access the file")
+            with mock.patch.object(pipeline.os, "remove", side_effect=locked):
+                pipeline.convert_to_mp3(src, dest)
+            self.assertTrue(os.path.getsize(dest) > 0)
+
+
+class ParakeetTempCleanupTest(unittest.TestCase):
+    def test_locked_temp_wav_does_not_fail_the_transcription(self):
+        """Like the stem work folder: a Windows lock on the temp WAV must not
+        turn a finished transcription into an error."""
+        parakeet = load("parakeet", fakes={name: {} for name in ("gpu", "whisper_compat")})
+        made = []
+        real = tempfile.TemporaryDirectory
+
+        def recording(*a, **kw):
+            made.append(kw)
+            return real(*a, **kw)
+
+        class Model:
+            def recognize(self, path, timestamps=True):
+                return {"words": [{"word": "hi", "start": 0.0, "end": 0.5}]}
+
+        with mock.patch.object(parakeet.tempfile, "TemporaryDirectory", recording), \
+                mock.patch.object(parakeet, "gpu_model", mock.MagicMock()), \
+                mock.patch.object(parakeet, "_load_onnx", return_value=Model()), \
+                mock.patch.object(parakeet, "_ensure_wav_16k_mono", return_value="x.wav"):
+            words = parakeet._transcribe_onnx("v.mp3")
+        self.assertEqual(words, [{"word": "hi", "start": 0.0, "end": 0.5}])
+        self.assertTrue(made and all(kw.get("ignore_cleanup_errors") for kw in made), made)
+
 
 class TruncatedTranscriptTest(unittest.TestCase):
     def _run(self, transcript_text):

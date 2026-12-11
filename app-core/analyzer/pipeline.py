@@ -18,7 +18,12 @@ from tj_transcript import try_tj_transcript
 def convert_to_mp3(src, dest_mp3):
     run_ffmpeg_atomic(["-y", "-i", src, "-c:a", "libmp3lame", "-q:a", "2"], dest_mp3, "MP3 conversion", "mp3")
     if os.path.isfile(dest_mp3):
-        os.remove(src)
+        try:
+            os.remove(src)
+        except OSError as e:
+            # The MP3 is written; on Windows an antivirus scan can still hold
+            # the just-written WAV. Its temp folder is cleaned up later anyway.
+            print(f"[nightingale:LOG] Could not remove {src}: {e}", flush=True)
 
 
 def convert_stems_to_mp3(vocals_src, vocals_mp3, instrumental_src, instrumental_mp3):

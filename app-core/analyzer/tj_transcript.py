@@ -27,6 +27,7 @@ import math
 import os
 
 import cjk
+import resources
 from align import _finalize_fill_marks, _line_windows, _split_long_segments, clean_lyric_lines
 from whisper_compat import progress
 
@@ -293,7 +294,9 @@ def try_tj_transcript(
         )
     except Exception as e:  # never let the video block analysis
         _log(f"not used ({type(e).__name__}: {e}); aligning the lyrics with AI instead")
-        if unused is not None:
+        # Running out of memory says nothing about the video: noting it as
+        # unreadable would keep the app from ever downloading it again.
+        if unused is not None and not resources.is_memory_error(e):
             unused.append(f"{type(e).__name__}: {e}"[:200])
         progress(55, "TJ video timing not usable; aligning lyrics with AI")
         return None
