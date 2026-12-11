@@ -158,6 +158,26 @@ SCENARIOS = [
         "live",
     ),
     (
+        # A Korean spelling of an English title can't be compared with the Topic titles; the
+        # lyric upload naming 'Hype Boy' tells which of the group's Topic tracks is the song.
+        "hangul_spelling_of_an_english_title", "뉴진스 하입보이", "audio",
+        [
+            e("lyric", "NewJeans (뉴진스) - Hype Boy [가사/Lyrics]", "케이팝 가사", m(2, 59), 3_000_000),
+            e("att", "Attention", "NewJeans - Topic", m(3, 0), 90_000_000),
+            e("hype", "Hype Boy", "NewJeans - Topic", m(2, 59), 50_000_000),
+        ],
+        "hype",
+    ),
+    (
+        "english_query_for_a_korean_title", "IU Good Day", "audio",
+        [
+            e("mv", "[MV] IU(아이유) _ Good Day(좋은 날)", "1theK (원더케이)", m(3, 58), 98_000_000, True),
+            e("other", "너랑 나", "아이유 - Topic", m(4, 6), 9_000_000),
+            e("topic", "좋은 날", "아이유 - Topic", m(3, 53), 1_200_000),
+        ],
+        "topic",
+    ),
+    (
         # 'Mr' is part of the band name (Mr.Children - Topic), not a request for an MR track.
         "mr_in_the_artist_name_is_not_a_karaoke_request", "Mr Children Sign", "audio",
         [
@@ -229,6 +249,15 @@ class RankDetails(unittest.TestCase):
         self.assertEqual(sf.title_coverage("IU Love wins all", "Love poem", "IU - Topic"), 1 / 3)
         self.assertEqual(sf.title_coverage("IU Love wins all", "Love wins all", "IU - Topic"), 1.0)
         self.assertIsNone(sf.title_coverage("아이유", "좋은 날", "아이유 - Topic"))
+
+    def test_topic_tracks_named_nowhere_else_keep_the_bonus(self):
+        # No other result names either Topic track: nothing is changed.
+        entries = [e("att", "Attention", "NewJeans - Topic", m(3, 0), 90_000_000),
+                   e("hype", "Hype Boy", "NewJeans - Topic", m(2, 59), 50_000_000),
+                   e("cover", "뉴진스 하입보이 커버", "커버채널", m(3, 1), 1_000)]
+        cands = {c.id.rstrip("_"): c for c in sf.rank_candidates(entries, "뉴진스 하입보이", False)}
+        self.assertEqual(cands["att"].topic_bonus, sf.TOPIC_BONUS)
+        self.assertEqual(cands["hype"].topic_bonus, sf.TOPIC_BONUS)
 
     def test_expected_duration_wins_over_the_guess(self):
         entries = [
