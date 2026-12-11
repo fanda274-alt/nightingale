@@ -442,6 +442,27 @@ def reference_duration(cands: list[Candidate]) -> float | None:
     return lengths[len(lengths) // 2]
 
 
+# 바깥(LRCLIB)에서 알려준 곡 길이는 결과 중 하나와 이만큼(초) 안으로 맞을 때만 믿어요.
+GIVEN_LENGTH_AGREE_SECONDS = 3.0
+
+
+def trusted_duration(cands: list[Candidate], given: float | None) -> float | None:
+    """순위에 쓸 곡 길이: 알려준 길이(given)를 결과와 맞춰 본 뒤, 못 믿으면 결과에서 추정한 길이.
+
+    알려준 길이가 틀렸을 때(다른 곡·다른 판의 LRCLIB 항목) 맞는 녹음이 밀려나지 않게,
+    결과 안의 실제 길이 하나를 고르는 데만 써요:
+    1) 곡 제목이 맞는 공식 음원이 있으면 그중 하나와 ±3초 안일 때만,
+    2) 공식 음원이 없으면 깨끗한 영상 하나와 ±3초 안일 때만 믿어요.
+    맞는 결과가 없으면 알려준 길이는 버리고 reference_duration을 써요."""
+    if given and given > 0:
+        clean = [c for c in cands if _is_clean(c)]
+        official = [c for c in clean if {"official_audio", "audio"} & set(c.notes)]
+        pool = official or clean
+        if any(abs(float(c.duration) - given) <= GIVEN_LENGTH_AGREE_SECONDS for c in pool):
+            return float(given)
+    return reference_duration(cands)
+
+
 def apply_length_match(cands: list[Candidate], expected: float) -> None:
     """기준 길이와 맞는 영상은 올리고, 많이 다른 영상은 내리고 'other_length'로 표시."""
     for c in cands:
@@ -460,8 +481,9 @@ def rank_candidates(entries: list[dict], query: str, video_mode: bool,
                     expected_duration: float | None = None) -> list[Candidate]:
     """검색 결과를 점수 순으로. Nightingale은 사용자가 고르지 않으면 맨 앞을 받아요.
 
-    음원으로 받을 때는 곡 길이(expected_duration, 없으면 결과에서 추정)와 맞는
-    녹음을 앞으로 보내요. 영상 모드는 뮤직비디오를 그대로 원하니 길이를 보지 않아요."""
+    음원으로 받을 때는 곡 길이(expected_duration을 결과와 맞춰 본 것, 아니면 결과에서
+    추정한 길이: trusted_duration)와 맞는 녹음을 앞으로 보내요. 영상 모드는
+    뮤직비디오를 그대로 원하니 길이를 보지 않아요."""
     seen: set[str] = set()
     cands: list[Candidate] = []
     for rank, entry in enumerate(entries):
@@ -470,7 +492,7 @@ def rank_candidates(entries: list[dict], query: str, video_mode: bool,
         seen.add(entry["id"])
         cands.append(score_candidate(entry, query, video_mode, rank))
     if not video_mode and not _asked_categories(query):
-        expected = expected_duration if expected_duration and expected_duration > 0 else reference_duration(cands)
+        expected = trusted_duration(cands, expected_duration)
         if expected:
             apply_length_match(cands, expected)
     cands.sort(key=lambda c: c.score, reverse=True)
