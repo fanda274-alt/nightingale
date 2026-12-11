@@ -162,6 +162,35 @@ class TjVideoTest(unittest.TestCase):
         starts, _ = _errors(S, self.score, layouts, self.fetched, segments)
         self.assertLess(float(starts.max()), 0.3, f"start errors {np.round(starts, 3)}")
 
+    def test_line_wiped_as_soon_as_it_appears(self):
+        # Each line comes up only 0.05 s before its wipe starts: its first
+        # syllables are white for a frame or two. They did not count as text,
+        # so every line lost its start and the lyrics no longer fit (rejected).
+        style = self.S.Style(lead=0.05)
+        layouts, segments, stats = self._read("lead", style)
+        self._check(layouts, segments, stats)
+        starts, _ = _errors(self.S, self.score, layouts, self.fetched, segments)
+        self.assertLess(float(starts.max()), 0.3, f"start errors {np.round(starts, 3)}")
+
+    def test_variable_frame_rate(self):
+        # Every 7th frame dropped (average 25.7 fps on a 30 fps base): frames
+        # are read with their own timestamps, not spread evenly at the average.
+        import subprocess
+
+        src, _ = self._video("plain")
+        path = os.path.join(self.tmp, "vfr.mp4")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-vf", "select='not(eq(mod(n,7),3))'",
+                        "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-c:a", "copy",
+                        path], check=True)
+        self.assertTrue(T.probe_video(path).variable)
+        self.assertFalse(T.probe_video(src).variable)
+        logs = []
+        with _Quiet():
+            T._log = logs.append
+            segments, stats = T.time_lyrics(path, self.orig_path, self.fetched)
+        self.assertTrue(any("(variable)" in m for m in logs), logs)
+        self._check(self._video("plain")[1], segments, stats)
+
     @unittest.skipUnless(os.environ.get("NIGHTINGALE_SLOW_TESTS"), "set NIGHTINGALE_SLOW_TESTS=1")
     def test_more_tj_looks(self):
         # Each look must be timed right or given up on (TjTimingError), never
@@ -523,6 +552,38 @@ class ClockTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+    def test_variable_frame_rate_frames_keep_their_own_times(self):
+        # 15 fps for the first second, then 30 fps (average 25 fps); the
+        # picture turns white at 1.5 s. Spread evenly at the average rate the
+        # white frame would sit at 30 / 25 = 1.2 s.
+        import subprocess
+
+        tmp = tempfile.mkdtemp(prefix="tj_vfr_")
+        try:
+            path = os.path.join(tmp, "vfr.mp4")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                            "color=black:size=64x64:rate=30:d=3,drawbox=enable='gte(t,1.5)':w=64:h=64:color=white:t=fill,"
+                            "select='gte(t,1)+not(mod(n,2))'", "-fps_mode", "vfr", "-c:v", "libx264",
+                            "-pix_fmt", "yuv420p", path], check=True)
+            info = T.probe_video(path)
+            self.assertTrue(info.variable, info)
+            times: list = []
+            frames = [float(f.mean()) for f in T.iter_frames(path, 30.0, 64, 64, times=times)]
+            self.assertEqual(len(times), len(frames))
+            self.assertEqual(len(frames), 15 + 60)
+            white = next(i for i, v in enumerate(frames) if v > 128)
+            self.assertAlmostEqual(times[white], 1.5, delta=0.002)
+            self.assertAlmostEqual(times[1] - times[0], 2 / 30, delta=0.002)
+            # A faster base rate is thinned to the rate asked for, keeping each frame's time.
+            times2: list = []
+            n2 = sum(1 for _ in T.iter_frames(path, 10.0, 64, 64, times=times2))
+            self.assertEqual(n2, len(times2))
+            self.assertLess(n2, 35)
+            self.assertGreaterEqual(float(np.diff(times2).min()), 0.095)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class _Map:
     tempo = 1.0
 
@@ -590,6 +651,36 @@ class HelperTest(unittest.TestCase):
         # The same line shown, then all of it sung from one frame to the next
         # (the video skips a part): not a wipe anyone sang.
         self.assertEqual(band([50] * 30 + [250] * 30), [])
+
+    def test_line_wiped_right_after_it_appears_keeps_its_start(self):
+        # Text in columns 50..250 shows up at frame 10 and the wipe sets off
+        # at once (5 columns a frame); the line then stays sung a while. Its
+        # first syllables were unsung for only a few frames of the long run.
+        n, w = 160, 300
+        U = np.zeros((n, w), dtype=np.uint16)
+        S = np.zeros((n, w), dtype=np.uint16)
+        for t in range(10, n):
+            f = min(250, 50 + 5 * (t - 10))
+            U[t, f:250] = 6
+            S[t, 50:f] = 6
+        lines = T._band_lines(0, U, S, 30.0, 20.0)
+        self.assertEqual(len(lines), 1)
+        self.assertLessEqual(lines[0].x0, 52)
+        self.assertAlmostEqual(lines[0].start, 10 / 30.0, delta=0.05)
+        # With frame times given (a variable frame rate) those are the times.
+        times = np.arange(n) / 30.0 + np.where(np.arange(n) >= 30, 0.5, 0.0)
+        late = T._band_lines(0, U, S, 30.0, 20.0, times)[0]
+        self.assertAlmostEqual(late.time_at(200), lines[0].time_at(200) + 0.5, delta=1e-6)
+
+    def test_skip_is_looked_for_until_the_last_line_ends(self):
+        # Lines are in start order: the first one, in the other row, is still
+        # being wiped long after the last one to start has ended.
+        long_ = T.TjLine(0, 10.0, 40.0, 0, 200, np.arange(0, 201.0), np.linspace(10, 40, 201))
+        short = T.TjLine(1, 12.0, 16.0, 0, 200, np.arange(0, 201.0), np.linspace(12, 16, 201))
+        reading = T.WipeReading([long_, short], 30.0, 640)
+        grid = np.arange(0.0, 50.0, 0.5)
+        smap = T.SyncMap(grid, grid + np.where(grid >= 30.0, 8.0, 0.0), 0, 0.05, 0.0, 1.0)
+        self.assertGreaterEqual(T._skipped_song(reading, smap), 7.9)
 
     def test_latin_letters_are_proportional(self):
         self.assertLess(T.char_units("ill"), 0.8 * T.char_units("mow"))

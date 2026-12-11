@@ -282,6 +282,7 @@ class Style:
     ending_card: bool = False  # white text over the lyric rows after the song
     countdown: bool = False  # four dots counting in each line after a break
     instant_swap: bool = False  # next line replaces a finished one at once (no blank frames)
+    lead: float = 3.0  # s a line appears (at most) before its wipe starts
     # Variants of how real TJ videos may look (see docs/tj_video_layout.md).
     gradient: bool = False  # sung fill shades from light (top) to dark (bottom), unsung white to pale grey
     soft_edge: float = 0.0  # px (reference size) over which the wipe front blends sung into unsung
@@ -495,7 +496,7 @@ def layout_lines(score: Score, font_path: str | None, style: Style | None = None
             prev_same = out[li - 2].syl[-1][1] + 0.05 if li >= 2 else 0.0
         else:
             prev_same = out[li - 2].syl[-1][1] + 0.3 if li >= 2 else 0.0
-        ln.appear = max(prev_same, start - 3.0, TJ_OFFSET + 0.5)
+        ln.appear = max(prev_same, start - st.lead, TJ_OFFSET + 0.5)
         ln.vanish = ln.syl[-1][1] + (1.2 if st.flash_back else 0.4)
         if li + 2 < len(out):
             nxt = out[li + 2].syl[0][0]
