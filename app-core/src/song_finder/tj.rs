@@ -37,6 +37,15 @@ pub(crate) fn tj_none_path(cache_dir: &Path, hash: &str) -> PathBuf {
     cache_dir.join(format!("{hash}_tj.none"))
 }
 
+/// Left when a downloaded TJ video could not be read (the lyrics were aligned
+/// with AI instead), so later analyses do not download its 10-30 MB again. It
+/// holds the title and artist that were looked up (a song whose tags changed
+/// is searched again), then the video id and the reason. "Realign with TJ",
+/// refetching the lyrics and a cache delete forget it.
+fn tj_unreadable_path(cache_dir: &Path, hash: &str) -> PathBuf {
+    cache_dir.join(format!("{hash}_tj.unreadable"))
+}
+
 /// Left when the user chose the song's lyric timing themselves (realign with
 /// AI, or line timings pasted with "align LRC"): later analyses of its lyrics
 /// leave the TJ video out until they ask for it again (realign with TJ,
@@ -51,21 +60,24 @@ pub(crate) fn tj_allowed(cache_dir: &Path, hash: &str) -> bool {
 }
 
 /// Lets later analyses of song `hash` use a TJ video, or keeps them from it.
-/// Allowing also forgets an earlier "no TJ video" answer, so the search runs
-/// again.
+/// Allowing also forgets an earlier "no TJ video" or "could not read it"
+/// answer, so the search (and download) runs again.
 pub(crate) fn set_tj_allowed(cache_dir: &Path, hash: &str, allowed: bool) {
     let off = tj_off_path(cache_dir, hash);
     if allowed {
         let _ = std::fs::remove_file(off);
         let _ = std::fs::remove_file(tj_none_path(cache_dir, hash));
+        let _ = std::fs::remove_file(tj_unreadable_path(cache_dir, hash));
     } else if let Err(error) = std::fs::write(&off, b"") {
         warn!("[tj] Could not remember to skip the TJ video: {error}");
     }
 }
 
-/// Drops the downloaded TJ video of song `hash` once its analysis is done.
-/// At 10-30 MB a song it would soon fill a small disk, and only a new
-/// analysis needs it, which can download it again.
+/// Drops the downloaded TJ video of song `hash` once its analysis is over,
+/// finished, failed or cancelled. At 10-30 MB a song it would soon fill a
+/// small disk, and only a new analysis needs it, which can download it again.
+/// Only call it when no download for the song is running (the analysis that
+/// looked for the video has its answer).
 pub(crate) fn discard_tj_video(cache_dir: &Path, hash: &str) {
     let video = tj_video_path(cache_dir, hash);
     if video.is_file() {
@@ -74,14 +86,47 @@ pub(crate) fn discard_tj_video(cache_dir: &Path, hash: &str) {
             Err(error) => warn!("[tj] Could not remove {}: {error}", video.display()),
         }
     }
+    // Left by a download cut off by a cancel.
+    let _ = std::fs::remove_file(cache_dir.join(format!("{hash}_tj.mp4.part")));
+}
+
+/// The analyzer could not read the lyric timing from `video`, the TJ video
+/// downloaded for song `hash` (it aligned the lyrics with AI instead): drop it
+/// and remember not to download it on later analyses. A song's own TJ노래방
+/// media costs no download and is left alone.
+pub(crate) fn note_tj_video_unreadable(
+    cache_dir: &Path,
+    hash: &str,
+    song: &TjSong<'_>,
+    video: &TjVideo,
+    reason: &str,
+) {
+    if video.path != tj_video_path(cache_dir, hash) {
+        return;
+    }
+    let reason = reason.lines().next().unwrap_or("").trim();
+    warn!(
+        "[tj] Could not read the TJ video {}: {reason}; not downloading it again",
+        video.video_id.as_deref().unwrap_or("?")
+    );
+    let text = format!(
+        "{}{}\n{reason}\n",
+        none_marker_text(song),
+        video.video_id.as_deref().unwrap_or("")
+    );
+    if let Err(error) = std::fs::write(tj_unreadable_path(cache_dir, hash), text) {
+        warn!("[tj] Could not remember the unreadable TJ video: {error}");
+    }
+    discard_tj_video(cache_dir, hash);
 }
 
 /// Every TJ file kept for song `hash`, for cache cleanup.
-pub(crate) fn tj_cache_files(cache_dir: &Path, hash: &str) -> [PathBuf; 4] {
+pub(crate) fn tj_cache_files(cache_dir: &Path, hash: &str) -> [PathBuf; 5] {
     [
         tj_video_path(cache_dir, hash),
         cache_dir.join(format!("{hash}_tj.mp4.part")),
         tj_none_path(cache_dir, hash),
+        tj_unreadable_path(cache_dir, hash),
         tj_off_path(cache_dir, hash),
     ]
 }
@@ -95,6 +140,24 @@ fn is_tj_download(song: &TjSong<'_>) -> bool {
     song.is_video && song.album.trim() == TJ_ALBUM
 }
 
+/// A TJ video to time a song's lyrics with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TjVideo {
+    pub(crate) path: PathBuf,
+    /// The YouTube id, when it was downloaded just now (not for the song's own
+    /// media or a video left in the cache by an earlier analysis).
+    pub(crate) video_id: Option<String>,
+}
+
+impl TjVideo {
+    fn at(path: PathBuf) -> Self {
+        Self {
+            path,
+            video_id: None,
+        }
+    }
+}
+
 /// The TJ video to time the lyrics of `song` (cache key `hash`) with, or
 /// `None` to analyze without one. Downloads it into `cache_dir` when needed;
 /// `should_stop` is polled meanwhile so a cancelled analysis stops waiting.
@@ -103,7 +166,7 @@ pub(crate) fn tj_video_for_song(
     cache_dir: &Path,
     hash: &str,
     should_stop: &(dyn Fn() -> bool + Sync),
-) -> Option<PathBuf> {
+) -> Option<TjVideo> {
     find_tj_video(
         song,
         cache_dir,
@@ -121,15 +184,22 @@ fn find_tj_video(
     runner: &dyn FinderRunner,
     env_ready: bool,
     should_stop: &(dyn Fn() -> bool + Sync),
-) -> Option<PathBuf> {
+) -> Option<TjVideo> {
     if is_tj_download(song) && song.media_path.is_file() {
         info!("[tj] The song is a TJ노래방 video; timing the lyrics from its own picture");
-        return Some(song.media_path.to_path_buf());
+        return Some(TjVideo::at(song.media_path.to_path_buf()));
     }
     let out = tj_video_path(cache_dir, hash);
+    if std::fs::read_to_string(tj_unreadable_path(cache_dir, hash))
+        .is_ok_and(|text| text.starts_with(&none_marker_text(song)))
+    {
+        info!("[tj] The TJ video of this song could not be read before; not downloading it again");
+        discard_tj_video(cache_dir, hash);
+        return None;
+    }
     if out.is_file() {
         info!("[tj] Using the cached TJ video {}", out.display());
-        return Some(out);
+        return Some(TjVideo::at(out));
     }
     let none_path = tj_none_path(cache_dir, hash);
     if std::fs::read_to_string(&none_path).is_ok_and(|text| text == none_marker_text(song)) {
@@ -166,7 +236,10 @@ fn find_tj_video(
                 }
                 None => warn!("[tj] The TJ video download left no file"),
             }
-            found
+            found.map(|path| TjVideo {
+                path,
+                video_id: Some(file.video_id).filter(|id| !id.is_empty()),
+            })
         }
         Err(error) if error.code == "tj_not_found" => {
             info!("[tj] No TJ노래방 video: {}", error.message);
@@ -194,9 +267,22 @@ mod tests {
     use super::super::runner::{DownloadedFile, FinderRunner};
     use super::super::types::{DownloadMode, JobError, SongFinderCandidate};
     use super::{
-        TjSong, discard_tj_video, find_tj_video, set_tj_allowed, tj_allowed, tj_cache_files,
-        tj_none_path, tj_video_path,
+        TjSong, TjVideo, discard_tj_video, note_tj_video_unreadable, set_tj_allowed, tj_allowed,
+        tj_cache_files, tj_none_path, tj_unreadable_path, tj_video_path,
     };
+
+    /// The path `super::find_tj_video` answers with.
+    fn find_tj_video(
+        song: &TjSong<'_>,
+        cache_dir: &Path,
+        hash: &str,
+        runner: &dyn FinderRunner,
+        env_ready: bool,
+        should_stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<PathBuf> {
+        super::find_tj_video(song, cache_dir, hash, runner, env_ready, should_stop)
+            .map(|video| video.path)
+    }
 
     #[derive(Debug, Clone, PartialEq)]
     struct Call {
@@ -459,6 +545,7 @@ mod tests {
                 "abc123_tj.mp4",
                 "abc123_tj.mp4.part",
                 "abc123_tj.none",
+                "abc123_tj.unreadable",
                 "abc123_tj.off"
             ]
         );
@@ -483,7 +570,7 @@ mod tests {
 
     /// The TJ files of one song across analyze → realign with AI → realign
     /// with TJ, as `analyzer.rs` drives them (`tj_allowed` gates the lookup,
-    /// `discard_tj_video` runs after a finished analysis).
+    /// `discard_tj_video` runs once the analysis is over).
     #[test]
     fn analyze_then_realign_with_ai_then_with_tj() {
         let dir = TempDir::new("lifecycle");
@@ -561,5 +648,100 @@ mod tests {
         assert!(!video.exists());
         assert!(tj_none_path(&dir.0, "other").exists());
         discard_tj_video(&dir.0, HASH);
+    }
+
+    #[test]
+    fn a_downloaded_video_names_its_id_and_a_cached_one_does_not() {
+        let dir = TempDir::new("video-id");
+        let media = dir.0.join("song.mp3");
+        let runner = MockRunner::new(Ok(()));
+        let downloaded = super::find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never);
+        assert_eq!(
+            downloaded,
+            Some(TjVideo {
+                path: tj_video_path(&dir.0, HASH),
+                video_id: Some("abcdefghijk".into()),
+            })
+        );
+        let cached = super::find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never);
+        assert_eq!(cached.and_then(|video| video.video_id), None);
+    }
+
+    /// A downloaded video the analyzer could not read is dropped and not
+    /// downloaded again by later analyses; "realign with TJ" tries again.
+    #[test]
+    fn an_unreadable_video_is_not_downloaded_again_until_asked() {
+        let dir = TempDir::new("unreadable");
+        let media = dir.0.join("song.mp3");
+        let runner = MockRunner::new(Ok(()));
+        let video = super::find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never)
+            .expect("downloaded");
+
+        note_tj_video_unreadable(
+            &dir.0,
+            HASH,
+            &song(&media),
+            &video,
+            "TjTranscriptError: only 10% of the lyric lines were on screen\nmore",
+        );
+        assert!(
+            !tj_video_path(&dir.0, HASH).exists(),
+            "the video is dropped"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tj_unreadable_path(&dir.0, HASH)).expect("marker"),
+            "아이유\n좋은 날\nabcdefghijk\n\
+             TjTranscriptError: only 10% of the lyric lines were on screen\n"
+        );
+
+        // A later analysis (new tempo, failed retry...) does not download it.
+        assert_eq!(
+            find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never),
+            None
+        );
+        assert_eq!(runner.calls().len(), 1);
+        // Neither does a video left in the cache by an interrupted analysis.
+        std::fs::write(tj_video_path(&dir.0, HASH), b"mp4").expect("left video");
+        assert_eq!(
+            find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never),
+            None
+        );
+        assert!(!tj_video_path(&dir.0, HASH).exists());
+
+        // New tags are a new search.
+        let mut retitled = song(&media);
+        retitled.title = "나쁜 날";
+        assert!(find_tj_video(&retitled, &dir.0, HASH, &runner, true, &never).is_some());
+        assert_eq!(runner.calls().len(), 2);
+        discard_tj_video(&dir.0, HASH);
+
+        // "Realign with TJ" forgets the marker and downloads it again.
+        set_tj_allowed(&dir.0, HASH, true);
+        assert!(!tj_unreadable_path(&dir.0, HASH).exists());
+        assert!(find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never).is_some());
+        assert_eq!(runner.calls().len(), 3);
+    }
+
+    #[test]
+    fn the_songs_own_tj_media_is_never_marked_or_removed() {
+        let dir = TempDir::new("own-media");
+        let media = dir.0.join("song.mp4");
+        std::fs::write(&media, b"mp4").expect("media");
+        let own = TjVideo {
+            path: media.clone(),
+            video_id: None,
+        };
+        note_tj_video_unreadable(&dir.0, HASH, &song(&media), &own, "unreadable");
+        assert!(media.is_file());
+        assert!(!tj_unreadable_path(&dir.0, HASH).exists());
+    }
+
+    #[test]
+    fn discarding_also_drops_a_cut_off_download() {
+        let dir = TempDir::new("discard-part");
+        let part = dir.0.join(format!("{HASH}_tj.mp4.part"));
+        std::fs::write(&part, b"half").expect("part");
+        discard_tj_video(&dir.0, HASH);
+        assert!(!part.exists());
     }
 }

@@ -228,6 +228,7 @@ def run_pipeline(
             return
 
         transcript = None
+        tj_unused: list[str] = []
         if tj_video and lyrics_path:
             instrumental = None
             if not skip_separation:
@@ -236,6 +237,7 @@ def run_pipeline(
                 tj_video, audio_path, lyrics_path,
                 language_override=language_override,
                 sync_audio_path=instrumental,
+                unused=tj_unused,
             )
 
         if transcript is None:
@@ -253,6 +255,9 @@ def run_pipeline(
                 whisper_model=whisper_model,
                 pre_align_cleanup=pre_align_cleanup,
             )
+            if tj_unused:
+                # The app reads this to stop downloading a video it cannot read.
+                transcript["tj_unused"] = tj_unused[0]
         log_vram("phase:after_transcribe_or_align")
 
         transcript["key"] = detected_key

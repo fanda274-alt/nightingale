@@ -273,8 +273,13 @@ def try_tj_transcript(
     *,
     language_override: str | None = None,
     sync_audio_path: str | None = None,
+    unused: list[str] | None = None,
 ) -> dict | None:
-    """:func:`build_tj_transcript`, or ``None`` (with the reason logged) on any failure."""
+    """:func:`build_tj_transcript`, or ``None`` (with the reason logged) on any failure.
+
+    When the video was there but could not be read, the reason is appended to
+    ``unused``: the app then keeps later analyses from downloading it again.
+    """
     if not tj_video or not lyrics_path:
         return None
     if not os.path.isfile(tj_video) or not os.path.isfile(lyrics_path):
@@ -288,6 +293,8 @@ def try_tj_transcript(
         )
     except Exception as e:  # never let the video block analysis
         _log(f"not used ({type(e).__name__}: {e}); aligning the lyrics with AI instead")
+        if unused is not None:
+            unused.append(f"{type(e).__name__}: {e}"[:200])
         progress(55, "TJ video timing not usable; aligning lyrics with AI")
         return None
     progress(90, f"TJ video timing complete: {len(transcript['segments'])} segments")
