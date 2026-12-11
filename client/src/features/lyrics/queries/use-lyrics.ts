@@ -45,6 +45,10 @@ export const useLrclibCandidates = (fileHash: string | null) =>
     queryFn: () => searchLrclibLyrics(requireFileHash(fileHash)),
     enabled: fileHash !== null,
     staleTime: Infinity,
+    // Fails only when LRCLIB cannot be reached, after the app already sent the
+    // search again; three more tries would keep the spinner up for a minute
+    // on a dead connection. Opening the editor again searches again.
+    retry: false,
   });
 
 export const useSidecarLrc = (fileHash: string | null) =>

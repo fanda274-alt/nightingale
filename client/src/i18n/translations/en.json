@@ -268,7 +268,7 @@
   "lyrics.language.selectLanguage2": "Select language",
   "lyrics.lrclib.lineCount.one": "{{count}} line",
   "lyrics.lrclib.lineCount.other": "{{count}} lines",
-  "lyrics.lrclib.loadError": "Failed to load LRCLIB matches",
+  "lyrics.lrclib.loadError": "Failed to load LRCLIB matches. Check the internet connection, then open the lyrics editor again.",
   "lyrics.lrclibMatches.lrcAvailable": "• LRC available",
   "lyrics.lrclibMatches.noLrclibMatchesFoundForThisSong": "No LRCLIB matches found for this song.",
   "lyrics.lrclibMatches.searchingLrclib": "Searching LRCLIB…",

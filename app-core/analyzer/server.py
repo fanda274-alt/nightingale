@@ -140,6 +140,39 @@ def _clip_error(msg):
     return "… (truncated)\n" + msg[-MAX_ERROR_MSG_CHARS:]
 
 
+NETWORK_ERROR_MESSAGE = (
+    "Could not download a model this analysis needs: there is no internet connection. "
+    "Connect to the internet once, then analyze the song again. / "
+    "분석에 필요한 모델을 받지 못했어요(인터넷 연결 없음). "
+    "인터넷에 한 번 연결한 뒤 다시 분석해 주세요."
+)
+"""Lead line for a failure to download a model (first use of a model with no
+internet, e.g. in a car): the bare traceback ends in an English library error
+such as ``LocalEntryNotFoundError`` that does not say what to do."""
+
+# Class names (anywhere in the exception's MRO) of the errors that
+# huggingface_hub, requests/urllib3, urllib and sockets raise when the network
+# is down or too slow. Names, so no library has to be imported to check.
+_NETWORK_ERROR_NAMES = frozenset({
+    "ConnectionError",  # builtin (resets, refused) and requests'
+    "TimeoutError", "timeout", "gaierror", "URLError",
+    "ConnectTimeout", "ReadTimeout", "MaxRetryError", "NewConnectionError",
+    "NameResolutionError", "ProtocolError",
+    "LocalEntryNotFoundError", "OfflineModeIsEnabled",
+})
+
+
+def is_network_error(err):
+    """Whether ``err`` (or an exception it was raised from) is a network failure."""
+    seen = set()
+    while err is not None and id(err) not in seen:
+        seen.add(id(err))
+        if any(cls.__name__ in _NETWORK_ERROR_NAMES for cls in type(err).__mro__):
+            return True
+        err = err.__cause__ or err.__context__
+    return False
+
+
 def _error_payload(err, device, trace):
     """The ``error`` message for a failed song.
 
@@ -160,6 +193,8 @@ def _error_payload(err, device, trace):
         # The app shows this text as the failure reason; lead with a
         # readable line instead of a traceback.
         msg = str(err) + "\n\n" + msg
+    elif kind == "generic" and is_network_error(err):
+        msg = NETWORK_ERROR_MESSAGE + "\n\n" + msg
     return {"type": "error", "kind": kind, "msg": msg}
 
 

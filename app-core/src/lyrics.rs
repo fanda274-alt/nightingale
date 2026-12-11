@@ -124,6 +124,10 @@ struct LrclibResults {
     /// asking (see `lyrics_search::auto_pick_ok`).
     auto_pick: Option<usize>,
     others: Vec<LrclibCandidate>,
+    /// A search could not be sent or answered (no connection, timeout), so
+    /// the lookup stopped early: empty results then do not mean LRCLIB has
+    /// no lyrics for the song.
+    failed: bool,
 }
 
 /// Each LRCLIB request may take this long before it is given up.
@@ -223,11 +227,30 @@ fn with_lines(mut r: LrclibCandidate) -> Option<LrclibCandidate> {
 }
 
 fn lrclib_results(song: &Song) -> LrclibResults {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(LRCLIB_REQUEST_TIMEOUT))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    lrclib_results_with(
+        song,
+        |params| lrclib_search_once(&agent, params),
+        LRCLIB_RETRY_PAUSE,
+    )
+}
+
+/// [`lrclib_results`] with `search` sending one LRCLIB search
+/// ([`lrclib_search_once`]) and `retry_pause` before its one repeat.
+fn lrclib_results_with(
+    song: &Song,
+    mut search: impl FnMut(&[(&'static str, String)]) -> Result<Vec<LrclibCandidate>, bool>,
+    retry_pause: std::time::Duration,
+) -> LrclibResults {
     let query = SongQuery::new(&song.title, &song.artist, &song.album, song.duration_secs);
     let mut results = LrclibResults {
         matches: Vec::new(),
         auto_pick: None,
         others: Vec::new(),
+        failed: false,
     };
     if !query.is_searchable() {
         return results;
@@ -238,10 +261,6 @@ fn lrclib_results(song: &Song) -> LrclibResults {
         song.title, song.artist, song.duration_secs, song.album, query.titles, query.artists
     );
 
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(LRCLIB_REQUEST_TIMEOUT))
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
     let started = std::time::Instant::now();
     let mut seen = HashSet::new();
     let mut scored: Vec<(i64, bool, LrclibCandidate)> = Vec::new();
@@ -253,24 +272,31 @@ fn lrclib_results(song: &Song) -> LrclibResults {
     for params in lyrics_search::search_plan(&query) {
         if started.elapsed() >= LRCLIB_LOOKUP_BUDGET {
             warn!("[lrclib] Lookup took too long; giving up on the remaining searches");
+            results.failed = true;
             break;
         }
-        let found = match lrclib_search_once(&agent, &params) {
+        let found = match search(&params) {
             Ok(found) => found,
             Err(true)
                 if !retried
-                    && started.elapsed() + LRCLIB_RETRY_PAUSE + LRCLIB_REQUEST_TIMEOUT
+                    && started.elapsed() + retry_pause + LRCLIB_REQUEST_TIMEOUT
                         <= LRCLIB_LOOKUP_BUDGET =>
             {
                 retried = true;
-                std::thread::sleep(LRCLIB_RETRY_PAUSE);
+                std::thread::sleep(retry_pause);
                 info!("[lrclib] Sending the search again");
-                match lrclib_search_once(&agent, &params) {
+                match search(&params) {
                     Ok(found) => found,
-                    Err(_) => break,
+                    Err(_) => {
+                        results.failed = true;
+                        break;
+                    }
                 }
             }
-            Err(_) => break,
+            Err(_) => {
+                results.failed = true;
+                break;
+            }
         };
         info!(
             "[lrclib] Search {params:?} returned {} results",
@@ -355,19 +381,29 @@ pub(crate) fn lrclib_typed_song_length(query: &str) -> Result<Option<f64>, ()> {
 
 /// Every LRCLIB result with lyrics for the song, the ones that are this song
 /// first. The lyrics editor lists them all; the analyzer only takes a match.
-pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
+/// `Err` when LRCLIB could not be asked (no connection, timeout) and nothing
+/// was found, so the editor says so instead of "no lyrics for this song".
+pub(crate) fn lrclib_candidates(song: &Song) -> Result<Vec<LrclibCandidate>, String> {
+    candidates_of(lrclib_results(song))
+}
+
+fn candidates_of(results: LrclibResults) -> Result<Vec<LrclibCandidate>, String> {
     let LrclibResults {
         mut matches,
         others,
+        failed,
         ..
-    } = lrclib_results(song);
+    } = results;
     matches.extend(others);
-    matches
+    if failed && matches.is_empty() {
+        return Err("Could not reach LRCLIB (no internet connection?)".to_string());
+    }
+    Ok(matches)
 }
 
-pub fn search_lrclib_for_hash(file_hash: &str) -> Vec<LrclibCandidate> {
+pub fn search_lrclib_for_hash(file_hash: &str) -> Result<Vec<LrclibCandidate>, String> {
     let Some(song) = library_db::load_song_by_hash(file_hash).ok().flatten() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     lrclib_candidates(&song)
 }
@@ -1068,5 +1104,77 @@ mod lrclib_json_tests {
         assert_eq!(with[0].track_name, "좋은 날");
         assert_eq!(with[0].lines, vec!["어쩜 이렇게 하늘은", "더 파란 건지"]);
         assert!(with[0].synced_lyrics.is_some());
+    }
+}
+
+#[cfg(test)]
+mod lrclib_offline_tests {
+    use std::time::Duration;
+
+    use super::{LrclibCandidate, candidates_of, lrclib_results_with};
+    use crate::song::Song;
+
+    fn song() -> Song {
+        serde_json::from_value(serde_json::json!({
+            "path": "/music/좋은 날.mp3",
+            "file_hash": "offline",
+            "title": "좋은 날",
+            "artist": "아이유",
+            "album": "Real",
+            "duration_secs": 233.0,
+            "album_art_path": null,
+            "is_analyzed": false,
+            "language": null,
+            "is_video": false,
+        }))
+        .expect("song")
+    }
+
+    fn found() -> Vec<LrclibCandidate> {
+        serde_json::from_str(
+            r#"[{"id": 12, "trackName": "좋은 날", "artistName": "아이유",
+                 "albumName": "Real", "duration": 233,
+                 "plainLyrics": "어쩜 이렇게 하늘은\n더 파란 건지"}]"#,
+        )
+        .expect("answer")
+    }
+
+    #[test]
+    fn no_connection_is_not_reported_as_no_lyrics() {
+        let mut calls = 0;
+        let results = lrclib_results_with(
+            &song(),
+            |_| {
+                calls += 1;
+                Err(true)
+            },
+            Duration::ZERO,
+        );
+        // Sent once more, then the remaining searches are not tried.
+        assert_eq!(calls, 2);
+        assert!(results.failed);
+        assert!(candidates_of(results).is_err());
+    }
+
+    #[test]
+    fn a_lookup_that_got_answers_is_not_an_error() {
+        let results = lrclib_results_with(&song(), |_| Ok(Vec::new()), Duration::ZERO);
+        assert!(!results.failed);
+        assert_eq!(candidates_of(results).expect("answered").len(), 0);
+
+        // Found before the connection dropped: show what was found.
+        let mut first = true;
+        let results = lrclib_results_with(
+            &song(),
+            |_| {
+                if std::mem::take(&mut first) {
+                    Ok(found())
+                } else {
+                    Err(false)
+                }
+            },
+            Duration::ZERO,
+        );
+        assert_eq!(candidates_of(results).expect("partial").len(), 1);
     }
 }

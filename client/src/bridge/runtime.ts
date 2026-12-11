@@ -76,6 +76,42 @@ let socket: WebSocket | null = null;
 let connecting: Promise<WebSocket> | null = null;
 const wsListeners = new Map<string, Set<WsListener>>();
 
+// A phone on the car's Wi-Fi or hotspot loses the socket whenever the signal
+// drops or the screen locks. Nothing reopened it, so the remote stopped
+// getting any event (progress, queue) until the page was reloaded: reopen it
+// while something listens, waiting longer after each failed try.
+const RECONNECT_MIN_MS = 1000;
+const RECONNECT_MAX_MS = 15_000;
+let reconnectDelay = RECONNECT_MIN_MS;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+/** A socket closed or failed to open, so the next one to open is a reconnect. */
+let dropped = false;
+const reconnectListeners = new Set<() => void>();
+
+const scheduleReconnect = (): void => {
+  if (reconnectTimer !== null || socket !== null || connecting !== null || wsListeners.size === 0) {
+    return;
+  }
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    // A failed try closes its socket, which schedules the next one.
+    ensureSocket().catch(() => undefined);
+  }, reconnectDelay);
+  reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
+};
+
+/**
+ * Calls `fn` each time the web transport's event socket opens again after it
+ * was lost: events sent meanwhile are gone, so state should be read again.
+ * Never fires under Tauri.
+ */
+export const onEventsReconnected = (fn: () => void): (() => void) => {
+  reconnectListeners.add(fn);
+  return () => {
+    reconnectListeners.delete(fn);
+  };
+};
+
 const wsUrl = (): string => {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
 
@@ -135,30 +171,60 @@ const ensureSocket = (): Promise<WebSocket> => {
     return connecting;
   }
 
-  connecting = new Promise((resolve, reject) => {
+  const attempt = new Promise<WebSocket>((resolve, reject) => {
     const next = new WebSocket(wsUrl());
+    let opened = false;
+    const failed = (error: unknown): void => {
+      if (connecting === attempt) {
+        connecting = null;
+      }
+      reject(error);
+    };
 
     next.addEventListener('open', () => {
+      opened = true;
       socket = next;
-      connecting = null;
+      if (connecting === attempt) {
+        connecting = null;
+      }
+      reconnectDelay = RECONNECT_MIN_MS;
       resolve(next);
+      if (dropped) {
+        dropped = false;
+        for (const fn of reconnectListeners) {
+          try {
+            fn();
+          } catch {
+            // One listener must not keep the others from running.
+          }
+        }
+      }
     });
 
     next.addEventListener('error', (error) => {
-      connecting = null;
-      reject(error);
+      if (!opened) {
+        failed(error);
+      }
     });
 
     next.addEventListener('close', () => {
       if (socket === next) {
         socket = null;
       }
+      // Lost or never opened: either way events may have been missed.
+      dropped = true;
+      if (!opened) {
+        // Settle a try that closed without an 'error' event too.
+        failed(new Error('event socket closed'));
+      }
+      scheduleReconnect();
     });
 
     next.addEventListener('message', dispatchWsMessage);
   });
+  connecting = attempt;
 
-  return connecting;
+  return attempt;
 };
 
 const webListen = async (event: string, cb: EventCallback<unknown>): Promise<UnlistenFn> => {
@@ -185,6 +251,8 @@ const webListen = async (event: string, cb: EventCallback<unknown>): Promise<Unl
   const wrapped: WsListener = (payload) => cb({ payload });
 
   subscribers.add(wrapped);
+  // The socket could not be opened above: keep trying now that someone listens.
+  scheduleReconnect();
 
   return () => {
     const set = wsListeners.get(event);

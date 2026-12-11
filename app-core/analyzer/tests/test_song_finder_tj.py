@@ -335,6 +335,31 @@ class KaraokeSearchFallbackTest(unittest.TestCase):
             m = sf.find_tj_video("좋은날", "아이유", 240.0, sf.Tools(None, None), print)
         self.assertTrue(m.candidate.id.startswith("w2"))
 
+    def find(self, channel, wide):
+        fake = types.ModuleType("yt_dlp")
+        fake.YoutubeDL = SearchYoutubeDL
+        SearchYoutubeDL.channel, SearchYoutubeDL.wide, SearchYoutubeDL.urls = channel, wide, []
+        with stubbed({"yt_dlp": fake}), mock.patch.object(sys, "stderr", io.StringIO()):
+            return sf.find_tj_video("좋은날", "아이유", 240.0, sf.Tools(None, None), print)
+
+    def test_a_search_cut_off_by_the_network_is_not_a_missing_video(self):
+        # "Not found" is remembered by the app for good; a weak Wi-Fi that cut
+        # off one of the searches must leave the song to be looked up again.
+        offline = RuntimeError("Unable to download API page: <urlopen error [Errno 11001] getaddrinfo failed>")
+        other_song = [entry("o1", tj_title("너랑나", "아이유"))]
+        for channel, wide in ((other_song, offline), (offline, other_song), (offline, [])):
+            with self.assertRaises(RuntimeError) as ctx:
+                self.find(channel, wide)
+            self.assertEqual(sf.classify_error(str(ctx.exception)), "network")
+        with self.assertRaises(RuntimeError):
+            self.find(other_song, RuntimeError("HTTP Error 429: Too Many Requests"))
+
+    def test_both_searches_answering_without_the_song_is_not_found(self):
+        other_song = [entry("o1", tj_title("너랑나", "아이유"))]
+        self.assertIsNone(self.find(other_song, []))
+        # A failure that sending again will not fix does not hold "not found" back.
+        self.assertIsNone(self.find(RuntimeError("Unsupported URL: tj channel"), other_song))
+
     def test_a_matching_channel_result_needs_no_wide_search(self):
         channel = [entry("o1", tj_title("좋은 날", "아이유")), entry("o2", tj_title("너랑나", "아이유"))]
         cands = self.search("좋은날 아이유", channel, RuntimeError("must not search wide"))
