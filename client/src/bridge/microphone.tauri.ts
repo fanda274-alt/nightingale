@@ -19,6 +19,14 @@ const enqueue = <T>(op: () => Promise<T>): Promise<T> => {
   return next;
 };
 
+/**
+ * Captures this webview started and has not stopped. A session playback window
+ * is destroyed without unmounting React, so the hooks' stop never runs there;
+ * the window stops these on its way out instead of leaving the device open
+ * (and Rust sending frames to a dead channel) until the next song.
+ */
+const openCaptures = new Set<string>();
+
 const listDevices = (combineChannels: boolean): Promise<MicrophoneInfo[]> =>
   invoke<MicrophoneInfo[]>('list_microphones', { combineChannels });
 
@@ -36,17 +44,27 @@ const startCapture = (
      */
     const channel = createChannel<MicSampleFrame>();
     channel.onmessage = (frame) => dispatchMicFrame(captureId, frame);
-    return await invoke<string>('start_mic_capture', {
+    const name = await invoke<string>('start_mic_capture', {
       captureId,
       preferred,
       options,
       onSamples: channel,
     });
+    openCaptures.add(captureId);
+    return name;
   });
 
 const stopCapture = (captureId: string): Promise<void> =>
   enqueue(async () => {
+    openCaptures.delete(captureId);
     await invoke('stop_mic_capture', { captureId });
+  });
+
+export const stopAllTauriCaptures = (): Promise<void> =>
+  enqueue(async () => {
+    const ids = [...openCaptures];
+    openCaptures.clear();
+    await Promise.allSettled(ids.map((captureId) => invoke('stop_mic_capture', { captureId })));
   });
 
 const setMonitoring = (captureId: string, enabled: boolean): Promise<void> =>

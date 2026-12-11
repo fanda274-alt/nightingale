@@ -9,6 +9,7 @@ import {
   type PlaybackSession,
   type PlaybackTarget,
 } from '@/bridge/playback-session';
+import { withPlaybackId } from '@/features/playback/lib/playback-id';
 import { t } from '@/i18n';
 import { useConfig } from '@/shared/config/use-config';
 
@@ -26,7 +27,8 @@ export function usePlaybackLauncher() {
   }, [sessionMode]);
 
   const launch = useCallback(
-    async (session: PlaybackSession, target: PlaybackTarget): Promise<void> => {
+    async (launched: PlaybackSession, target: PlaybackTarget): Promise<void> => {
+      const session = withPlaybackId(launched);
       try {
         if (!sessionMode) {
           await navigate('/playback', { replace: session.queuePlayback, state: session });

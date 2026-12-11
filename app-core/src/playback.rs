@@ -768,6 +768,14 @@ pub fn ensure_mp3_stems(file_hash: &str) -> Result<(), NightingaleError> {
     Ok(())
 }
 
+/// The stems a new key is pitched from. The client's `pitch_ratio` is the
+/// shift from the song's detected key (`calculateKeyShift(song.key, offset)`),
+/// so it has to be applied to the original-key stems: pitching an already
+/// shifted override key by it played the song at the sum of both offsets.
+fn key_shift_source(song: &Song) -> Option<String> {
+    song.key.clone().or_else(|| song.override_key.clone())
+}
+
 pub fn shift_key(
     file_hash: &str,
     key: &str,
@@ -837,10 +845,7 @@ pub fn shift_key(
     };
 
     if !canonical_target_exists && !target_is_original_key {
-        let source_key = song
-            .override_key
-            .clone()
-            .or(song.key.clone())
+        let source_key = key_shift_source(&song)
             .ok_or_else(|| NightingaleError::Other("No source key available".into()))?;
         let (source_inst, source_voc) =
             resolve_canonical_stems_for_key(&cache, file_hash, &song, &source_key)?;
@@ -1409,6 +1414,24 @@ mod tests {
         assert_eq!(std::fs::read(&dest).expect("saved").len(), 300);
         assert!(!dir.join("1.mp4.part").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn key_shift_pitches_from_the_original_key_not_the_current_override() {
+        let song = |key: &str, override_key: &str| -> Song {
+            serde_json::from_value(serde_json::json!({
+                "path": "/m/a.mp3", "file_hash": "a", "title": "T", "artist": "",
+                "album": "", "duration_secs": 1.0, "album_art_path": null,
+                "is_analyzed": true, "language": null, "is_video": false,
+                "key": if key.is_empty() { Value::Null } else { Value::from(key) },
+                "override_key": override_key, "key_offset": 2,
+            }))
+            .expect("song")
+        };
+        // The client asks for +4 from C (ratio 2^(4/12)); pitching the D
+        // stems by that ratio would play F#.
+        assert_eq!(key_shift_source(&song("C", "D")).as_deref(), Some("C"));
+        assert_eq!(key_shift_source(&song("", "D")).as_deref(), Some("D"));
     }
 
     #[test]
