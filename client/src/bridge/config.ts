@@ -2,6 +2,7 @@ import type { AnalysisDefaults } from '@/types/AnalysisDefaults';
 import type { AppConfig } from '@/types/AppConfig';
 import type { LightAnalysisSuggestion } from '@/types/LightAnalysisSuggestion';
 
+import { createConfigSaveQueue } from './config-save-queue';
 import { updateMicMonitorGain } from './microphone';
 import { invoke } from './runtime';
 
@@ -13,16 +14,9 @@ export function getPreloadedConfig(): AppConfig | undefined {
   return window.__NIGHTINGALE_APP_CONFIG__;
 }
 
-export const loadConfig = async (): Promise<AppConfig> => {
-  return await invoke<AppConfig>('load_config');
-};
-
-/**
- * Saves only the fields in `changes`. The backend applies them to the config
- * as stored, so a page holding an older copy can't undo what setup, the
- * library or another window saved in the meantime.
- */
-export const saveConfig = async (changes: Partial<AppConfig>): Promise<AppConfig> => {
+// One save in flight per window, the rest merged into the next: saves then
+// reach the backend in the order this window made them.
+const saveQueue = createConfigSaveQueue<AppConfig>(async (changes) => {
   const saved = await invoke<AppConfig>('save_config', { changes });
 
   if (saved.mic_monitor_gain !== null) {
@@ -30,6 +24,22 @@ export const saveConfig = async (changes: Partial<AppConfig>): Promise<AppConfig
   }
 
   return saved;
+});
+
+/** Includes this window's saves not yet answered, so a refetch can't show an older value. */
+export const loadConfig = async (): Promise<AppConfig> => {
+  const loaded = await invoke<AppConfig>('load_config');
+  return { ...loaded, ...saveQueue.unsettled() };
+};
+
+/**
+ * Saves only the fields in `changes`. The backend applies them to the config
+ * as stored, so a page holding an older copy can't undo what setup, the
+ * library or another window saved in the meantime. Saves go out one at a
+ * time in the order made (see `createConfigSaveQueue`).
+ */
+export const saveConfig = async (changes: Partial<AppConfig>): Promise<AppConfig> => {
+  return await saveQueue.save(changes);
 };
 
 export const analyzerSetupRefreshNeeded = async (): Promise<boolean> => {
