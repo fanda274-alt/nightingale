@@ -10,8 +10,11 @@ its window, would time the whole song wrong without any sign of failure.
 
 :func:`fit_line_windows` compares where the LRC says lines are sung with where
 the vocal stem actually sounds, finds the shift (and small tempo difference)
-that lines them up, checks that the fit holds in every part of the song, and
-returns the corrected windows -- or ``None`` when the LRC doesn't fit, so the
+that lines them up, checks that the fit holds in every part of the song (no
+run of lines before or after any cut fits clearly better at another shift: an
+LRC of another cut or another song fails this; a correct LRC of a song built on
+a bar grid, which fits almost as well one bar off, does not), and returns the
+corrected windows -- or ``None`` when the LRC doesn't fit, so the
 caller aligns the song without windows instead.
 
 Only numpy is used; the work is a few hundred dot products over a 0.1 s grid.
@@ -21,9 +24,10 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 
 # Coarse grid for the search (s). Fine enough for the window placement, which
 # only needs to be right to a few tenths of a second (windows are padded).
@@ -34,28 +38,42 @@ MAX_SHIFT_SECONDS = 25.0
 SCALES = tuple(round(1.0 + 0.0025 * k, 4) for k in range(-12, 13))
 # Below this correlation the LRC pattern does not describe these vocals.
 MIN_FIT_R = 0.35
-# The best fit must also stand out from the fits at other shifts: its distance
-# above their median, in standard deviations. A shifted or re-timed LRC needs
-# MIN_PEAK_Z; the LRC as written (the usual case, since the lyrics search
-# already matched title, artist and length) only MIN_PEAK_Z_AS_IS.
-MIN_PEAK_Z = 3.5
-MIN_PEAK_Z_AS_IS = 2.5
 # A shift/tempo change is applied only when it fits clearly better than the
-# LRC as written; otherwise the LRC is kept as it is.
+# LRC as written (moved at most NEAR_AS_IS_EARLY_SECONDS earlier, for stamps
+# tapped late, or NEAR_AS_IS_LATE_SECONDS later); otherwise the
+# LRC is kept as it is.
 MIN_GAIN_R = 0.03
-# Another fit this close to the best, but more than AMBIGUOUS_SECONDS away,
-# makes the best one ambiguous (e.g. a shift by one repeated phrase).
+NEAR_AS_IS_EARLY_SECONDS = 0.6
+NEAR_AS_IS_LATE_SECONDS = 0.2
+# A larger shift or a tempo change must stand out from the fits at all other
+# shifts (distance above their median in standard deviations)...
+MIN_PEAK_Z = 3.5
+# ...and beat every fit more than AMBIGUOUS_SECONDS away by AMBIGUITY_R...
 AMBIGUITY_R = 0.03
 AMBIGUOUS_SECONDS = 2.0
-# Each part of the song must agree with the global fit to within this (s)...
-SECTION_TOLERANCE_SECONDS = 1.0
-# ...searched this far around it (s)...
-SECTION_SEARCH_SECONDS = 4.0
-# ...and only counts as disagreeing when its own best fit beats the global one
-# by this much (a part with little vocal structure has no clear best).
-SECTION_GAIN_R = 0.1
+# ...and every run of SECTION_LINES lines must agree with it: its own best
+# shift within SECTION_SEARCH_SECONDS may be more than SECTION_TOLERANCE_SECONDS
+# away only if it beats the global one by less than SECTION_GAIN_R. (Noisy in a
+# run of near-continuous lines, so not asked of the LRC as written.)
 SECTION_LINES = 8
 MAX_SECTIONS = 8
+SECTION_TOLERANCE_SECONDS = 1.0
+SECTION_SEARCH_SECONDS = 4.0
+SECTION_GAIN_R = 0.1
+# Every part of the song must agree with the global fit. A part is the lines
+# before or after a cut (at least PART_LINES lines): an LRC of another cut of
+# the song (an extra or missing intro, verse, dance break) fits one part at one
+# shift and the rest at another, and so does an LRC of another song. The part's
+# own best shift, more than PART_TOLERANCE_SECONDS from the global one (and up
+# to PART_SEARCH_SECONDS away), may beat the global one by at most
+# PART_GAIN_R * sqrt(PART_LINES / lines in the part): a short part's
+# correlation is noisier, a long part's disagreement is real.
+PART_LINES = 8
+PART_TOLERANCE_SECONDS = 0.7
+PART_GAIN_R = 0.05
+# A part's own shift is searched this far either side of the global one (an
+# extra 8-bar break in a ballad is longer than MAX_SHIFT_SECONDS).
+PART_SEARCH_SECONDS = 40.0
 # A line is roughly this long per sung syllable, for the expected-voice mask.
 SECONDS_PER_UNIT = 0.3
 MIN_SUNG_SECONDS = 0.6
@@ -79,7 +97,11 @@ class LrcFit:
     shift: float = 0.0
     r: float = 0.0
     reason: str = ""
-    section_shifts: list[float] = field(default_factory=list)
+    # The worst disagreeing part: its gain over the global fit, its own best
+    # shift (s, relative to the global one) and its line count.
+    part_gain: float = 0.0
+    part_shift: float = 0.0
+    part_lines: int = 0
 
 
 _HANGUL = re.compile(r"[가-힣]")
@@ -130,6 +152,39 @@ def _r_at(x: np.ndarray, a: np.ndarray, lag: int, lo: int, hi: int) -> float:
     return _pearson(x[i0:i1], a[i0 + lag:i1 + lag])
 
 
+def _r_curve(x: np.ndarray, a: np.ndarray, lags: np.ndarray, lo: int, hi: int) -> np.ndarray:
+    """:func:`_r_at` for every lag in ``lags`` at once (same values)."""
+    n = hi - lo
+    lags = np.asarray(lags, dtype=np.int64)
+    out = np.full(len(lags), -1.0)
+    if n < 10 or len(lags) == 0:
+        return out
+    i0 = np.maximum(lo, -lags)
+    i1 = np.minimum(hi, len(a) - lags)
+    ok = ((i1 - i0) >= 0.9 * n) & ((i1 - i0) >= 10)
+    if not ok.any():
+        return out
+    lags, i0, i1 = lags[ok], i0[ok], i1[ok]
+    # Audio zero-padded on both sides: frames outside it add nothing to the
+    # cross term, so the sum over the whole region is the sum over the overlap.
+    pad = int(np.abs(lags).max()) + 1
+    ap = np.concatenate([np.zeros(pad), a, np.zeros(pad + hi)])
+    sxa = sliding_window_view(ap, n)[lo + lags + pad] @ x[lo:hi]
+    cx, cx2 = np.concatenate([[0.0], np.cumsum(x)]), np.concatenate([[0.0], np.cumsum(x * x)])
+    ca, ca2 = np.concatenate([[0.0], np.cumsum(a)]), np.concatenate([[0.0], np.cumsum(a * a)])
+    m = (i1 - i0).astype(np.float64)
+    sx, sxx = cx[i1] - cx[i0], cx2[i1] - cx2[i0]
+    sa, saa = ca[i1 + lags] - ca[i0 + lags], ca2[i1 + lags] - ca2[i0 + lags]
+    vx = sxx / m - (sx / m) ** 2
+    va = saa / m - (sa / m) ** 2
+    cov = sxa / m - sx * sa / (m * m)
+    good = (vx > 1e-18) & (va > 1e-18)
+    r = np.zeros(len(lags))
+    r[good] = cov[good] / np.sqrt(vx[good] * va[good])
+    out[ok] = r
+    return out
+
+
 def _downsample(active: np.ndarray, hop: float, fit_hop: float) -> np.ndarray:
     step = max(1, int(round(fit_hop / hop)))
     usable = (len(active) // step) * step
@@ -167,76 +222,66 @@ def fit_line_windows(
         return lo, hi
 
     # Coarse search over tempo and shift.
+    lags = np.arange(-max_lag, max_lag + 1)
     best = (-2.0, 1.0, 0)
-    scored: dict[float, tuple[np.ndarray, np.ndarray]] = {}
+    scored: dict[float, np.ndarray] = {}
     for scale in SCALES:
         lo, hi = region(scale)
         x = _expected_voice(windows, units, scale, hi + 1, FIT_HOP)
-        lags = np.arange(-max_lag, max_lag + 1)
-        rs = np.array([_r_at(x, a, int(k), lo, hi) for k in lags])
-        scored[scale] = (lags, rs)
+        rs = _r_curve(x, a, lags, lo, hi)
+        scored[scale] = rs
         k = int(np.argmax(rs))
         if rs[k] > best[0]:
             best = (float(rs[k]), scale, int(lags[k]))
 
     r_best, scale, lag = best
-    lags1, rs1 = scored[1.0]
-    r_identity = float(rs1[max_lag])
+    # The LRC as written, give or take the lag of hand-tapped stamps, is the
+    # usual case (the lyrics search already matched title, artist and length).
+    near = (lags * FIT_HOP >= -NEAR_AS_IS_EARLY_SECONDS - 1e-9) & (lags * FIT_HOP <= NEAR_AS_IS_LATE_SECONDS + 1e-9)
+    k_near = int(np.argmax(np.where(near, scored[1.0], -2.0)))
+    r_near, lag_near = float(scored[1.0][k_near]), int(lags[k_near])
 
-    if r_best < MIN_FIT_R:
+    if r_near >= r_best - MIN_GAIN_R and r_near >= MIN_FIT_R:
+        scale, lag, r_fit = 1.0, lag_near, r_near
+    elif r_best < MIN_FIT_R:
         return LrcFit(None, r=r_best, reason=f"line timings don't follow the vocals (r={r_best:.2f})")
-
-    lags_s, rs_s = scored[scale]
-    far = np.abs(lags_s - lag) * FIT_HOP > AMBIGUOUS_SECONDS
-    ambiguous = bool(far.any() and rs_s[far].max() >= r_best - AMBIGUITY_R)
-
-    valid = rs_s[rs_s > -1.0]
-    spread = float(valid.std()) if valid.size > 2 else 0.0
-    z_best = (r_best - float(np.median(valid))) / spread if spread > 1e-9 else 0.0
-    if r_identity >= r_best - MIN_GAIN_R and r_identity >= MIN_FIT_R:
-        valid1 = rs1[rs1 > -1.0]
-        spread1 = float(valid1.std()) if valid1.size > 2 else 0.0
-        z_identity = (r_identity - float(np.median(valid1))) / spread1 if spread1 > 1e-9 else 0.0
-        if z_identity < MIN_PEAK_Z_AS_IS:
-            return LrcFit(None, r=r_identity, reason=f"line timings barely fit the vocals (z={z_identity:.1f})")
-        scale, lag, r_fit = 1.0, 0, r_identity
-    elif ambiguous:
-        return LrcFit(None, r=r_best, reason="line timings fit the vocals at several shifts")
-    elif z_best < MIN_PEAK_Z:
-        return LrcFit(None, r=r_best, reason=f"no clear shift fits the vocals (z={z_best:.1f})")
     else:
+        # Moving or re-timing the LRC needs more: the fit must stand out from
+        # the fits at all other shifts, and clearly beat those far from it (in
+        # a song built on a bar grid a shift by whole bars fits almost as well,
+        # and a tempo change can absorb an extra bar or two).
+        rs_s = scored[scale]
+        far = np.abs(lags - lag) * FIT_HOP > AMBIGUOUS_SECONDS
+        if far.any() and rs_s[far].max() >= r_best - AMBIGUITY_R:
+            return LrcFit(None, r=r_best, reason="line timings fit the vocals at several shifts")
+        valid = rs_s[rs_s > -1.0]
+        spread = float(valid.std()) if valid.size > 2 else 0.0
+        z_best = (r_best - float(np.median(valid))) / spread if spread > 1e-9 else 0.0
+        if z_best < MIN_PEAK_Z:
+            return LrcFit(None, r=r_best, reason=f"no clear shift fits the vocals (z={z_best:.1f})")
+        off = _section_off(windows, units, a, scale, lag)
+        if off is not None:
+            return LrcFit(
+                None, scale=scale, shift=lag * FIT_HOP, r=r_best,
+                reason=f"part of the song is off by {off:+.1f}s from the rest (another version of the song)",
+            )
         r_fit = r_best
     shift = lag * FIT_HOP
 
     # Every part of the song must agree with the global fit; an LRC from a cut
     # with an extra or missing part fits at one shift early and another later.
-    order = sorted(range(len(windows)), key=lambda i: windows[i][0])
-    n_sections = min(MAX_SECTIONS, len(order) // SECTION_LINES)
     lo_all, hi_all = region(scale)
-    x = _expected_voice(windows, units, scale, hi_all + 1, FIT_HOP)
-    span = int(SECTION_SEARCH_SECONDS / FIT_HOP)
-    section_shifts: list[float] = []
-    for part in np.array_split(np.array(order), max(1, n_sections)) if n_sections >= 2 else []:
-        s0 = min(windows[i][0] for i in part)
-        s1 = max(windows[i][1] for i in part)
-        lo = max(0, int((s0 - 2.0) * scale / FIT_HOP))
-        hi = min(len(x), int(math.ceil((s1 + 1.0) * scale / FIT_HOP)))
-        # Compare every shift on the same frames: those inside the audio at all of them.
-        lo, hi = max(lo, span - lag), min(hi, len(a) - lag - span)
-        if hi - lo < int(5.0 / FIT_HOP):
-            continue
-        local = [(_r_at(x, a, lag + d, lo, hi), d) for d in range(-span, span + 1)]
-        r_here = _r_at(x, a, lag, lo, hi)
-        r_local, d_best = max(local)
-        section_shifts.append(round(shift + d_best * FIT_HOP, 2))
-        if abs(d_best) * FIT_HOP > SECTION_TOLERANCE_SECONDS and r_local - r_here > SECTION_GAIN_R:
-            return LrcFit(
-                None, scale=scale, shift=shift, r=r_fit, section_shifts=section_shifts,
-                reason=(
-                    f"part of the song is off by {d_best * FIT_HOP:+.1f}s from the rest "
-                    "(another version of the song)"
-                ),
-            )
+    part_lags = lag + np.arange(-int(PART_SEARCH_SECONDS / FIT_HOP), int(PART_SEARCH_SECONDS / FIT_HOP) + 1)
+    part_gain, part_d, part_lines = _worst_part(windows, units, a, scale, lag, part_lags, hi_all)
+    if part_gain > PART_GAIN_R:
+        return LrcFit(
+            None, scale=scale, shift=shift, r=r_fit,
+            part_gain=part_gain, part_shift=part_d * FIT_HOP, part_lines=part_lines,
+            reason=(
+                f"part of the song ({part_lines} lines) fits {part_d * FIT_HOP:+.1f}s off the rest "
+                "(another version of the song)"
+            ),
+        )
 
     shift = _refine_shift(windows, units, np.asarray(active), hop, scale, shift, lo_all, hi_all)
 
@@ -255,7 +300,74 @@ def fit_line_windows(
             None, scale=scale, shift=shift, r=r_fit,
             reason=f"{dropped} of {len(windows)} lines fall outside the audio",
         )
-    return LrcFit(fitted, scale=scale, shift=round(shift, 3), r=r_fit, section_shifts=section_shifts)
+    return LrcFit(
+        fitted, scale=scale, shift=round(shift, 3), r=r_fit,
+        part_gain=part_gain, part_shift=part_d * FIT_HOP, part_lines=part_lines,
+    )
+
+
+def _section_off(
+    windows: list[tuple[float, float]], units: list[int], a: np.ndarray, scale: float, lag: int,
+) -> float | None:
+    """How far (s) a run of lines is off from a moved or re-timed fit, if any is."""
+    order = sorted(range(len(windows)), key=lambda i: windows[i][0])
+    n_sections = min(MAX_SECTIONS, len(order) // SECTION_LINES)
+    if n_sections < 2:
+        return None
+    hi_all = int(math.ceil((max(e for _, e in windows) + 1.0) * scale / FIT_HOP))
+    x = _expected_voice(windows, units, scale, hi_all + 1, FIT_HOP)
+    span = int(SECTION_SEARCH_SECONDS / FIT_HOP)
+    ds = np.arange(-span, span + 1)
+    for part in np.array_split(np.array(order), n_sections):
+        s0 = min(windows[i][0] for i in part)
+        s1 = max(windows[i][1] for i in part)
+        lo = max(0, int((s0 - 2.0) * scale / FIT_HOP))
+        hi = min(len(x), int(math.ceil((s1 + 1.0) * scale / FIT_HOP)))
+        # Compare every shift on the same frames: those inside the audio at all of them.
+        lo, hi = max(lo, span - lag), min(hi, len(a) - lag - span)
+        if hi - lo < int(5.0 / FIT_HOP):
+            continue
+        rs = _r_curve(x, a, lag + ds, lo, hi)
+        k = int(np.argmax(rs))
+        if abs(ds[k]) * FIT_HOP > SECTION_TOLERANCE_SECONDS and rs[k] - rs[span] > SECTION_GAIN_R:
+            return float(ds[k] * FIT_HOP)
+    return None
+
+
+def _worst_part(
+    windows: list[tuple[float, float]], units: list[int], a: np.ndarray, scale: float, lag: int,
+    lags: np.ndarray, frames: int,
+) -> tuple[float, int, int]:
+    """The part (lines before or after a cut) that most prefers another shift.
+
+    Returns ``(gain, d, lines)``: how much better the part fits at its own best
+    shift ``lag + d`` (``|d|`` above PART_TOLERANCE_SECONDS) than at ``lag``,
+    scaled to a PART_LINES-line part (see PART_GAIN_R); ``(0.0, 0, 0)`` when
+    the song is too short to split.
+    """
+    order = sorted(range(len(windows)), key=lambda i: windows[i][0])
+    least = min(PART_LINES, len(order) // 2)
+    worst = (0.0, 0, 0)
+    if least < 4:
+        return worst
+    near = np.abs(lags - lag) <= 1
+    far = np.abs(lags - lag) * FIT_HOP > PART_TOLERANCE_SECONDS
+    # Every line as a cut up to ~32 cuts (a cut a line off still finds the shift).
+    for cut in range(least, len(order) - least + 1, max(1, len(order) // 32)):
+        for part in (order[:cut], order[cut:]):
+            s0 = min(windows[i][0] for i in part)
+            s1 = max(windows[i][1] for i in part)
+            lo = max(0, int((s0 - 2.0) * scale / FIT_HOP))
+            hi = min(frames, int(math.ceil((s1 + 1.0) * scale / FIT_HOP)))
+            x = _expected_voice([windows[i] for i in part], [units[i] for i in part], scale, frames + 1, FIT_HOP)
+            rs = _r_curve(x, a, lags, lo, hi)
+            if rs[near].max() <= -1.0:
+                continue
+            alt = int(np.argmax(np.where(far, rs, -2.0)))
+            gain = (float(rs[alt]) - float(rs[near].max())) * math.sqrt(len(part) / PART_LINES)
+            if gain > worst[0]:
+                worst = (gain, int(lags[alt]) - lag, len(part))
+    return worst
 
 
 def _refine_shift(

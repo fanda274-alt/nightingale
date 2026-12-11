@@ -134,12 +134,15 @@ class FitLineWindowsTest(unittest.TestCase):
         self.assertEqual(lrc_sync.sung_units("..."), 1)
 
 
-def bar_grid_song(seed=4, bpm=124.0):
-    """A K-pop-like song: one line per bar on a strict bar grid, a repeated
-    chorus, LRC stamps tapped a little after the singer starts."""
+def bar_grid_song(seed=4, bpm=124.0, layout=(0, 8, 4, 8, 4, 0, 8, 4, 8, 4, 4, 0, 8, 4), bars_per_line=1,
+                  fill=(0.2, 0.35)):
+    """A K-pop-like song: one line per ``bars_per_line`` bars on a strict bar
+    grid, a repeated chorus, LRC stamps tapped a little after the singer
+    starts. ``layout`` gives lines per section, 0 = 4 bars without singing;
+    ``fill`` is how much of its slot a line is sung (per bar of 6 syllables)."""
     rng = np.random.default_rng(seed)
     bar = 240.0 / bpm
-    layout = [0, 8, 4, 8, 4, 0, 8, 4, 8, 4, 4, 0, 8, 4]  # 0 = 4 bars without singing
+    slot = bars_per_line * bar
     t = 8 * bar
     windows, texts, sung = [], [], []
     for n in layout:
@@ -147,14 +150,24 @@ def bar_grid_song(seed=4, bpm=124.0):
             t += 4 * bar
             continue
         for _ in range(n):
-            text = " ".join("".join(rng.choice(list(SYLLABLES), 3)) for _ in range(2))
+            text = " ".join("".join(rng.choice(list(SYLLABLES), 3)) for _ in range(2 * bars_per_line))
             onset = t + rng.uniform(-0.15, 0.1) * bar
-            sung.append((onset, onset + min(0.9 * bar, 6 * rng.uniform(0.2, 0.35))))
+            sung.append((onset, onset + min(0.9 * slot, 6 * bars_per_line * rng.uniform(*fill))))
             windows.append(onset + rng.uniform(0.0, 0.4))
             texts.append(text)
-            t += bar
+            t += slot
     windows = [(s, windows[i + 1] if i + 1 < len(windows) else s + 4.0) for i, s in enumerate(windows)]
     return bar, windows, texts, sung, t + 2.0
+
+
+def ballad(seed):
+    """Slow song: a line every two bars, sung for most of it."""
+    return bar_grid_song(seed, bpm=72.0, layout=(8, 4, 8, 0, 8, 4, 8, 4, 8), bars_per_line=2, fill=(0.3, 0.4))
+
+
+def dense_mix(seed):
+    """Idol mix: a line every bar, sung nearly all through, one short break."""
+    return bar_grid_song(seed, bpm=126.0, layout=(8, 8, 4, 8, 4, 8, 8, 4, 0, 8, 8), fill=(0.28, 0.3))
 
 
 class BarGridAmbiguityTest(unittest.TestCase):
@@ -172,26 +185,54 @@ class BarGridAmbiguityTest(unittest.TestCase):
                     # Tapped stamps lag the onsets by ~0.2 s, so the fit lands a bit earlier.
                     self.assertAlmostEqual(fit.shift, shift - 0.2, delta=0.6)
 
-    @unittest.expectedFailure
     def test_correct_lrc_on_a_strict_bar_grid_is_accepted(self):
-        # Known false reject (slow whole-song fallback): inside a run of
-        # near-continuous lines a section has no timing structure of its own,
-        # and noise makes a one-bar shift beat the true one by more than
-        # SECTION_GAIN_R. Relaxing it needs care: an extra part longer than
-        # SECTION_SEARCH_SECONDS also shows up as scattered section shifts.
+        # Inside a run of near-continuous lines a part has no timing structure
+        # of its own and noise can make it prefer a one-bar shift; a part only
+        # counts as disagreeing when it clearly does, scaled by its length.
         bar, windows, texts, sung, duration = bar_grid_song()
         a = activity(sung, duration + 10, noise=0.05)
         fit = lrc_sync.fit_line_windows(windows, texts, a, HOP, duration + 10)
         self.assertIsNotNone(fit.windows, fit.reason)
+        # Tapped stamps lag the onsets by ~0.2 s, so the fit may move them a bit earlier.
+        self.assertAlmostEqual(fit.shift, -0.2, delta=0.3)
 
-    def test_extra_bars_in_the_middle_are_rejected(self):
-        bar, windows, texts, sung, duration = bar_grid_song()
-        mid = len(sung) // 2
-        for k in (2, 4, 8):
-            with self.subTest(bars=k):
-                moved = [(s, e) if i < mid else (s + k * bar, e + k * bar) for i, (s, e) in enumerate(sung)]
-                a = activity(moved, duration + 20, noise=0.05)
-                self.assertIsNone(lrc_sync.fit_line_windows(windows, texts, a, HOP, duration + 20).windows)
+    def test_correct_ballad_and_dense_mix_lrcs_are_accepted(self):
+        # A ballad's correlation curve has a peak every line, so the fit can't
+        # stand out from all shifts; it only has to win where it matters.
+        for name, make in (("ballad", ballad), ("dense", dense_mix)):
+            for seed in (1, 2, 3):
+                with self.subTest(song=name, seed=seed):
+                    bar, windows, texts, sung, duration = make(seed)
+                    a = activity(sung, duration + 10, noise=0.05, seed=seed)
+                    fit = lrc_sync.fit_line_windows(windows, texts, a, HOP, duration + 10)
+                    self.assertIsNotNone(fit.windows, fit.reason)
+                    self.assertAlmostEqual(fit.shift, -0.2, delta=0.3)
+
+    def test_ballad_and_dense_mix_of_another_cut_are_rejected(self):
+        for name, make in (("ballad", ballad), ("dense", dense_mix)):
+            bar, windows, texts, sung, duration = make(2)
+            cut = 3 * len(sung) // 4
+            for k in (1, 2, 4, 8):
+                with self.subTest(song=name, bars=k):
+                    moved = [(s, e) if i < cut else (s + k * bar, e + k * bar) for i, (s, e) in enumerate(sung)]
+                    a = activity(moved, duration + 40, noise=0.05, seed=k)
+                    fit = lrc_sync.fit_line_windows(windows, texts, a, HOP, duration + 40)
+                    self.assertIsNone(fit.windows, (fit.shift, fit.part_gain))
+
+    def test_bar_grid_lrc_of_another_song_is_rejected(self):
+        # Another song with the same layout at the same tempo would fit; a
+        # different tempo or layout must not.
+        others = {
+            "ballad": bar_grid_song(9, bpm=78.0, layout=(4, 8, 8, 0, 4, 8, 8, 8), bars_per_line=2, fill=(0.35, 0.5)),
+            "dense": bar_grid_song(9, bpm=118.0, layout=(8, 4, 8, 8, 0, 8, 4, 8, 8), fill=(0.28, 0.3)),
+        }
+        for name, make in (("ballad", ballad), ("dense", dense_mix)):
+            _, windows, texts, _, duration = make(2)
+            _, _, _, other, other_duration = others[name]
+            with self.subTest(song=name):
+                a = activity(other, max(duration, other_duration) + 10, noise=0.05)
+                fit = lrc_sync.fit_line_windows(windows, texts, a, HOP, max(duration, other_duration) + 10)
+                self.assertIsNone(fit.windows, (fit.shift, fit.part_gain))
 
 
 class FitInAlignTest(unittest.TestCase):
@@ -436,6 +477,44 @@ class CleanupTest(unittest.TestCase):
                      "노래를 불러요"):
             with self.subTest(text=text):
                 self.assertTrue(align._is_sung_line(text))
+
+    def test_credit_lines_without_a_colon_are_not_sung(self):
+        for text in ("작사 김이나", "작곡 김제휘, 김희원", "작사/작곡 아이유", "편곡 홍길동",
+                     "Music & Lyrics by IU", "Composed by Someone", "作詞 秋元康"):
+            with self.subTest(text=text):
+                self.assertFalse(align._is_sung_line(text))
+        for text in ("작곡가가 되고 싶어", "작사 작곡 다 내가 했지 이 노래 이 마음 이 밤 모두 다 너에게 주고 싶어서",
+                     "Lyrics of my life", "Music is my life"):
+            with self.subTest(text=text):
+                self.assertTrue(align._is_sung_line(text))
+
+    def test_title_header_near_the_start_is_not_sung(self):
+        lines = ["아이유 (IU) - 밤편지", "작사 : 아이유", "이 밤 그날의 반딧불을", "사랑 - 그 쓸쓸함에"]
+        windows = [(0.0, 0.5), (0.5, 20.0), (20.0, 24.0), (24.0, 28.0)]
+        cleaned = align.clean_lyric_lines(lines, windows)
+        self.assertEqual(cleaned.lines, lines[2:])
+        self.assertEqual(cleaned.windows, windows[2:])
+        self.assertEqual(cleaned.labels, 2)
+        # Plain lyrics: only the very first line can be the header.
+        self.assertEqual(align.clean_lyric_lines(["BLACKPINK - 뚜두뚜두 (DDU-DU DDU-DU)", "Hey"]).lines, ["Hey"])
+        self.assertEqual(align.clean_lyric_lines(["Hey", "사랑 - 그 쓸쓸함에"]).lines, ["Hey", "사랑 - 그 쓸쓸함에"])
+        # A sung line with " - " that starts well after 00:00 is kept.
+        self.assertEqual(align.clean_lyric_lines(["Baby - 오늘 밤", "Hey"], [(12.0, 13.0), (13.0, 14.0)]).lines,
+                         ["Baby - 오늘 밤", "Hey"])
+
+    def test_translation_sharing_a_timestamp_is_dropped(self):
+        lines = ["이 밤 그날의 반딧불을", "i bam geunarui bandisbureul", "The fireflies of that night",
+                 "당신의 창 가까이 보낼게요", "Baby I love you", "너를 사랑해"]
+        windows = [(20.0, 24.0), (20.0, 24.0), (20.02, 24.0), (24.0, 28.0), (28.0, 30.0), (30.0, 32.0)]
+        cleaned = align.clean_lyric_lines(lines, windows)
+        self.assertEqual(cleaned.lines, [lines[0], lines[3], lines[4], lines[5]])
+        self.assertEqual(cleaned.windows, [windows[0], windows[3], windows[4], windows[5]])
+        self.assertEqual(cleaned.duplicates, 2)
+
+    def test_duet_lines_sharing_a_timestamp_are_kept(self):
+        lines = ["너를 사랑해", "나도 사랑해", "Baby I love you"]
+        windows = [(10.0, 12.0), (10.0, 12.0), (12.0, 14.0)]
+        self.assertEqual(align.clean_lyric_lines(lines, windows).lines, lines)
 
 
 class AlignLyricsEndToEndTest(unittest.TestCase):
