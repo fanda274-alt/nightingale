@@ -277,6 +277,80 @@ class FindTest(unittest.TestCase):
         self.assertIsNone(m)
 
 
+class SearchYoutubeDL:
+    """Fake yt-dlp for searches: the TJ channel search and the search across YouTube
+    answer from class-level lists (or raise when given an exception)."""
+    channel: object = []
+    wide: object = []
+    urls: list = []
+
+    def __init__(self, opts):
+        self.opts = opts
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def extract_info(self, url, download=False):
+        SearchYoutubeDL.urls.append(url)
+        answer = SearchYoutubeDL.channel if url.startswith(sf.TJ_CHANNEL_SEARCH) else SearchYoutubeDL.wide
+        if isinstance(answer, Exception):
+            raise answer
+        return {"entries": list(answer)}
+
+
+class KaraokeSearchFallbackTest(unittest.TestCase):
+    """The TJ channel search can answer with other songs only; then the search across
+    YouTube must run too, or the song is marked as having no TJ video."""
+
+    def search(self, query, channel, wide):
+        fake = types.ModuleType("yt_dlp")
+        fake.YoutubeDL = SearchYoutubeDL
+        SearchYoutubeDL.channel, SearchYoutubeDL.wide, SearchYoutubeDL.urls = channel, wide, []
+        with stubbed({"yt_dlp": fake}), mock.patch.object(sys, "stderr", io.StringIO()):
+            return sf.search_karaoke(query, sf.Tools(None, None), print)
+
+    def test_unrelated_channel_results_fall_back_to_a_wide_search(self):
+        channel = [entry("o1", tj_title("너랑나", "아이유")), entry("o2", tj_title("밤편지", "아이유"))]
+        wide = [entry("w1", "좋은날 아이유 노래방 커버", channel="아무개"),
+                entry("w2", tj_title("좋은날", "아이유"))]
+        cands = self.search("좋은날 아이유", channel, wide)
+        self.assertEqual(len(SearchYoutubeDL.urls), 2)
+        ids = [c.id[:2] for c in cands]
+        self.assertIn("w2", ids)
+        self.assertNotIn("w1", ids)  # not a TJ upload
+        self.assertEqual(ids[0], "w2")
+        m = sf.pick_tj_match(cands, "좋은날", "아이유", 240.0)
+        self.assertTrue(m.candidate.id.startswith("w2"))
+
+    def test_find_tj_video_finds_it_through_the_wide_search(self):
+        channel = [entry("o1", tj_title("너랑나", "아이유"))]
+        wide = [entry("w2", tj_title("좋은날", "아이유"))]
+        fake = types.ModuleType("yt_dlp")
+        fake.YoutubeDL = SearchYoutubeDL
+        SearchYoutubeDL.channel, SearchYoutubeDL.wide, SearchYoutubeDL.urls = channel, wide, []
+        with stubbed({"yt_dlp": fake}), mock.patch.object(sys, "stderr", io.StringIO()):
+            m = sf.find_tj_video("좋은날", "아이유", 240.0, sf.Tools(None, None), print)
+        self.assertTrue(m.candidate.id.startswith("w2"))
+
+    def test_a_matching_channel_result_needs_no_wide_search(self):
+        channel = [entry("o1", tj_title("좋은 날", "아이유")), entry("o2", tj_title("너랑나", "아이유"))]
+        cands = self.search("좋은날 아이유", channel, RuntimeError("must not search wide"))
+        self.assertEqual(len(SearchYoutubeDL.urls), 1)
+        self.assertTrue(cands[0].id.startswith("o1"))
+
+    def test_a_failed_wide_search_keeps_the_channel_results(self):
+        channel = [entry("o1", tj_title("너랑나", "아이유"))]
+        cands = self.search("좋은날 아이유", channel, RuntimeError("HTTP Error 429"))
+        self.assertEqual([c.id[:2] for c in cands], ["o1"])
+
+    def test_with_no_channel_results_a_failed_wide_search_is_an_error(self):
+        with self.assertRaises(RuntimeError):
+            self.search("좋은날 아이유", [], RuntimeError("HTTP Error 429"))
+
+
 def capture_stdout():
     buf = io.BytesIO()
     return buf, io.TextIOWrapper(buf, encoding="utf-8")

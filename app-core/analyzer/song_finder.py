@@ -889,8 +889,17 @@ def search_youtube(query: str, video_mode: bool, tools: Tools, log: Callable[[st
     return rank_candidates(entries, query, video_mode, expected_duration)
 
 
+def _names_query(entry: object, query: str) -> bool:
+    """채널 검색 결과 영상의 제목에 검색어 낱말이 다 들어 있는지 (띄어쓰기는 무시)."""
+    return (isinstance(entry, dict) and is_video_entry(entry)
+            and query_match(query, entry.get("title") or "", "") >= 1.0)
+
+
 def search_karaoke(query: str, tools: Tools, log: Callable[[str], None]) -> list[Candidate]:
-    """TJ노래방 채널 안에서 찾고, 안 되면 유튜브 전체에서 TJ노래방 영상만 골라 찾습니다."""
+    """TJ노래방 채널 안에서 찾고, 찾는 곡이 없으면 유튜브 전체에서 TJ노래방 영상만 골라 더 찾습니다.
+
+    채널 검색은 맞는 곡이 없어도 같은 가수의 다른 곡 같은 엉뚱한 영상을 돌려줄 때가 있어서,
+    결과가 있어도 제목에 검색어가 다 든 영상이 없으면 넓게 한 번 더 찾아요."""
     from urllib.parse import quote
 
     from yt_dlp import YoutubeDL
@@ -903,10 +912,16 @@ def search_karaoke(query: str, tools: Tools, log: Callable[[str], None]) -> list
         entries = list((info or {}).get("entries") or [])
     except Exception as exc:
         print(f"[song_finder] TJ channel search failed: {exc}", file=sys.stderr)
-    if not entries:
-        with YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(f"ytsearch{SEARCH_COUNT}:{TJ_NAME} {query}", download=False)
-        entries = [e for e in (info or {}).get("entries") or [] if isinstance(e, dict) and is_tj_upload(e)]
+    if not any(_names_query(e, query) for e in entries):
+        try:
+            with YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(f"ytsearch{SEARCH_COUNT}:{TJ_NAME} {query}", download=False)
+        except Exception as exc:
+            if not entries:
+                raise
+            print(f"[song_finder] TJ wide search failed: {exc}", file=sys.stderr)
+            info = None
+        entries += [e for e in (info or {}).get("entries") or [] if isinstance(e, dict) and is_tj_upload(e)]
     return rank_karaoke(entries, query)
 
 
