@@ -167,6 +167,24 @@ class TitleMatchTest(unittest.TestCase):
         self.assertFalse(sf.title_matches("Chu", "Mr. Chu"))
 
 
+class KaraokeSearchOrderTest(unittest.TestCase):
+    """Karaoke mode downloads the first result when the user does not pick one."""
+
+    def test_plain_version_comes_before_key_and_mr_versions(self):
+        results = [entry("key", tj_title("밤양갱", "비비(BIBI)", " / 남자키")),
+                   entry("mr", tj_title("밤양갱(MR)", "비비(BIBI)")),
+                   entry("plain", tj_title("밤양갱", "비비(BIBI)"))]
+        self.assertTrue(sf.rank_karaoke(results, "비비 밤양갱")[0].id.startswith("plain"))
+        self.assertTrue(sf.rank_karaoke(results, "밤양갱 남자키")[0].id.startswith("key"))
+        self.assertTrue(sf.rank_karaoke(results, "밤양갱 MR")[0].id.startswith("mr"))
+
+    def test_a_version_word_in_the_artist_name_is_not_a_version(self):
+        results = [entry("a", tj_title("Gasoline", "키(KEY)")), entry("b", tj_title("Gasoline", "키(KEY)", " / 여자키"))]
+        ranked_ = sf.rank_karaoke(results, "키 Gasoline")
+        self.assertTrue(ranked_[0].id.startswith("a"))
+        self.assertEqual(ranked_[0].score, sf.rank_karaoke(results[:1], "키 Gasoline")[0].score)
+
+
 class SameTitleOtherArtistTest(unittest.TestCase):
     """Two songs with one title: the wrong one's video would time the lyrics wrongly but plausibly."""
 

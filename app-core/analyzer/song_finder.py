@@ -674,6 +674,9 @@ def is_tj_upload(entry: dict) -> bool:
     return "tj노래방" in title or ("tj" in channel and ("노래방" in channel or "karaoke" in channel))
 
 
+KARAOKE_VARIANT_PENALTY = 15.0
+
+
 def score_karaoke(entry: dict, query: str, rank: int) -> Candidate:
     title = entry.get("title") or ""
     channel = entry.get("channel") or entry.get("uploader") or TJ_NAME
@@ -687,6 +690,12 @@ def score_karaoke(entry: dict, query: str, rank: int) -> Candidate:
         score -= 100
         notes.append("live_stream")
     artist, song_title = karaoke_meta(title)
+    # 남자키·여자키·MR·라이브 판은 찾지 않았으면 뒤로: 맨 앞을 받을 때 원래 키의 기본 판이 오게.
+    # (가수 이름 'KEY'처럼 이름 속 낱말은 판 표시가 아니에요.)
+    asked = unicodedata.normalize("NFKC", query or "").lower()
+    if any(not _has_word(asked, w) for w in _words_in(title.replace(artist, " ", 1) if artist else title,
+                                                         _TJ_VARIANT_WORDS)):
+        score -= KARAOKE_VARIANT_PENALTY
     return Candidate(entry.get("id") or "", entry_url(entry), title, channel, duration,
                      entry.get("view_count"), round(score, 1), notes, artist, song_title)
 
