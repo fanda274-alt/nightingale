@@ -36,6 +36,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -147,6 +148,33 @@ def load_audio(path: str, sr: int = 22050) -> np.ndarray:
     if proc.returncode != 0 or not proc.stdout:
         raise TjTimingError(f"could not read audio from {os.path.basename(path)}")
     return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+
+
+class _Background:
+    """``fn(*args)`` in a thread; :meth:`result` waits and returns or raises.
+
+    For the soundtrack decodes: ffmpeg runs in its own process, so they
+    overlap with the frame-by-frame reading of the video at no cost to it.
+    """
+
+    def __init__(self, fn, *args):
+        self._value = None
+        self._error: BaseException | None = None
+        self._thread = threading.Thread(target=self._run, args=(fn, args), daemon=True,
+                                        name="nightingale_tj_audio")
+        self._thread.start()
+
+    def _run(self, fn, args) -> None:
+        try:
+            self._value = fn(*args)
+        except BaseException as e:  # re-raised in the caller's thread
+            self._error = e
+
+    def result(self):
+        self._thread.join()
+        if self._error is not None:
+            raise self._error
+        return self._value
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +308,7 @@ def learn_palette(path: str, info: VideoInfo) -> Palette:
     hold = LEARN_HOLD
     for frame in iter_frames(path, LEARN_FPS, w, h, crop=(0, y0, info.width, crop_h), packed=True):
         cls, dark = classify_packed(frame)
-        cls[~_near_dark(dark)] = 0
+        cls *= _near_dark(dark)  # class 0 away from a dark outline
         buf.append(cls)
         if len(buf) < 2 * hold:
             continue
@@ -447,22 +475,31 @@ def read_wipes(path: str, info: VideoInfo, palette: Palette) -> WipeReading:
     # a moving background rarely does.
     last_unsung = np.full((out_h, width), -(10 ** 6), dtype=np.int32)
     white_run = np.zeros((out_h, width), dtype=np.uint8)
+    since = np.empty((out_h, width), dtype=np.int32)
     memory = int(round(SUNG_MEMORY_S * fps))
     steady = max(2, int(round(STEADY_WHITE_S * fps)))
     cls_t, dark_t = _packed_tables()
-    unsung_t, sung_t = lut_u[cls_t], lut_s[cls_t]
+    # One table lookup per frame gives all three masks: bit 0 dark, 1 unsung, 2 sung.
+    code_t = (dark_t.astype(np.uint8) | (lut_u[cls_t].astype(np.uint8) << 1)
+              | (lut_s[cls_t].astype(np.uint8) << 2))
+    code = np.empty((out_h, width), dtype=np.uint8)
+    bit = np.empty((out_h, width), dtype=np.uint8)
     for i, frame in enumerate(iter_frames(path, fps, width, out_h, crop=(0, y_top, info.width, crop_h), packed=True)):
-        near = _near_dark(np.take(dark_t, frame))
-        um = np.take(unsung_t, frame)
+        np.take(code_t, frame, out=code, mode="clip")  # every uint16 is in range
+        near = _near_dark(np.bitwise_and(code, 1, out=bit).view(bool))
+        um = np.bitwise_and(np.right_shift(code, 1, out=bit), 1, out=bit).astype(bool)
         um &= near
-        sm = np.take(sung_t, frame)
+        sm = np.right_shift(code, 2, out=bit).astype(bool)
         sm &= near
         np.minimum(white_run, 250, out=white_run)
         white_run += 1
-        white_run[~um] = 0
+        np.multiply(white_run, um, out=white_run)  # back to 0 where not unsung
         held = white_run >= steady
-        last_unsung[held] = i
-        sm &= (i - last_unsung) <= memory
+        # last_unsung[held] = i, without boolean indexing (slow on speckled masks).
+        np.subtract(np.int32(i), last_unsung, out=since)
+        since *= held
+        last_unsung += since
+        sm &= last_unsung >= i - memory  # i - last_unsung <= memory
         um = held
         for k, (r0, r1) in enumerate(band_rows):
             per_band_u[k].append(um[r0:r1].view(np.uint8).sum(axis=0, dtype=np.uint16))
@@ -718,12 +755,18 @@ class _Spans:
         self.cum = np.concatenate(([0.0], np.cumsum([w.units for w in words])))
         self.spc = np.concatenate(([0.0], np.cumsum([1.0 if w.spaced else 0.0 for w in words])))
         self.spaced = [w.spaced for w in words]
+        # Plain-float copies: the matcher asks for spans hundreds of thousands
+        # of times, and numpy scalar arithmetic is several times slower (the
+        # float64 values and sums are the same).
+        self._cum = self.cum.tolist()
+        self._spc = self.spc.tolist()
+        self._bounds: dict[tuple[int, int], list[float]] = {}
 
     def n_spaces(self, a: int, b: int) -> float:
-        return float(self.spc[b] - self.spc[a + 1]) if b > a + 1 else 0.0
+        return float(self._spc[b] - self._spc[a + 1]) if b > a + 1 else 0.0
 
     def units(self, a: int, b: int) -> float:
-        return float(self.cum[b] - self.cum[a]) + self.space * self.n_spaces(a, b)
+        return float(self._cum[b] - self._cum[a]) + self.space * self.n_spaces(a, b)
 
     def cuts(self, a: int, b: int) -> list[tuple[float, bool]]:
         """Each word boundary between words a..b as (fraction of the span at the
@@ -731,7 +774,7 @@ class _Spans:
         total = self.units(a, b)
         out = []
         for w in range(a + 1, b):
-            left = float(self.cum[w] - self.cum[a]) + self.space * self.n_spaces(a, w)
+            left = float(self._cum[w] - self._cum[a]) + self.space * self.n_spaces(a, w)
             if self.spaced[w]:
                 out.append(((left + self.space / 2) / total, True))
             else:
@@ -739,8 +782,12 @@ class _Spans:
         return out
 
     def boundaries(self, a: int, b: int) -> list[float]:
-        """Where each space between words a..b falls, as a fraction of the span."""
-        return [f for f, sp in self.cuts(a, b) if sp]
+        """Where each space between words a..b falls, as a fraction of the span
+        (a shared list: do not change it)."""
+        got = self._bounds.get((a, b))
+        if got is None:
+            got = self._bounds[(a, b)] = [f for f, sp in self.cuts(a, b) if sp]
+        return got
 
 
 GAP_TOL = 0.5  # how far (in syllable widths) a space may sit from where the lyrics predict it
@@ -778,13 +825,19 @@ def _pick_gaps(ln: TjLine, fracs: list[float], unit_px: float) -> list[tuple[int
     return out
 
 
-def _gap_score(ln: TjLine, fracs: list[float], unit_px: float) -> float:
+def _gap_widths(ln: TjLine) -> list[int]:
+    return sorted((b - a for a, b in ln.words), reverse=True)
+
+
+def _gap_score(ln: TjLine, fracs: list[float], unit_px: float, widths: list[int] | None = None) -> float:
     """How well the spaces the lyrics predict line up with the widest gaps on screen.
 
     1 when every predicted space sits on one of the widest gaps and no other
     gap is as wide as a space; lower otherwise (can go a little negative).
+    ``widths`` is :func:`_gap_widths` of ``ln`` when the caller has it already.
     """
-    widths = sorted((b - a for a, b in ln.words), reverse=True)
+    if widths is None:
+        widths = _gap_widths(ln)
     n = len(fracs)
     if n == 0:
         if not widths:
@@ -884,6 +937,7 @@ def _line_dp(lines, widths, words, spans: _Spans, k: float) -> tuple[list[LineMa
     INF = float("inf")
     back: dict[tuple[int, int], tuple[int, int, int]] = {}
     unit_cost = [SKIP_UNIT_COST * w.units for w in words]
+    gap_widths = [_gap_widths(ln) for ln in lines]
     line_of = [w.line for w in words]
 
     def edge_cost(j0: int, j1: int) -> float:
@@ -927,7 +981,7 @@ def _line_dp(lines, widths, words, spans: _Spans, k: float) -> tuple[list[LineMa
                     r = math.log(w / (k * u))
                     c = min(MAX_RATIO_COST, (r / RATIO_SIGMA) ** 2)
                     if c < 9.0:
-                        c -= GAP_BONUS * _gap_score(lines[i - 1], spans.boundaries(j0, j), k)
+                        c -= GAP_BONUS * _gap_score(lines[i - 1], spans.boundaries(j0, j), k, gap_widths[i - 1])
                     c += edge_cost(j0, j)
                     if prev + c < best:
                         best, arg = prev + c, (i - 1, j0, 1)
@@ -1464,6 +1518,10 @@ def time_lyrics(video_path: str, audio_path: str, lines: list[str], *,
     """
     stats: dict = {}
     t0 = time.perf_counter()
+    # Both soundtracks are only needed for the sync at the end: decode them
+    # while the video is read.
+    tj_audio_job = _Background(load_audio, video_path, SYNC_SR)
+    orig_job = _Background(load_audio, audio_path, SYNC_SR) if sync_audio is None else None
     info = probe_video(video_path)
     palette = learn_palette(video_path, info)
     stats["palette_s"] = time.perf_counter() - t0
@@ -1484,8 +1542,8 @@ def time_lyrics(video_path: str, audio_path: str, lines: list[str], *,
 
     t3 = time.perf_counter()
     region = (reading.lines[0].start - 5.0, reading.lines[-1].end + 5.0)
-    tj_audio = load_audio(video_path, SYNC_SR)
-    orig = sync_audio if sync_audio is not None else load_audio(audio_path, SYNC_SR)
+    tj_audio = tj_audio_job.result()
+    orig = sync_audio if orig_job is None else orig_job.result()
     smap = sync_map(tj_audio, orig, SYNC_SR, region)
     stats["sync_s"] = time.perf_counter() - t3
     stats.update(tempo=smap.tempo, offset=smap.offset, key_shift=smap.key_shift, sync_cost=smap.mean_cost,
