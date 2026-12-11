@@ -79,13 +79,13 @@ export const SelectProfileDialog = () => {
           </DialogHeader>
           <FieldGroup>
             <Field>
-              <Label htmlFor="model-1">{t('profiles.select.profile')}</Label>
+              <Label htmlFor="profile-select">{t('profiles.select.profile')}</Label>
               <Select
                 onValueChange={(profile) => setNewProfile(profile)}
                 defaultValue={currentProfile}
               >
                 <SelectTrigger
-                  id="profiles.select.model1"
+                  id="profile-select"
                   className={cn(
                     'focus-visible:ring-0 focus-visible:border-transparent',
                     focusedIndex === 0 && 'ring-2 ring-primary',

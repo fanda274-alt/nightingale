@@ -695,6 +695,7 @@
   "setup.beforeYouGetStartedWeDescription": "在开始之前，我们需要安装一些依赖：{{ffmpeg}}、{{uv}}、{{python}}、Python 包，以及 {{cuda}} wheels（仅 NVIDIA GPU）。",
   "setup.cacheFolders.models": "模型缓存",
   "setup.cacheFolders.modelsDescription": "AI 和 ASR 模型文件",
+  "setup.cacheFolders.nonAsciiPathWarning": "此文件夹路径包含非英文字符（例如中文或韩文用户名），Python、其虚拟环境或部分工具可能无法打开其中的文件。建议使用简短的英文路径。",
   "setup.cacheFolders.songs": "歌曲缓存",
   "setup.cacheFolders.songsDescription": "音轨、歌词、转写、封面",
   "setup.cacheFolders.vendor": "第三方工具",

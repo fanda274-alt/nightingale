@@ -376,7 +376,7 @@ export const PlexConnectDialog = () => {
             <Field>
               <Label htmlFor="plex-url">{t('sources.plexConnect.plexMediaServerUrl')}</Label>
               <Input
-                id="sources.plexConnect.plexUrl"
+                id="plex-url"
                 placeholder="https://plex.example.com:32400"
                 value={manualUrl}
                 onChange={(event) => setManualUrl(event.target.value)}
@@ -386,7 +386,7 @@ export const PlexConnectDialog = () => {
             <Field>
               <Label htmlFor="plex-token">{t('sources.plexConnect.plexToken')}</Label>
               <Input
-                id="sources.plexConnect.plexToken2"
+                id="plex-token"
                 type="password"
                 autoComplete="off"
                 value={manualToken}
@@ -408,7 +408,7 @@ export const PlexConnectDialog = () => {
                   setSectionIds([]);
                 }}
               >
-                <SelectTrigger id="sources.plexConnect.plexServer" className="w-full">
+                <SelectTrigger id="plex-server" className="w-full">
                   <SelectValue placeholder={t('sources.plexConnect.selectAServer')} />
                 </SelectTrigger>
                 <SelectContent position="popper" className="w-[var(--radix-select-trigger-width)]">

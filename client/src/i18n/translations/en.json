@@ -695,6 +695,7 @@
   "setup.beforeYouGetStartedWeDescription": "Before you get started, we need to install a few dependencies: {{ffmpeg}}, {{uv}}, {{python}}, Python packages, and {{cuda}} wheels (NVIDIA GPUs only).",
   "setup.cacheFolders.models": "Models cache",
   "setup.cacheFolders.modelsDescription": "AI and ASR model files",
+  "setup.cacheFolders.nonAsciiPathWarning": "This folder’s path has non-English characters (such as a Korean user name), so Python, its virtual environment or some tools may fail to open files here. A short English path is safer.",
   "setup.cacheFolders.songs": "Songs cache",
   "setup.cacheFolders.songsDescription": "Stems, lyrics, transcripts, covers",
   "setup.cacheFolders.vendor": "Vendor tools",
