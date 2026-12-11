@@ -309,6 +309,10 @@ fn parse_range(value: &str, length: u64) -> ByteRange {
         last
     } else {
         match end.parse::<u64>() {
+            // `bytes=500-100` is syntactically invalid (RFC 9110 §14.1.1), so
+            // the header is ignored; letting it through underflowed the
+            // `end - start + 1` length in `serve_nge`.
+            Ok(end) if end < start => return ByteRange::Full,
             Ok(end) => end.min(last),
             Err(_) => return ByteRange::Full,
         }
@@ -371,4 +375,19 @@ fn response(status: StatusCode, body: Body) -> Response<Body> {
 
 fn not_found(reason: &str) -> Response<Body> {
     response(StatusCode::NOT_FOUND, Body::from(reason.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reversed_range_is_ignored_instead_of_underflowing() {
+        assert!(matches!(parse_range("bytes=500-100", 1000), ByteRange::Full));
+        assert!(matches!(parse_range("bytes=1-0", 1000), ByteRange::Full));
+        assert!(matches!(
+            parse_range("bytes=100-", 1000),
+            ByteRange::Partial { start: 100, end: 999 }
+        ));
+    }
 }
