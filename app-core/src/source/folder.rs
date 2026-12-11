@@ -68,7 +68,12 @@ impl MediaSource for FolderSource {
         // here we only need to prune rows whose paths disappeared between
         // scans of the same folder.
         let paths = paths_to_keep(&media_files, &already_processed, &unreadable_dirs);
-        let _ = library_db::delete_songs_not_in_paths(&self.id, &paths);
+        let removed: HashMap<String, Song> =
+            library_db::delete_songs_not_in_paths(&self.id, &paths)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|song| (song.file_hash.clone(), song))
+                .collect();
         let _ = library_db::update_source_scan_meta(&self.id, &folder_label, media_files.len());
 
         let pending: Vec<_> = media_files
@@ -92,6 +97,9 @@ impl MediaSource for FolderSource {
             match result {
                 Ok(mut song) => {
                     song.source_id = Some(self.id.clone());
+                    if let Some(previous) = removed.get(&song.file_hash) {
+                        keep_song_settings(&mut song, previous);
+                    }
                     batch.push(song);
                 }
                 Err(e) => {
@@ -127,6 +135,15 @@ impl MediaSource for FolderSource {
     ) -> Result<PathBuf, NightingaleError> {
         Ok(song.path.clone())
     }
+}
+
+/// A renamed or moved file is pruned at its old path and found again at the
+/// new one. Its analysis follows by content hash, but the key and tempo the
+/// singer set for it lived only on the old row and were reset.
+fn keep_song_settings(song: &mut Song, previous: &Song) {
+    song.override_key = previous.override_key.clone();
+    song.key_offset = previous.key_offset;
+    song.tempo = previous.tempo;
 }
 
 /// A folder source whose root is gone (USB drive unplugged, not yet mounted
