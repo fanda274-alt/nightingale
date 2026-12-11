@@ -70,15 +70,69 @@ def _has_word(haystack: str, word: str) -> bool:
     return word in haystack
 
 
+# 말로 찾을 때 끝에 붙는 부탁 ('틀어줘', '불러 주세요', '재생', '찾아봐')
+_VOICE_ENDINGS = (r"(?:줘요|줘라|줘봐|줘|주세요|주실래요|주실래|주시겠어요|줄래요|줄래|주라|줄\s*수\s*있어요?"
+                  r"|봐줘|봐요|봐|볼래)")
+# 곡 제목 끝에 잘 오지 않는 말은 붙여 말해도('좋은날틀어줘') 떼고, 끝맺음 없이('좋은 날 틀어')도 떼요.
+_VOICE_VERBS_GLUED = r"(?:틀어|재생해|검색해|다운받아|다운로드해|들려|플레이해)"
+# 제목에도 흔한 말('날 찾아줘', '사랑해줘')은 띄어 말했고 끝맺음이 있을 때만 떼요.
+_VOICE_VERBS_SPACED = r"(?:찾아|받아|불러|해|켜|보여|노래\s*해|재생\s*해|검색\s*해|틀어)"
 VOICE_SUFFIX_RE = re.compile(
-    r"\s*(?:좀\s*)?(?:틀어|찾아|검색해|받아|불러|들려|재생해|다운받아|다운로드해)\s*(?:줘|주세요|줄래|줘요|봐)?\s*[.!?]*\s*$"
+    rf"\s*(?:{_VOICE_VERBS_GLUED}\s*{_VOICE_ENDINGS}?|(?:^|(?<=\s)){_VOICE_VERBS_SPACED}\s*{_VOICE_ENDINGS}"
+    rf"|(?:^|(?<=\s))(?:재생|플레이))\s*[.!?~]*\s*$"
 )
+# 부탁 앞의 군말: '좀', '노래', '곡', '노래를', 'X라는 노래'
+_VOICE_PLEASE_RE = re.compile(r"(?:^|\s)좀\s*$")
+# '노래' 앞에 오면 '이 노래'·'옛 노래'처럼 그 자체가 제목일 만한 말
+_SONG_MODIFIERS = {"이", "그", "저", "내", "네", "새", "옛", "첫", "이런", "그런", "저런", "우리", "사랑", "슬픈",
+                   "아픈", "작은", "너의", "나의"}
+_VOICE_SONG_RE = re.compile(r"(?:^|(?<=\s)|(?P<quote>이?라는)\s*)(?:노래|곡)(?:을|를)?\s*$")
+
+
+def _has_final_consonant(ch: str) -> bool:
+    o = ord(ch)
+    return 0xAC00 <= o <= 0xD7A3 and (o - 0xAC00) % 28 != 0
+
+
+def _strip_song_word(text: str) -> str:
+    """'좋은 날 노래' → '좋은 날', '밤편지라는 곡' → '밤편지'. '이 노래'·'너의 노래'처럼
+    제목일 만한 것과 '노래' 하나뿐인 것은 그대로 둬요."""
+    m = _VOICE_SONG_RE.search(text)
+    if not m:
+        return text
+    head = text[:m.start()]
+    quote = m.group("quote")
+    if quote:
+        # '좋은 날이라는'(받침 뒤 '이라는'), '밤편지라는'(받침 없으면 '라는'), '아이라는' → '아이'
+        if quote == "이라는" and not (head and _has_final_consonant(head[-1])):
+            head += "이"
+        return head.rstrip() or text
+    head = head.rstrip()
+    words = head.split()
+    if not words:
+        return text
+    last = words[-1]
+    if last in _SONG_MODIFIERS or (len(last) > 1 and last.endswith("의")):  # '이 노래', '너의 노래'
+        return text
+    return head
 
 
 def clean_voice_text(text: str) -> str:
-    """'아이유 좋은 날 틀어줘' → '아이유 좋은 날'"""
-    cleaned = VOICE_SUFFIX_RE.sub("", text.strip())
-    return cleaned.strip() or text.strip()
+    """말로 한 검색어에서 부탁하는 말과 군말을 떼요.
+
+    '아이유 좋은 날 틀어줘' → '아이유 좋은 날', '아이유 좋은 날 노래 좀 불러 줄래' → '아이유 좋은 날',
+    '밤편지라는 노래 재생' → '밤편지'. 다 떼면 아무것도 안 남는 말('노래 틀어줘')은 '노래'만 남겨요."""
+    original = (text or "").strip()
+    cleaned = original
+    prev = None
+    while cleaned != prev:
+        prev = cleaned
+        cleaned = re.sub(r"[\s.!?~]+$", "", VOICE_SUFFIX_RE.sub("", cleaned))
+        cleaned = _VOICE_PLEASE_RE.sub("", cleaned).strip() or cleaned
+        cleaned = _strip_song_word(cleaned).strip()
+        if len(normalize(cleaned)) < 2:  # '날 찾아줘'의 '날'처럼 한 글자만 남으면 제목째 말한 것
+            return prev
+    return cleaned or original
 
 
 TAG_WORDS = [
@@ -327,6 +381,58 @@ def title_coverage(query: str, title: str, channel: str) -> float | None:
     return max(query_side, title_side or 0.0)
 
 
+def _topic_name_parts(entry: dict) -> tuple[str, str] | None:
+    """Topic 채널 결과의 (가수 이름, 곡 제목). 곡 제목은 괄호와 ' - ' 뒤(판 표시)를 뺀 것."""
+    channel = unicodedata.normalize("NFKC", entry.get("channel") or entry.get("uploader") or "").lower()
+    m = re.match(r"^(.*?)\s*-\s*(?:topic|주제)\s*$", channel)
+    if not m:
+        return None
+    title = BRACKET_RE.sub(" ", unicodedata.normalize("NFKC", entry.get("title") or "").lower())
+    title = re.split(r"\s+[-–—]\s+", title, maxsplit=1)[0]
+    return m.group(1).strip(), re.sub(r"\s+", " ", title).strip()
+
+
+def name_phrases(entries: list[dict], query: str) -> list[str]:
+    """검색어 속 판 낱말(MR·라이브·리믹스·노래방 등) 중 가수 이름·곡 제목의 일부인 것.
+
+    'Mr Children Sign'의 'Mr'는 Topic 채널 'Mr.Children - Topic'의 이름이고,
+    '장범준 노래방에서'의 '노래방'은 Topic 곡 '노래방에서'의 제목이라 그 판을 찾는 게 아니에요.
+    Topic 결과의 가수 이름이나 (괄호·판 표시를 뺀) 곡 제목이 검색어에 그대로 들어 있고 그 안에
+    판 낱말이 있으면 그 이름을 돌려줘요. 이름이 판 낱말 하나뿐이면('Live' 밴드) 같은 결과의
+    나머지 이름(곡 제목·가수)도 검색어에 있어야 해요."""
+    q = unicodedata.normalize("NFKC", query or "").lower()
+    words = [w for _label, _penalty, ws in PENALTIES for w in ws if _has_word(q, w)]
+    if not words:
+        return []
+    nq = normalize(q)
+    out: list[str] = []
+    for entry in entries:
+        parts = _topic_name_parts(entry) if isinstance(entry, dict) else None
+        if not parts:
+            continue
+        for phrase, other in (parts, parts[::-1]):
+            n_phrase = normalize(phrase)
+            if not n_phrase or n_phrase not in nq or phrase in out:
+                continue
+            inside = [w for w in words if normalize(w) and normalize(w) in n_phrase]
+            if not inside:
+                continue
+            only_the_word = any(normalize(w) == n_phrase for w in inside)
+            if only_the_word and not (normalize(other) and normalize(other) in nq.replace(n_phrase, "", 1)):
+                continue
+            out.append(phrase)
+    return out
+
+
+def _without_names(text: str, names: list[str] | tuple[str, ...]) -> str:
+    """text(소문자)에서 이름을 한 번씩 지워요. 띄어쓰기·문장부호 차이는 무시('mr.children' ↔ 'Mr Children')."""
+    for name in names:
+        tokens = re.findall(r"[^\W_]+", name)
+        if tokens:
+            text = re.sub(r"[\W_]*".join(re.escape(t) for t in tokens), " ", text, count=1)
+    return text
+
+
 def _asked_categories(query: str) -> set[str]:
     """검색어가 일부러 찾는 판(라이브·MR·리믹스 등)의 종류."""
     q = unicodedata.normalize("NFKC", query).lower()
@@ -341,7 +447,8 @@ def _has_category(text: str, label: str) -> bool:
     return any(_has_word(text, w) for w in words) or (label == "edited" and HOURS_RE.search(text) is not None)
 
 
-def score_candidate(entry: dict, query: str, video_mode: bool, rank: int) -> Candidate:
+def score_candidate(entry: dict, query: str, video_mode: bool, rank: int,
+                    names: list[str] | tuple[str, ...] = ()) -> Candidate:
     title = entry.get("title") or ""
     channel = entry.get("channel") or entry.get("uploader") or ""
     duration = entry.get("duration")
@@ -354,9 +461,11 @@ def score_candidate(entry: dict, query: str, video_mode: bool, rank: int) -> Can
     q = unicodedata.normalize("NFKC", query).lower()
     score = max(0, 12 - 2 * rank)
     notes: list[str] = []
+    # 가수 이름·곡 제목 속 판 낱말('Mr.Children', '노래방에서')은 판을 찾는 것도, 판 표시도 아니에요.
+    q_ver, t_ver, ch_ver = (_without_names(x, names) for x in (q, t, ch))
     # 라이브·MR 등을 일부러 찾는데 그 판이 아닌 영상: 공식 음원(원곡 녹음) 가산점 없이 감점.
-    asked = _asked_categories(query)
-    missing = {label for label in asked if not _has_category(t, label)}
+    asked = _asked_categories(q_ver)
+    missing = {label for label in asked if not _has_category(t_ver, label)}
     coverage = title_coverage(query, title, channel)
     official_bonus = not missing
     is_topic = re.search(r"-\s*(?:topic|주제)\s*$", ch) is not None
@@ -384,11 +493,11 @@ def score_candidate(entry: dict, query: str, video_mode: bool, rank: int) -> Can
         score += 5
 
     for label, penalty, words in PENALTIES:
-        hit = any(_has_word(t, w) and not _asked_for(q, w) for w in words)
+        hit = any(_has_word(t_ver, w) and not _asked_for(q_ver, w) for w in words)
         if label == "live" and not hit and "live" not in asked:
-            hit = any(c in ch for c in LIVE_CHANNELS)
-        if label == "edited" and not hit and not HOURS_RE.search(q):
-            hit = HOURS_RE.search(t) is not None
+            hit = any(c in ch_ver for c in LIVE_CHANNELS)
+        if label == "edited" and not hit and not HOURS_RE.search(q_ver):
+            hit = HOURS_RE.search(t_ver) is not None
         if hit:
             score -= penalty
             notes.append(label)
@@ -504,12 +613,14 @@ def rank_candidates(entries: list[dict], query: str, video_mode: bool,
     뮤직비디오를 그대로 원하니 길이를 보지 않아요."""
     seen: set[str] = set()
     cands: list[Candidate] = []
+    names = name_phrases(entries, query)
     for rank, entry in enumerate(entries):
         if not isinstance(entry, dict) or not entry.get("id") or entry["id"] in seen:
             continue
         seen.add(entry["id"])
-        cands.append(score_candidate(entry, query, video_mode, rank))
-    if not video_mode and not _asked_categories(query):
+        cands.append(score_candidate(entry, query, video_mode, rank, names))
+    q_ver = _without_names(unicodedata.normalize("NFKC", query).lower(), names)
+    if not video_mode and not _asked_categories(q_ver):
         expected = trusted_duration(cands, expected_duration)
         if expected:
             apply_length_match(cands, expected)

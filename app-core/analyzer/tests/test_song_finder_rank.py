@@ -157,6 +157,35 @@ SCENARIOS = [
         ],
         "live",
     ),
+    (
+        # 'Mr' is part of the band name (Mr.Children - Topic), not a request for an MR track.
+        "mr_in_the_artist_name_is_not_a_karaoke_request", "Mr Children Sign", "audio",
+        [
+            e("mr", "[MR] Mr.Children - Sign (Instrumental) 노래방", "MR 반주", m(5, 30), 300_000),
+            e("topic", "Sign", "Mr.Children - Topic", m(5, 28), 900_000),
+            e("live", "Mr.Children - Sign (Live)", "미스치루 팬", m(6, 1), 400_000),
+        ],
+        "topic",
+    ),
+    (
+        # The band 'Live': the live recording is still a live recording.
+        "live_as_the_band_name_is_not_a_live_request", "Live Lightning Crashes", "audio",
+        [
+            e("woodstock", "Live - Lightning Crashes (Live at Woodstock 1999)", "LIVE", m(5, 40), 9_000_000, True),
+            e("topic", "Lightning Crashes", "Live - Topic", m(5, 25), 2_000_000),
+            e("mv", "Live - Lightning Crashes (Official Music Video)", "LIVE", m(5, 30), 90_000_000, True),
+        ],
+        "topic",
+    ),
+    (
+        # '노래방' inside the song title '노래방에서'; a version word next to the title is still asked.
+        "karaoke_word_in_the_song_title_with_mr_asked", "장범준 노래방에서 mr", "audio",
+        [
+            e("topic", "노래방에서", "장범준 - Topic", m(4, 2), 600_000),
+            e("mr", "[MR/노래방] 노래방에서 - 장범준 (멜로디 제거)", "MR 반주", m(4, 2), 300_000),
+        ],
+        "mr",
+    ),
 ]
 
 
@@ -266,6 +295,26 @@ class RankDetails(unittest.TestCase):
         entries = [e("kbs", "아이유 - 좋은 날", "KBS Kpop", m(4, 0), 1_000_000, True)]
         self.assertIn("live", sf.rank_candidates(entries, "아이유 좋은 날", False)[0].notes)
         self.assertNotIn("live", sf.rank_candidates(entries, "아이유 좋은 날 콘서트", False)[0].notes)
+
+    def test_version_words_in_names(self):
+        topic = e("topic", "Sign", "Mr.Children - Topic", m(5, 28), 900_000)
+        self.assertEqual(sf.name_phrases([topic], "Mr Children Sign"), ["mr.children"])
+        song = e("topic", "노래방에서", "장범준 - Topic", m(4, 2), 600_000)
+        self.assertEqual(sf.name_phrases([song], "장범준 노래방에서"), ["노래방에서"])
+        # A Topic track's own version tag ('(Inst.)', ' - Live') is not part of its name.
+        inst = e("inst", "좋은 날 (Inst.)", "아이유 - Topic", m(3, 53), 100_000)
+        dash = e("dash", "좋은 날 - Live", "아이유 - Topic", m(4, 10), 100_000)
+        self.assertEqual(sf.name_phrases([inst, dash], "아이유 좋은 날 inst live"), [])
+        # A Topic name that is only the version word counts only with the rest of that result in the query.
+        other = e("other", "Live", "다른 가수 - Topic", m(3, 0), 1_000)
+        self.assertEqual(sf.name_phrases([other], "아이유 좋은 날 live"), [])
+
+    def test_asked_version_still_wins_with_a_topic_instrumental(self):
+        entries = [
+            e("topic", "좋은 날", "아이유 - Topic", m(3, 53), 1_200_000),
+            e("inst", "좋은 날 (Inst.)", "아이유 - Topic", m(3, 53), 100_000),
+        ]
+        self.assertEqual(first_pick("아이유 좋은 날 inst", "audio", entries), "inst")
 
     def test_mr_chu_is_not_karaoke(self):
         entries = [e("mv", "Apink 에이핑크 'Mr. Chu' MV", "1theK (원더케이)", m(3, 30), 50_000_000, True)]
