@@ -35,13 +35,25 @@ impl ProfileStore {
     }
 
     fn load_from(path: &Path) -> Self {
-        if path.is_file() {
-            std::fs::read_to_string(path)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default()
-        } else {
-            Self::default()
+        let Ok(bytes) = std::fs::read(path) else {
+            return Self::default();
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(store) => store,
+            Err(error) => {
+                // The next score or profile change saves over this file, which
+                // dropped every profile and score in it (a file cut short by a
+                // build that still wrote in place, say). Keep it aside first,
+                // as `config.json` does.
+                tracing::warn!("profiles.json could not be read ({error}); starting empty");
+                if !bytes.trim_ascii().is_empty() {
+                    let backup = path.with_extension("json.unreadable");
+                    if let Err(error) = crate::config::write_atomic(&backup, &bytes) {
+                        tracing::warn!("failed keeping the unreadable profiles: {error}");
+                    }
+                }
+                Self::default()
+            }
         }
     }
 
@@ -197,6 +209,25 @@ mod tests {
 
         let stored = ProfileStore::load_from(&path);
         assert_eq!(stored.scores.len(), singers.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cut_off_profiles_file_is_kept_aside_before_it_is_replaced() {
+        let dir = std::env::temp_dir().join(format!("nightingale-cut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("profiles.json");
+        let cut = br#"{"active":"a","profiles":["a"],"scores":[{"profile":"a","so"#;
+        std::fs::write(&path, cut).unwrap();
+
+        ProfileStore::default().update_at(&path, |store| store.apply_create_profile("b".into()));
+
+        assert_eq!(
+            std::fs::read(dir.join("profiles.json.unreadable")).unwrap(),
+            cut
+        );
+        assert_eq!(ProfileStore::load_from(&path).profiles, vec!["b".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
