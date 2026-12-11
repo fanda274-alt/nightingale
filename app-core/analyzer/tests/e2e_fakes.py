@@ -15,6 +15,8 @@ every call, so a test can change it between commands sent to one server:
 * ``transcribe_lines``: what the fake Whisper "hears", spread over the audio.
 * ``detect_language``: language the fake Whisper detects (default ``en``).
 * ``separate_delay``: seconds the fake separator takes (for cancel tests).
+* ``vocals_file``: audio the separators return as the vocal stem (default:
+  the input mix itself).
 * ``align_oom_tiers`` / ``separate_oom_tiers``: resource tiers in which the
   fake aligner / stem separators run out of memory.
 
@@ -282,7 +284,7 @@ def _write_stems(source, vocals_path, instrumental_path):
     if delay:
         time.sleep(delay)
     # Mono 22 kHz keeps the MP3 encoding of the stems quick.
-    _ffmpeg(["-i", source, "-ac", "1", "-ar", "22050", vocals_path])
+    _ffmpeg(["-i", config().get("vocals_file") or source, "-ac", "1", "-ar", "22050", vocals_path])
     _ffmpeg(["-i", source, "-ac", "1", "-ar", "22050", "-af", "volume=0.3", instrumental_path])
 
 

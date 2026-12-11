@@ -595,8 +595,15 @@ class ProtocolTest(E2EBase):
         names = os.listdir(self.cache)
         self.assertFalse(any(n.endswith("_transcript.json") for n in names), names)
         self.assertFalse(any(n.endswith(".mp3") for n in names), names)
+        # The killed job's work folder stays behind until it is old enough
+        # for the startup sweep (another analysis might still be using it).
+        left = [n for n in os.listdir(server.tmp) if n.startswith("nightingale_")]
+        self.assertEqual(len(left), 1, left)
+        old = time.time() - 4 * 3600
+        os.utime(os.path.join(server.tmp, left[0]), (old, old))
         # The app starts a fresh server for the next job (same hash here).
         server2 = self.start(transcribe_lines=LINES)
+        self.assert_no_temp_dirs(server2)
         messages = server2.run(self.analyze_cmd("cancel1", language="en"))
         self.assert_done(messages, "cancel1")
         self.check_cache("cancel1", source="generated")
@@ -619,6 +626,14 @@ class TjVideoTest(E2EBase):
         cls.tj_video = os.path.join(cls.root, "tj.mp4")
         S.render_video(score, cls.tj_video, S.render_audio(score, karaoke=True), S.find_font())
         cls.tj_timeline = [(line[0].start, line[-1].end) for line in score.syllables]
+        # The singer alone, for a separator that isolates vocals.
+        vocals = np.zeros(int((score.end + 1.0) * S.SR), dtype=np.float32)
+        for line in score.syllables:
+            for syl in line:
+                a, b = int(syl.start * S.SR), int(syl.end * S.SR)
+                vocals[a:b] = 0.5 * np.sin(2 * np.pi * 440.0 * np.arange(b - a) / S.SR)
+        cls.tj_vocals = os.path.join(cls.root, "tj_vocals.wav")
+        S.write_wav(cls.tj_vocals, vocals)
 
     def setUp(self):
         super().setUp()
@@ -641,15 +656,16 @@ class TjVideoTest(E2EBase):
         bad = os.path.join(self.work, "broken.mp4")
         with open(bad, "wb") as f:
             f.write(b"\x00not a video" * 100)
-        server = self.start()
+        server = self.start(vocals_file=self.tj_vocals)
         cmd = self.analyze_cmd("tj2", audio_path=self.tj_song, lyrics=self.lyrics, tj_video=bad,
                                language="ko")
         messages = server.run(cmd)
         self.assert_done(messages, "tj2")
-        transcript = self.check_cache("tj2", source="lyrics")
+        transcript = self.check_cache("tj2", source="lyrics", words_within=self.tj_timeline)
         self.assertNotIn("timing", transcript)
         self.assertEqual([s["text"] for s in transcript["segments"]], TJ_LINES)
-        self.assertEqual(len(server.calls("whisperx.align")), 1)
+        aligns = server.calls("whisperx.align")
+        self.assertEqual([(a["segments"], a["chars"]) for a in aligns], [(1, True)])  # Korean: char timings
         self.assertIn("TJ transcript: not used", server.read_log())
 
 
