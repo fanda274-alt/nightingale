@@ -276,6 +276,10 @@ def main():
             except json.JSONDecodeError as e:
                 _send(wfile, {"type": "error", "kind": "generic", "msg": f"Invalid JSON: {e}"})
                 continue
+            if not isinstance(cmd, dict):
+                # A bare array/string/null would crash the loop on cmd.get().
+                _send(wfile, {"type": "error", "kind": "generic", "msg": "Command must be a JSON object"})
+                continue
 
             ctype = cmd.get("type")
             if ctype == "quit":

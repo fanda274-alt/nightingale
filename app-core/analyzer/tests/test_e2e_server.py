@@ -444,6 +444,22 @@ class AnalyzeTest(E2EBase):
         self.assertEqual(self.check_cache("detect1", source="lyrics")["language"], "en")
         self.assertEqual(len(server.calls("whisperx.load_model")), 1)
 
+    def test_stems_only_keeps_the_provided_transcript(self):
+        # analyzer.rs "stems only": an LRC transcript is already in the cache.
+        provided = {"language": "en", "source": "lrc", "segments": [
+            {"text": "Morning light", "start": 2.0, "end": 3.0,
+             "words": [{"word": "Morning", "start": 2.0, "end": 2.5},
+                       {"word": "light", "start": 2.5, "end": 3.0}]}]}
+        with open(os.path.join(self.cache, "stems1_transcript.json"), "w", encoding="utf-8") as f:
+            json.dump(provided, f)
+        server = self.start()
+        messages = server.run(self.analyze_cmd("stems1", skip_transcription=True))
+        self.assert_done(messages, "stems1")
+        transcript = self.check_cache("stems1", source="lrc")
+        self.assertEqual(transcript["segments"], provided["segments"])
+        self.assertEqual(server.calls("whisperx.align"), [])
+        self.assertEqual(server.calls("whisperx.load_model"), [])
+
     def test_already_analyzed_is_skipped(self):
         server = self.start(transcribe_lines=LINES)
         server.run(self.analyze_cmd("again1", language="en"))
@@ -477,6 +493,17 @@ class MemoryTest(E2EBase):
         self.assertEqual(server.calls("demucs.separate"), [])
         self.assertEqual({c["threads"] for c in server.calls("torch.set_num_threads")}, {4})
 
+    def test_separation_oom_retries_with_demucs(self):
+        server = self.start(machine=self.LOW_MACHINE, separate_oom_tiers=["low"], transcribe_lines=LINES)
+        messages = server.run(self.analyze_cmd("oomsep", language="en"))
+        self.assert_done(messages, "oomsep")
+        self.check_cache("oomsep", source="generated")
+        self.assertEqual([c["tier"] for c in server.calls("Separator")], ["low"])
+        demucs = server.calls("demucs.separate")
+        self.assertEqual([(c["tier"], c["shifts"]) for c in demucs], [("minimal", 0)])
+        self.assertEqual([c["batch_size"] for c in server.calls("whisper.transcribe")], [1])
+        self.assert_no_temp_dirs(server)
+
     def test_oom_at_minimal_is_a_readable_error_then_next_song_works(self):
         lyrics = write_lyrics(os.path.join(self.work, "lyrics.json"), LINES)
         server = self.start(machine=self.LOW_MACHINE, align_oom_tiers=["low", "minimal"])
@@ -503,6 +530,9 @@ class ProtocolTest(E2EBase):
         msgs = server.run("{not json")
         self.assertEqual(msgs[-1]["kind"], "generic")
         self.assertIn("Invalid JSON", msgs[-1]["msg"])
+        for not_an_object in ("[1, 2]", "null", '"analyze"'):
+            msgs = server.run(not_an_object)
+            self.assertEqual(msgs[-1]["kind"], "generic", not_an_object)
         msgs = server.run({"type": "frobnicate"})
         self.assertIn("Unknown command", msgs[-1]["msg"])
         msgs = server.run({"type": "analyze", "hash": "x"})

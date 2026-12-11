@@ -15,7 +15,8 @@ every call, so a test can change it between commands sent to one server:
 * ``transcribe_lines``: what the fake Whisper "hears", spread over the audio.
 * ``detect_language``: language the fake Whisper detects (default ``en``).
 * ``separate_delay``: seconds the fake separator takes (for cancel tests).
-* ``align_oom_tiers``: resource tiers in which the fake aligner runs out of memory.
+* ``align_oom_tiers`` / ``separate_oom_tiers``: resource tiers in which the
+  fake aligner / stem separators run out of memory.
 
 Every fake call is appended as one JSON line to ``NIGHTINGALE_E2E_CALLS``.
 Needs numpy and ffmpeg. Keep this file Python 3.10-compatible.
@@ -272,6 +273,11 @@ def _make_whisperx():
 
 
 def _write_stems(source, vocals_path, instrumental_path):
+    import resources
+
+    profile = resources.active_profile()
+    if profile is not None and profile.tier in (config().get("separate_oom_tiers") or []):
+        _out_of_memory()
     delay = float(config().get("separate_delay") or 0)
     if delay:
         time.sleep(delay)
