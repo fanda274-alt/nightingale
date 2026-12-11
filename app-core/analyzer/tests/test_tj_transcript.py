@@ -118,6 +118,20 @@ class TranscriptShapeTest(Base):
         self.assertEqual([s["text"] for s in out["segments"]], lines)
         self.assertEqual(out["timing_stats"]["lines_on_screen"], 1.0)
 
+    def test_title_and_translation_lines_are_not_lyric_lines(self):
+        # Same cleaning as alignment: the "Artist - Title" header at 00:00,
+        # a credit without a colon and a translation sharing a line's stamp.
+        lines = LINES[:3]
+        raw = ["아이유 (IU) - 밤편지", "작곡 이작곡", lines[0], "romanized first line", lines[1], lines[2]]
+        stamps = [0.0, 0.5, 12.0, 12.0, 15.0, 18.0]
+        p = self.path("lyrics.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"lines": raw, "windows": [{"start": s, "end": s + 3.0} for s in stamps]},
+                      f, ensure_ascii=False)
+        self.lyrics = p
+        out, tl = self.run_tj(tj_segments(lines), lines=lines)
+        self.assertEqual(tl.call_args.args[2], lines)
+
     def test_language_override_wins_and_latin_needs_one(self):
         lines = ["hello my love", "good night"]
         self.lyrics = self.write_lyrics(lines)

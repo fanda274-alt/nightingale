@@ -1,5 +1,6 @@
 """Lyrics alignment: align pre-fetched lyrics text to vocals audio using WhisperX."""
 
+import dataclasses
 import itertools
 import json
 import math
@@ -43,24 +44,17 @@ def align_lyrics(
 
     # {base|note} markup puts a note above a word; strip it here so the
     # aligners and displayed text only see the base, and keep the spans.
-    clean_lines: list[str] = []
-    line_spans: list[list[tuple[int, int, str]]] = []
-    line_windows: list[tuple[float, float]] | None = [] if windows is not None else None
-    dropped_labels = 0
-    for index, line in enumerate(lines):
-        text = line.strip() if isinstance(line, str) else str(line).strip()
-        text, spans = cjk.parse_reading_markup(text)
-        if text and not _is_sung_line(text):
-            dropped_labels += 1
-            continue
-        if text:
-            clean_lines.append(text)
-            line_spans.append(spans)
-            if line_windows is not None and windows is not None:
-                line_windows.append(windows[index])
-    if dropped_labels:
+    cleaned = clean_lyric_lines(lines, windows)
+    clean_lines, line_spans, line_windows = cleaned.lines, cleaned.spans, cleaned.windows
+    if cleaned.labels:
         print(
-            f"[nightingale:LOG] Skipped {dropped_labels} credit/section-label lines (not sung)",
+            f"[nightingale:LOG] Skipped {cleaned.labels} title/credit/section-label lines (not sung)",
+            flush=True,
+        )
+    if cleaned.duplicates:
+        print(
+            f"[nightingale:LOG] Skipped {cleaned.duplicates} lines sharing a timestamp with a line "
+            f"in the song's own script (translation/romanization)",
             flush=True,
         )
     if any(line_spans):
@@ -341,9 +335,25 @@ _CREDIT_LINE = re.compile(
     re.IGNORECASE,
 )
 _CREDIT_BY_LINE = re.compile(
-    r"^\s*(lyrics|words|music|composed|arranged|written|produced)\s+by\s+\S",
+    r"^\s*(lyrics|words|music|composed|arranged|written|produced)"
+    r"(\s*(&|and|/|,)\s*(lyrics|words|music|composed|arranged|written|produced))*\s+by\s+\S",
     re.IGNORECASE,
 )
+# The same credits without a colon ("작곡 김이나", "작사/작곡 아이유"): only on a
+# short line, the keyword followed by a name.
+_CREDIT_NAME_LINE = re.compile(
+    r"^\s*(작사|작곡|편곡|作詞|作曲|編曲|作词|编曲)(\s*[/,&·]\s*(작사|작곡|편곡|作詞|作曲|編曲|作词|编曲))*"
+    r"\s+\S",
+)
+_CREDIT_NAME_MAX_CHARS = 40
+# "아이유 (IU) - 밤편지": an "Artist - Title" header, among the first lines and
+# stamped near 00:00 (a sung line that early with " - " in it is very rare).
+_TITLE_LINE = re.compile(r"^(?=.{3,120}$)\S.*?\s[-–—]\s+\S.*$")
+_TITLE_MAX_INDEX = 3
+_TITLE_MAX_START_SECONDS = 1.0
+# Lines starting within this of each other share a timestamp.
+_SAME_START_SECONDS = 0.05
+_PRIMARY_SCRIPT_SHARE = 0.2
 _SECTION_LABEL = re.compile(
     r"^\s*[\[(]\s*(verse|chorus|pre-?chorus|post-?chorus|hook|bridge|intro|outro|refrain|"
     r"interlude|instrumental|간주|간주\s*중|전주|후렴|브릿지|코러스)"
@@ -356,7 +366,118 @@ def _is_sung_line(text: str) -> bool:
     """False for credit lines, bare section labels and lines with no letters."""
     if not any(ch.isalnum() for ch in text):
         return False
-    return not (_CREDIT_LINE.match(text) or _CREDIT_BY_LINE.match(text) or _SECTION_LABEL.match(text))
+    return not (
+        _CREDIT_LINE.match(text) or _CREDIT_BY_LINE.match(text) or _SECTION_LABEL.match(text)
+        or (len(text) <= _CREDIT_NAME_MAX_CHARS and _CREDIT_NAME_LINE.match(text))
+    )
+
+
+def _is_title_line(text: str, index: int, window: tuple[float, float] | None) -> bool:
+    """A "Artist - Title" header at the top of the lyrics (LRCLIB copies it
+    from Korean music sites, stamped 00:00): with timings, any of the first
+    lines starting near 00:00; without, only the very first line."""
+    if index >= _TITLE_MAX_INDEX or (window is None and index > 0):
+        return False
+    if window is not None and window[0] > _TITLE_MAX_START_SECONDS:
+        return False
+    return bool(_TITLE_LINE.match(text))
+
+
+@dataclasses.dataclass
+class CleanLyrics:
+    """Lyric lines that are sung, see :func:`clean_lyric_lines`."""
+
+    lines: list[str]
+    spans: list[list[tuple[int, int, str]]]
+    windows: list[tuple[float, float]] | None
+    labels: int = 0
+    duplicates: int = 0
+
+
+def clean_lyric_lines(raw_lines, windows: list[tuple[float, float]] | None = None) -> CleanLyrics:
+    """The lyric lines to align and show, with their note spans and windows.
+
+    Drops lines nobody sings: an "Artist - Title" header near 00:00, credit
+    lines, section labels. With line timings, of lines sharing one timestamp
+    (an LRC carrying a translation or romanization under each line) only those
+    in the song's own script are kept. Shared by alignment and the TJ
+    transcript so both see the same lines.
+    """
+    texts: list[str] = []
+    spans: list[list[tuple[int, int, str]]] = []
+    kept_windows: list[tuple[float, float]] = []
+    labels = 0
+    for index, line in enumerate(raw_lines):
+        text = line.strip() if isinstance(line, str) else str(line).strip()
+        text, line_spans = cjk.parse_reading_markup(text)
+        if not text:
+            continue
+        window = windows[index] if windows is not None else None
+        if not _is_sung_line(text) or _is_title_line(text, index, window):
+            labels += 1
+            continue
+        texts.append(text)
+        spans.append(line_spans)
+        if window is not None:
+            kept_windows.append(window)
+    if windows is None:
+        return CleanLyrics(texts, spans, None, labels)
+    keep = _primary_script_lines(texts, kept_windows)
+    return CleanLyrics(
+        [texts[i] for i in keep], [spans[i] for i in keep], [kept_windows[i] for i in keep],
+        labels, len(texts) - len(keep),
+    )
+
+
+def _script_counts(text: str) -> tuple[int, int, int]:
+    """Letters in ``text``: (Hangul, kana/Han, other)."""
+    hangul = cjk_count = other = 0
+    for ch in text:
+        if not ch.isalpha():
+            continue
+        c = ord(ch)
+        if 0xAC00 <= c <= 0xD7AF or 0x1100 <= c <= 0x11FF or 0x3130 <= c <= 0x318F:
+            hangul += 1
+        elif 0x3040 <= c <= 0x30FF or 0x3400 <= c <= 0x9FFF:
+            cjk_count += 1
+        else:
+            other += 1
+    return hangul, cjk_count, other
+
+
+def _primary_script_lines(texts: list[str], windows: list[tuple[float, float]]) -> list[int]:
+    """Indices of the lines to keep where several share a start time.
+
+    The song's script is Hangul or kana/Han when that makes up a fair share of
+    all letters (Latin translations are wordier), else Latin. In a group of
+    lines starting together, lines with much less of that script than the
+    group's best are translations or romanizations; lines in the same script
+    (a duet's two parts) are all kept.
+    """
+    totals = [sum(c) for c in zip(*(_script_counts(t) for t in texts))] or [0, 0, 0]
+    letters = sum(totals)
+    if letters and totals[0] >= _PRIMARY_SCRIPT_SHARE * letters:
+        script = 0
+    elif letters and totals[1] >= _PRIMARY_SCRIPT_SHARE * letters:
+        script = 1
+    else:
+        script = 2
+
+    def share(text: str) -> float:
+        counts = _script_counts(text)
+        return counts[script] / max(1, sum(counts))
+
+    keep: list[int] = []
+    i = 0
+    while i < len(texts):
+        j = i + 1
+        while j < len(texts) and abs(windows[j][0] - windows[i][0]) <= _SAME_START_SECONDS:
+            j += 1
+        group = range(i, j)
+        best = max(share(texts[k]) for k in group)
+        keep.extend(k for k in group if j - i == 1 or share(texts[k]) >= 0.5 * best)
+        i = j
+    return keep
 
 
 def _fit_lrc_windows(
