@@ -330,6 +330,32 @@ def _make_separator():
     return {"audio_separator": pkg, "audio_separator.separator": sep}
 
 
+# ─── Parakeet (onnx-asr, the CPU backend) ────────────────────────────
+
+
+class FakeOnnxAsr:
+    def recognize(self, wav_path, timestamps=False, **kw):
+        audio = load_audio(wav_path)
+        words = " ".join(config().get("transcribe_lines") or []).split()
+        record("onnx_asr.recognize", seconds=round(len(audio) / SR, 2), timestamps=timestamps)
+        if not words:
+            return {"text": "", "words": []}
+        spans = _place_words(audio, 0.0, len(audio) / SR, words)
+        return {"text": " ".join(words),
+                "words": [{"word": w, "start": s, "end": e} for w, (s, e) in zip(words, spans)]}
+
+
+def _make_onnx_asr():
+    mod = types.ModuleType("onnx_asr")
+
+    def load_model(model_id, quantization=None, providers=None, **kw):
+        record("onnx_asr.load_model", model=model_id, quantization=quantization)
+        return FakeOnnxAsr()
+
+    mod.load_model = load_model
+    return {"onnx_asr": mod}
+
+
 # ─── small optional libraries ────────────────────────────────────────
 
 
@@ -361,6 +387,7 @@ def fake_modules() -> dict:
     mods = {"torch": _make_torch()}
     mods.update(_make_whisperx())
     mods.update(_make_separator())
+    mods.update(_make_onnx_asr())
     mods.update(_optional_fakes())
     return mods
 

@@ -410,6 +410,16 @@ class AnalyzeTest(E2EBase):
         self.assertEqual(len(server.calls("Separator.separate")), 1)
         self.assert_no_temp_dirs(server)
 
+    def test_parakeet_transcription(self):
+        server = self.start(transcribe_lines=LINES, detect_language="en")
+        messages = server.run(self.analyze_cmd("parakeet1", engine="parakeet"))
+        self.assert_done(messages, "parakeet1")
+        transcript = self.check_cache("parakeet1", source="generated", words_within=self.timeline)
+        self.assertEqual(transcript["language"], "en")
+        self.assertEqual([c["model"] for c in server.calls("whisperx.load_model")], ["tiny"])
+        self.assertEqual(len(server.calls("onnx_asr.recognize")), 1)
+        self.assertEqual(server.calls("whisperx.align"), [], "Parakeet words need no alignment")
+
     def test_lyrics_without_timing(self):
         lyrics = write_lyrics(os.path.join(self.work, "plain_lyrics.json"),
                               ["[Verse 1]", "Lyrics by Somebody: Someone"] + LINES)
@@ -459,6 +469,21 @@ class AnalyzeTest(E2EBase):
         self.assertEqual(transcript["segments"], provided["segments"])
         self.assertEqual(server.calls("whisperx.align"), [])
         self.assertEqual(server.calls("whisperx.load_model"), [])
+
+    def test_realign_reuses_stems(self):
+        server = self.start(transcribe_lines=LINES, detect_language="en")
+        self.assert_done(server.run(self.analyze_cmd("realign1", language="en")), "realign1")
+        # analyzer.rs realign_one: lyrics from the transcript's lines, transcript removed.
+        transcript = self.load_transcript("realign1")
+        lyrics = write_lyrics(os.path.join(self.cache, "realign1_lyrics.json"),
+                              [seg["text"].strip() for seg in transcript["segments"]])
+        os.remove(os.path.join(self.cache, "realign1_transcript.json"))
+        server.clear_calls()
+        messages = server.run(self.analyze_cmd("realign1", lyrics=lyrics, language="en"))
+        self.assert_done(messages, "realign1")
+        self.check_cache("realign1", source="lyrics", words_within=self.timeline)
+        self.assertEqual(server.calls("Separator"), [])
+        self.assertEqual(len(server.calls("whisperx.align")), 1)
 
     def test_already_analyzed_is_skipped(self):
         server = self.start(transcribe_lines=LINES)
