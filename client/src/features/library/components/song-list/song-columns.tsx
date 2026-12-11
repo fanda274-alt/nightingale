@@ -40,6 +40,7 @@ export const SONG_COLUMNS: SongColumn[] = [
       <AlbumArt
         song={song}
         className="size-10 rounded-md"
+        displaySize={40}
         fallbackIconClassName="size-5"
         showVideoBadge
       />

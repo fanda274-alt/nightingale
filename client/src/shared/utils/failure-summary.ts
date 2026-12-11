@@ -52,3 +52,30 @@ export function failureSummary(message: string, preferKorean: boolean): string |
   const summary = fromTraceback ? readable : pickLanguage(readable, preferKorean);
   return summary === whole ? undefined : summary;
 }
+
+const SENTENCE_END = /(?<=[.!?。！？])\s+/;
+const REASON_MAX_CHARS = 120;
+
+/**
+ * A short reason for a one-line slot such as a job row: the first sentence of
+ * the readable part, in the reader's language where the analyzer gave both,
+ * cut to fit. Unlike failureSummary it never stays silent for a message that
+ * is a single paragraph, since the row shows no log beside it. Undefined only
+ * when the message is empty.
+ */
+export function failureReason(message: string, preferKorean: boolean): string | undefined {
+  const whole = message.trim();
+  if (whole === '') {
+    return undefined;
+  }
+  const readable = failureSummary(whole, preferKorean) ?? pickLanguage(whole, preferKorean);
+  const firstLine =
+    readable
+      .split('\n')
+      .map((line) => line.trim())
+      .find((line) => line !== '') ?? readable;
+  const sentence = (firstLine.split(SENTENCE_END)[0] ?? firstLine).trim();
+  return sentence.length > REASON_MAX_CHARS
+    ? `${sentence.slice(0, REASON_MAX_CHARS - 1).trimEnd()}…`
+    : sentence;
+}

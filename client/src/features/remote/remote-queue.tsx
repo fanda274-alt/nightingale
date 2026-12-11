@@ -279,7 +279,7 @@ function RemoteSearch() {
                     }
                     className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none active:bg-accent disabled:pointer-events-none disabled:opacity-50"
                   >
-                    <AlbumArt song={song} className="size-9 rounded-sm" />
+                    <AlbumArt song={song} className="size-9 rounded-sm" displaySize={36} />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm">{song.title}</p>
                       <p className="truncate text-xs text-muted-foreground">{song.artist}</p>

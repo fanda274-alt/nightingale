@@ -83,7 +83,7 @@ function QueueItem({ entry, index, disabled, onRemove, dragFromRow }: QueueItemP
           <GripVerticalIcon className="size-4" />
         </button>
       )}
-      <AlbumArt song={entry.song} className="size-10 rounded-sm" />
+      <AlbumArt song={entry.song} className="size-10 rounded-sm" displaySize={40} />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center text-sm font-medium">
           <p className="truncate">{entry.song.title}</p>
