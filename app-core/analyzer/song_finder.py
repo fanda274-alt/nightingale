@@ -894,7 +894,13 @@ def download_tj_video(url: str, out: Path, tools: Tools, log: Callable[[str], No
         elif d.get("status") == "finished":
             finished[0] += share
 
-    with tempfile.TemporaryDirectory(prefix="nightingale-tj-") as tmp:
+    # 마감 시간(180초)이나 취소로 강제 종료되면 정리 코드가 돌지 않아요: 일반 받기와
+    # 같은 이름 형식을 써서 다음 받기 때 sweep_stale_fetch_dirs가 지우게 합니다.
+    try:
+        sweep_stale_fetch_dirs()
+    except Exception:
+        pass
+    with tempfile.TemporaryDirectory(prefix=FETCH_TEMP_PREFIX, ignore_cleanup_errors=True) as tmp:
         opts = ydl_base_opts(tools, log) | TJ_TIMING_FORMAT | {
             "outtmpl": {"default": str(Path(tmp) / "%(id)s.%(ext)s")},
             "progress_hooks": [hook],

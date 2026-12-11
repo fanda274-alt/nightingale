@@ -80,5 +80,37 @@ class DownloadTest(unittest.TestCase):
             self.assertEqual([p.name for p in dest.parent.iterdir()], [dest.name])
 
 
+class TjDownloadTempTest(unittest.TestCase):
+    """The TJ video download is killed at its deadline or on a cancel like any
+    other fetch, so its work folder must be one the sweep recognises."""
+
+    def test_tj_download_uses_a_swept_temp_folder_and_sweeps_old_ones(self):
+        with tempfile.TemporaryDirectory() as tmp_root, tempfile.TemporaryDirectory() as cache:
+            now = __import__("time").time()
+            leaked = os.path.join(tmp_root, song_finder.FETCH_TEMP_PREFIX + "k2j_4h1x")
+            os.mkdir(leaked)
+            os.utime(leaked, (now - 5 * 3600, now - 5 * 3600))
+            seen = []
+            module = fake_yt_dlp()
+            real = module.YoutubeDL
+
+            class Recording(real):
+                def extract_info(self, url, download=False):
+                    seen.append(os.path.basename(os.path.dirname(self.opts["outtmpl"]["default"])))
+                    return super().extract_info(url, download)
+
+            module.YoutubeDL = Recording
+            out = Path(cache, "곡_tj.mp4")
+            with stubbed({"yt_dlp": module}), \
+                    mock.patch.object(song_finder.tempfile, "tempdir", tmp_root):
+                song_finder.download_tj_video(
+                    "https://example.invalid/v", out, song_finder.Tools(None, None),
+                    lambda *a: None, lambda *a: None)
+            self.assertTrue(out.is_file())
+            self.assertEqual(len(seen), 1)
+            self.assertTrue(seen[0].startswith(song_finder.FETCH_TEMP_PREFIX), seen[0])
+            self.assertEqual(os.listdir(tmp_root), [])
+
+
 if __name__ == "__main__":
     unittest.main()
