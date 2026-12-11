@@ -5,6 +5,7 @@ import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router';
 
 import { loadInterfaceLanguage } from '@/bridge/remote-control';
+import { onEventsReconnected } from '@/bridge/runtime';
 import { MenuFocusProvider } from '@/features/menu/providers/menu-focus-context';
 import { syncLanguagePreference, useTranslation } from '@/i18n';
 import { Toaster } from '@/shared/components/ui/sonner';
@@ -17,6 +18,12 @@ import { NavInputProvider } from './providers/nav-input-context';
 import { ThemeProvider } from './providers/theme-context';
 
 const queryClient = new QueryClient();
+
+// Events sent while the phone's socket was down (weak Wi-Fi, locked screen)
+// are lost: read the queue, progress and options again once it is back.
+onEventsReconnected(() => {
+  void queryClient.invalidateQueries();
+});
 
 // Screens load on first visit. The playback window then never parses the
 // library, settings or song finder, and the main window never parses the
