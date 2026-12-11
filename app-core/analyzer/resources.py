@@ -387,11 +387,17 @@ def demucs_shifts() -> int:
     return _active.demucs_shifts if _active else 1
 
 
-def mdxc_params() -> dict | None:
-    """Full ``mdxc_params`` dict for audio-separator, or None for its defaults."""
+def mdxc_params(defaults: dict | None = None) -> dict | None:
+    """Full ``mdxc_params`` dict for audio-separator, or None for its defaults.
+
+    audio-separator uses the dict as given (no merge with its own defaults),
+    so pass the installed ``Separator``'s default as ``defaults``: only the
+    overlap changes and keys added by newer versions are kept.
+    """
     if not _active or _active.mdxc_overlap is None:
         return None
-    return {**MDXC_DEFAULTS, "overlap": _active.mdxc_overlap}
+    base = defaults if isinstance(defaults, dict) and defaults else MDXC_DEFAULTS
+    return {**MDXC_DEFAULTS, **base, "overlap": _active.mdxc_overlap}
 
 
 def qwen_batch(default: int) -> int:

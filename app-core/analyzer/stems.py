@@ -118,10 +118,12 @@ def _separator_kwargs(separator_cls, models_dir: str, work_dir: str) -> dict:
     try:
         import inspect
 
-        accepted = set(inspect.signature(separator_cls.__init__).parameters)
+        params = inspect.signature(separator_cls.__init__).parameters
     except (TypeError, ValueError):
-        accepted = set()
-    mdxc = resources.mdxc_params()
+        params = {}
+    accepted = set(params)
+    default_mdxc = params["mdxc_params"].default if "mdxc_params" in params else None
+    mdxc = resources.mdxc_params(default_mdxc)
     if mdxc is not None:
         # The Roformer karaoke model runs every chunk/overlap samples; the
         # library default overlap=8 makes it 4x slower on CPU than overlap=2.

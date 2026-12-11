@@ -520,6 +520,22 @@ class SeparatorKwargsTest(unittest.TestCase):
         self.assertEqual(kwargs["mdxc_params"]["overlap"], 2)
         self.assertTrue(kwargs["use_soundfile"])
 
+    def test_keeps_installed_defaults_and_new_keys(self):
+        # audio-separator 0.49 defaults: batch_size/overlap None (from the
+        # model's YAML); a key unknown to us must survive.
+        default = {"segment_size": 256, "override_model_segment_size": False,
+                   "batch_size": None, "overlap": None, "pitch_shift": 0, "new_knob": 7}
+
+        class Separator:
+            def __init__(self, model_file_dir=None, output_dir=None, use_soundfile=False,
+                         mdxc_params=default):
+                pass
+
+        with resources.using_profile(resources.select_profile("cpu", machine=I3_8GB)):
+            kwargs = self.stems._separator_kwargs(Separator, "models", "work")
+        self.assertEqual(kwargs["mdxc_params"], dict(default, overlap=2))
+        self.assertIsNone(default["overlap"])  # the library's default is not mutated
+
     def test_full_tier_and_old_versions_unchanged(self):
         class OldSeparator:
             def __init__(self, model_file_dir=None, output_dir=None):
