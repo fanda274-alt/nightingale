@@ -610,7 +610,7 @@
   "settings.higherValuesImproveAccuracyAtDescription": "Höhere Werte verbessern die Genauigkeit auf Kosten der Geschwindigkeit",
   "settings.higherValuesUseMoreMemoryDescription": "Höhere Werte brauchen mehr Speicher, verarbeiten aber schneller",
   "settings.howEachWordIsTimedDescription": "Wie jedes Wort auf das Audio getaktet wird.",
-  "settings.howLoudTheVocalsMustDescription": "Wie laut der Gesang sein muss, um als Anfang und Ende des Liedes zu gelten. Senke den Wert, wenn leise Intros, Outros oder leiser Gesang abgeschnitten werden; erhöhe ihn, um mehr Stille zu entfernen ( {{value1}} % des lautesten Moments)",
+  "settings.howLoudTheVocalsMustDescription": "Wie laut der Gesang sein muss, um als Anfang und Ende des Liedes zu gelten. Senke den Wert, wenn leise Intros, Outros oder leiser Gesang abgeschnitten werden; erhöhe ihn, um mehr Stille zu entfernen ({{value1}} % des lautesten Moments)",
   "settings.howVocalsAreSplitFromTheMusic": "Wie der Gesang von der Musik getrennt wird.",
   "settings.separatorCpuTime.karaoke": "Auf diesem PC (ohne Grafikkarte) dauert das schätzungsweise 20–30 Minuten pro Song.",
   "settings.separatorCpuTime.demucs": "Auf diesem PC (ohne Grafikkarte) dauert das schätzungsweise 1–2 Minuten pro Song.",

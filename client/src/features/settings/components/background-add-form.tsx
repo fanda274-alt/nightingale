@@ -78,7 +78,7 @@ export function BackgroundAddForm({
       <Field>
         <Label htmlFor="background-name">{t('settings.backgroundAddForm.name')}</Label>
         <Input
-          id="settings.backgroundAddForm.backgroundName"
+          id="background-name"
           value={draft.name}
           maxLength={80}
           placeholder={t('settings.backgroundAddForm.myBackground')}
@@ -91,7 +91,7 @@ export function BackgroundAddForm({
         <Field>
           <Label htmlFor="background-url">{t('settings.backgroundAddForm.httpsLink')}</Label>
           <Input
-            id="settings.backgroundAddForm.backgroundUrl"
+            id="background-url"
             type="url"
             value={draft.url}
             maxLength={2048}

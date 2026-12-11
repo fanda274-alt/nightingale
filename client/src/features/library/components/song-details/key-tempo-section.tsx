@@ -26,10 +26,7 @@ export const KeyTempoSection = ({
 
   return (
     <section className={sectionClass} aria-labelledby="song-adjustments-heading">
-      <h3
-        id="library.songDetails.keyTempoSection.songAdjustmentsHeading"
-        className="mb-2 text-xs font-semibold"
-      >
+      <h3 id="song-adjustments-heading" className="mb-2 text-xs font-semibold">
         {t('library.songDetails.keyTempoSection.keyTempo')}
       </h3>
       {supportsShifts ? (
