@@ -42,8 +42,10 @@ impl ProfileStore {
             let _ = std::fs::create_dir_all(parent);
         }
 
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
+        if let Ok(json) = serde_json::to_string_pretty(self)
+            && let Err(error) = crate::config::write_atomic(&path, json.as_bytes())
+        {
+            tracing::warn!("failed writing profiles: {error}");
         }
     }
 

@@ -644,7 +644,9 @@ fn write_tempo_transcript(
     transcript["tempo"] = Value::from(tempo);
     transcript["key"] = Value::from(key);
     let path = cache.variant_transcript_path(file_hash, tempo);
-    std::fs::write(&path, serde_json::to_string_pretty(&transcript)?)?;
+    // Atomic: a truncated variant left by a power cut would be served as-is
+    // on every later play at this tempo (it is only rebuilt when missing).
+    crate::config::write_atomic(&path, serde_json::to_string_pretty(&transcript)?.as_bytes())?;
     Ok(path)
 }
 

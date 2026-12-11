@@ -69,12 +69,8 @@ impl RemoteControl {
 
         // Write then rename: a crash mid-write must not truncate the token,
         // which would invalidate every QR code already printed.
-        let temporary = path.with_extension("json.part");
-        let result =
-            std::fs::write(&temporary, json).and_then(|()| std::fs::rename(&temporary, &path));
-        if let Err(error) = result {
+        if let Err(error) = crate::config::write_atomic(&path, json.as_bytes()) {
             tracing::warn!("failed writing remote control state: {error}");
-            let _ = std::fs::remove_file(&temporary);
         }
     }
 
