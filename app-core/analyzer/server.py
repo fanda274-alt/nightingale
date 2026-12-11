@@ -40,6 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # Must run before torch is imported (via gpu.py): OpenMP/MKL read these once.
 import resources
+resources.utf8_stdio()
 resources.configure_thread_env()
 
 from gpu import end_of_song_cleanup, hard_free_gpu, log_vram, reset_peak_stats, vram_snapshot
