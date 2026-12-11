@@ -5,13 +5,7 @@ import {
   usePlaybackTransportActions,
   usePlaybackTransportState,
 } from '@/features/playback/providers';
-import {
-  BUBBLE_COUNTDOWN_SEC,
-  findCurrentSegment,
-  GAP_THRESHOLD_SEC,
-  LYRICS_LEAD,
-  SEGMENT_LINGER,
-} from '@/features/playback/utils/lyrics-gap';
+import { findCurrentSegment, segmentVisibility } from '@/features/playback/utils/lyrics-gap';
 import { wordFill } from '@/features/playback/utils/word-fill';
 import { cn } from '@/shared/utils/cn';
 import type { AppConfig } from '@/types/AppConfig';
@@ -127,51 +121,6 @@ const hasReading = (word: Word): boolean => typeof word.reading === 'string' && 
 // ("la la la") with the same rounded start and end.
 const wordKey = (word: Word, index: number): string =>
   `${index}-${word.start}-${word.end}-${word.word}`;
-
-type SegmentVisibility = {
-  segment: Segment;
-  isActive: boolean;
-  bridgeShortGap: boolean;
-  showCountdown: boolean;
-  showCurrent: boolean;
-  showNext: boolean;
-  timeUntil: number;
-};
-
-const segmentEdges = (segments: readonly Segment[], index: number) => ({
-  gapBefore: index === 0 ? segments[index].start : segments[index].start - segments[index - 1].end,
-  nextStart: index + 1 < segments.length ? segments[index + 1].start : Infinity,
-});
-
-function segmentVisibility(
-  segments: readonly Segment[],
-  index: number,
-  time: number,
-): SegmentVisibility {
-  const segment = segments[index];
-  const { gapBefore, nextStart } = segmentEdges(segments, index);
-  const timeUntil = segment.start - time;
-  const isActive = time >= segment.start - LYRICS_LEAD && time <= segment.end + SEGMENT_LINGER;
-  const showCountdown =
-    gapBefore >= GAP_THRESHOLD_SEC && timeUntil > 0 && timeUntil <= BUBBLE_COUNTDOWN_SEC;
-  const bridgeShortGap =
-    time > segment.end + SEGMENT_LINGER && nextStart - segment.end < GAP_THRESHOLD_SEC;
-  const showCurrent = isActive || showCountdown || bridgeShortGap;
-  const nextIsContinuous =
-    index + 1 < segments.length && nextStart - segment.end < GAP_THRESHOLD_SEC;
-  const inLongGap = gapBefore >= GAP_THRESHOLD_SEC && timeUntil > LYRICS_LEAD;
-  const showNext = [showCurrent, nextIsContinuous, !inLongGap || showCountdown].every(Boolean);
-
-  return {
-    segment,
-    isActive,
-    bridgeShortGap,
-    showCountdown,
-    showCurrent,
-    showNext,
-    timeUntil,
-  };
-}
 
 type LyricsDisplayProps = {
   segments: Segment[];

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import type { Segment } from '@/types/Transcript';
 
-import { findCurrentSegment, lineJumpTarget } from './lyrics-gap';
+import { findCurrentSegment, lineJumpTarget, segmentVisibility } from './lyrics-gap';
 
 const seg = (start: number, end: number): Segment => ({ text: '', start, end, words: [] });
 
@@ -37,4 +37,23 @@ void test('while a line is sung, jumps go to its neighbours', () => {
 void test('there is no next line after the last one or without lyrics', () => {
   assert.equal(lineJumpTarget(lines, 32, 2, 1).target, -1);
   assert.deepEqual(lineJumpTarget([], 3, 0, 1), { index: -1, target: -1 });
+});
+
+void test('a first line after a short intro shows with its countdown before it is sung', () => {
+  const shortIntro = [seg(2, 5), seg(6, 9)];
+  const early = segmentVisibility(shortIntro, 0, 0.5);
+  assert.equal(early.showCurrent, true);
+  assert.equal(early.showCountdown, true);
+  assert.equal(early.showNext, true);
+});
+
+void test('a first line after a long intro waits for its countdown', () => {
+  assert.equal(segmentVisibility(lines, 0, 2).showCurrent, false);
+  assert.equal(segmentVisibility(lines, 0, 7.5).showCountdown, true);
+});
+
+void test('a line after a short gap gets no countdown', () => {
+  const visibility = segmentVisibility(lines, 1, 14.9);
+  assert.equal(visibility.showCountdown, false);
+  assert.equal(visibility.showCurrent, true);
 });
