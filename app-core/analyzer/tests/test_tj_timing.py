@@ -1,0 +1,251 @@
+"""Tests for tj_timing: reading lyric timing from a TJ-style karaoke video.
+
+The end-to-end tests render short synthetic karaoke videos with tj_synth
+(needs ffmpeg with libx264 and Pillow) and score the timing read back against
+the known truth. They are skipped when ffmpeg or Pillow is missing.
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
+
+import tj_timing as T  # noqa: E402
+
+try:
+    import PIL  # noqa: F401
+
+    HAVE_PIL = True
+except ImportError:
+    HAVE_PIL = False
+
+HAVE_FFMPEG = shutil.which(os.environ.get("FFMPEG_PATH", "ffmpeg")) is not None and shutil.which("ffmpeg") is not None
+E2E = HAVE_FFMPEG and HAVE_PIL
+
+
+class _Quiet:
+    """Silence the module's progress log during a test."""
+
+    def __enter__(self):
+        self._log = T._log
+        T._log = lambda msg: None
+
+    def __exit__(self, *exc):
+        T._log = self._log
+
+
+def _errors(S, score, layouts, fetched, segments, extra_prefix="라라라"):
+    """Start/end errors (seconds) of every timed word that is on screen."""
+    truth = S.truth_words(score, layouts)
+    src, ti = [], 0
+    for line in fetched:
+        for _ in line.split():
+            if line.startswith(extra_prefix):
+                src.append(None)
+            else:
+                src.append(ti)
+                ti += 1
+    got = [w for seg in segments for w in seg["words"]]
+    assert len(got) == len(src), (len(got), len(src))
+    starts, ends = [], []
+    for w, k in zip(got, src):
+        if k is None or w.get("estimated"):
+            continue
+        text, s, e = truth[k][:3]
+        assert text == w["word"], (text, w["word"])
+        starts.append(w["start"] - s)
+        ends.append(w["end"] - e)
+    return np.abs(starts), np.abs(ends)
+
+
+@unittest.skipUnless(E2E, "needs ffmpeg and Pillow")
+class TjVideoTest(unittest.TestCase):
+    """One short clip per look; each is rendered once and read once."""
+
+    LINES = [
+        "하나 둘 세어 보다가",
+        "어느새 별이 떠오르네",
+        "괜찮아 천천히 가도 돼",
+        "내일은 또 다른 하루니까",
+        "손을 잡고 노래해 봐",
+        "환한 햇살 아래서",
+    ]
+
+    @classmethod
+    def setUpClass(cls):
+        import tj_synth as S
+
+        cls.S = S
+        cls.tmp = tempfile.mkdtemp(prefix="tj_test_")
+        cls.score = S.make_score(4, cls.LINES)
+        cls.orig = S.render_audio(cls.score, karaoke=False)
+        cls.orig_path = os.path.join(cls.tmp, "orig.wav")
+        S.write_wav(cls.orig_path, cls.orig)
+        cls.tj_audio = S.render_audio(cls.score, karaoke=True)
+        lines = cls.LINES
+        # Lyrics as a lyrics site might have them: two screen lines joined into
+        # one, and a line TJ never shows.
+        cls.fetched = [lines[0], lines[1] + " " + lines[2], "라라라 라라라 라라라"] + lines[3:]
+        cls.font = S.find_font()
+        cls.cache = {}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _video(self, name, style=None, font="default"):
+        if name not in self.cache:
+            font_path = self.font if font == "default" else font
+            path = os.path.join(self.tmp, name + ".mp4")
+            layouts = self.S.render_video(self.score, path, self.tj_audio, font_path, style=style)
+            self.cache[name] = (path, layouts)
+        return self.cache[name]
+
+    def _read(self, name, style=None, font="default", lines=None):
+        path, layouts = self._video(name, style, font)
+        with _Quiet():
+            segments, stats = T.time_lyrics(path, self.orig_path, lines or self.fetched)
+        return layouts, segments, stats
+
+    def _check(self, layouts, segments, stats, med=0.08, p95=0.3):
+        starts, ends = _errors(self.S, self.score, layouts, self.fetched, segments)
+        self.assertGreaterEqual(len(starts), 20)
+        self.assertLess(float(np.median(starts)), med, f"start errors {np.round(starts, 3)}")
+        self.assertLess(float(np.percentile(starts, 95)), p95, f"start errors {np.round(starts, 3)}")
+        self.assertLess(float(np.median(ends)), med + 0.02, f"end errors {np.round(ends, 3)}")
+        self.assertLess(float(np.percentile(ends, 95)), p95, f"end errors {np.round(ends, 3)}")
+        self.assertGreaterEqual(stats["coverage"], 0.8)
+        self.assertAlmostEqual(stats["tempo"], 1 / self.S.TJ_RATE, delta=0.01)
+
+    def test_plain_video(self):
+        layouts, segments, stats = self._read("plain")
+        self._check(layouts, segments, stats)
+        # Every screen line found, nothing invented for the extra lyric line.
+        self.assertEqual(stats["lines"], len(self.LINES))
+        extra = [s for s in segments if s["text"].startswith("라라라")]
+        self.assertTrue(all(w.get("estimated") for s in extra for w in s["words"]))
+        # Fill knots rise through each word.
+        for seg in segments:
+            for w in seg["words"]:
+                ts = [t for t, _ in w.get("_syl", [])]
+                self.assertEqual(ts, sorted(ts))
+                if ts:
+                    self.assertGreaterEqual(ts[0], w["start"] - 1e-3)
+                    self.assertLessEqual(ts[-1], w["end"] + 1e-3)
+
+    def test_duet_busy_background_low_bitrate(self):
+        style = self.S.Style(duet=self.S.PINK, background="busy", crf=34, instant_swap=True)
+        layouts, segments, stats = self._read("duet_busy", style)
+        self._check(layouts, segments, stats)
+
+    def test_pink_cards_countdown(self):
+        style = self.S.Style(sung=self.S.PINK, title_in_rows=True, ending_card=True, countdown=True)
+        layouts, segments, stats = self._read("pink_cards", style)
+        self._check(layouts, segments, stats)
+
+    def test_block_glyphs_without_font(self):
+        # No Korean font: tj_synth draws each syllable as an outlined block.
+        layouts, segments, stats = self._read("blocks", font=None)
+        self._check(layouts, segments, stats)
+
+    def test_wrong_lyrics_are_rejected(self):
+        other = ["사랑은 언제나 그렇게 와", "너의 눈빛 속에 숨어 있던", "그 말을 이제야 들어",
+                 "멈춰 버린 시간 속에서", "우린 다시 만나 노래해", "하얀 눈이 내리던 밤 창밖을 바라보며"]
+        path, _ = self._video("plain")
+        with _Quiet(), self.assertRaises(T.TjTimingError) as ctx:
+            T.time_lyrics(path, self.orig_path, other)
+        self.assertIn("lyrics", str(ctx.exception))
+
+    def test_unrelated_soundtrack_is_rejected(self):
+        path, _ = self._video("plain")
+        other = self.S.make_score(9, self.LINES[::-1])
+        audio = self.S.render_audio(other, karaoke=False, seed=9)
+        with _Quiet(), self.assertRaises(T.TjTimingError) as ctx:
+            T.time_lyrics(path, self.orig_path, self.fetched, sync_audio=audio)
+        self.assertIn("soundtrack", str(ctx.exception))
+
+    def test_video_without_lyrics_is_rejected(self):
+        path = os.path.join(self.tmp, "nolyrics.mp4")
+        import subprocess
+
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30",
+                        "-t", "8", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", path],
+                       check=True)
+        with _Quiet(), self.assertRaises(T.TjTimingError):
+            T.time_lyrics(path, self.orig_path, self.fetched)
+
+
+@unittest.skipUnless(E2E, "needs ffmpeg and Pillow")
+class SyncTest(unittest.TestCase):
+    def test_key_shift_and_tempo(self):
+        import tj_synth as S
+
+        score = S.make_score(4, TjVideoTest.LINES)
+        orig = S.render_audio(score, karaoke=False)
+        tj = S.render_audio(score, karaoke=True, key_shift=2)
+        with _Quiet():
+            smap = T.sync_map(tj, orig, S.SR, (S.TJ_OFFSET, len(tj) / S.SR))
+        self.assertEqual(smap.key_shift, 10)  # TJ two semitones up: roll its chroma back by two
+        self.assertAlmostEqual(smap.tempo, 1 / S.TJ_RATE, delta=0.01)
+        for t in (10.0, 20.0, 30.0):
+            self.assertAlmostEqual(smap(t), S.orig_time(t), delta=0.12)
+
+
+class HelperTest(unittest.TestCase):
+    def test_packed_classes_match_rgb(self):
+        rng = np.random.default_rng(0)
+        rgb = rng.integers(0, 32, (40, 50, 3)).astype(np.uint8) * 8
+        rgb[..., 1] |= 4 * rng.integers(0, 2, (40, 50)).astype(np.uint8)
+        rgb[:5] = [255, 255, 255]
+        rgb[5:10] = [40, 110, 255]  # saturated blue: chroma * 255 once overflowed
+        r, g, b = (rgb[..., i].astype(np.uint16) for i in range(3))
+        packed = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+        cls, dark = T.classify_packed(packed.astype(np.uint16))
+        # Expand back the way the table does and compare with classify().
+        r5, g6, b5 = r >> 3, g >> 2, b >> 3
+        back = np.stack([(r5 << 3) | (r5 >> 2), (g6 << 2) | (g6 >> 4), (b5 << 3) | (b5 >> 2)], -1).astype(np.uint8)
+        np.testing.assert_array_equal(cls, T.classify(back))
+        np.testing.assert_array_equal(dark, back.max(axis=2) < 100)
+        self.assertTrue((cls[:5] == T.WHITE).all())
+        self.assertTrue((cls[5:10] >= 2).all())
+
+    def test_front_ignores_stray_pixels(self):
+        u = np.zeros(100)
+        s = np.zeros(100)
+        u[10:90] = 6
+        s[95] = 1  # one stray sung pixel right of the unsung text
+        self.assertEqual(T._front(s, u), 0)
+        s[10:40] = 6
+        u[10:40] = 0
+        self.assertEqual(T._front(s, u), 40)
+
+    def test_crossing_times_extrapolate_start(self):
+        # Front stands at 10 until it moves 10 px per frame from t = 1.05 s.
+        ft = np.arange(0, 2.0, 0.1)
+        fx = np.where(ft < 1.05, 10.0, 10.0 + 100.0 * (ft - 1.05))
+        ts = T._crossing_times(np.maximum.accumulate(fx), ft, np.array([12.0, 30.0]))
+        self.assertAlmostEqual(ts[0], 1.07, delta=0.01)
+        self.assertAlmostEqual(ts[1], 1.25, delta=0.01)
+
+    def test_spaceless_lines_have_no_spaces(self):
+        words = T.split_lyric_words(["夜空に輝く星のように", "하늘 아래"])
+        self.assertTrue(all(not w.spaced for w in words[1:10]))
+        spans = T._Spans(words)
+        self.assertAlmostEqual(spans.units(0, 10), 10.0)
+        self.assertEqual(spans.boundaries(0, 10), [])
+        self.assertTrue(words[10].spaced and words[11].spaced)
+
+    def test_pick_gaps_prefers_wide_gap(self):
+        ln = T.TjLine(0, 0.0, 1.0, 0, 200, np.arange(0, 201.0), np.linspace(0, 1, 201))
+        ln.words = [(95, 99), (104, 118)]  # a syllable gap and, nearby, the real space
+        self.assertEqual(T._pick_gaps(ln, [0.5], 30.0), [(104, 118)])
+
+
+if __name__ == "__main__":
+    unittest.main()

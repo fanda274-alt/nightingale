@@ -285,11 +285,23 @@ def _strip(text: str, x0: float, font, fill, char_x, width: int, strip_h: int, s
     if font is not None:
         d.text((x0, int(4 * sc)), text, font=font, fill=fill + (255,), stroke_width=stroke, stroke_fill=OUTLINE + (255,))
     else:
-        # No Korean font: every syllable is a filled block with an outline.
+        # No Korean font: every syllable is a made-up glyph of outlined strokes
+        # (two uprights and two bars), shaped by the character so that lines
+        # differ, much like real letters.
+        sw = 3 * sc
         for (a, b), ch in zip(char_x, text):
-            if ch != " ":
-                d.rectangle([a + 3 * sc, 8 * sc, b - 3 * sc, (8 + FONT_SIZE - 6) * sc], fill=fill + (255,),
-                            outline=OUTLINE + (255,), width=stroke)
+            if ch == " ":
+                continue
+            top, bot = 8 * sc, (8 + FONT_SIZE - 6) * sc
+            l, r = a + 3 * sc, b - 3 * sc
+            k = ord(ch)
+            xs = [l, l + (r - l) * (0.45 + 0.1 * (k % 3))]
+            ys = [top + (bot - top) * (0.2 + 0.1 * (k % 2)), top + (bot - top) * 0.75]
+            rects = [(x, top, x + sw, bot) for x in xs] + [(l, y, r, y + sw) for y in ys]
+            for x0, y0, x1, y1 in rects:
+                d.rectangle([x0 - stroke, y0 - stroke, x1 + stroke, y1 + stroke], fill=OUTLINE + (255,))
+            for x0, y0, x1, y1 in rects:
+                d.rectangle([x0, y0, x1, y1], fill=fill + (255,))
     return np.asarray(img).copy()
 
 

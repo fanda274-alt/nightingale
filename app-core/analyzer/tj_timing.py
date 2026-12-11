@@ -249,7 +249,8 @@ def _lut(group: set[int]) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 LEARN_FPS = 5.0
-LEARN_WIDTH = 320
+LEARN_WIDTH = 640
+LEARN_TOP = 0.35  # lyrics are looked for below this fraction of the picture height
 LEARN_HOLD = 3  # a colour switch counts when each side holds this many frames
 # Karaoke text is drawn white until it is sung: a switch away from white is
 # far more likely to be the wipe than any switch in the background picture.
@@ -267,14 +268,19 @@ class Palette:
 
 def learn_palette(path: str, info: VideoInfo) -> Palette:
     """Find the wipe's two colours and the screen rows where lyrics are wiped."""
-    w = LEARN_WIDTH
-    h = max(2, int(round(info.height * w / info.width / 2)) * 2)
+    # Full measuring width: at half size thin coloured strokes blur into
+    # their outline and stop looking coloured. Only the lower part of the
+    # picture, where karaoke lyrics always are, is searched.
+    w = min(LEARN_WIDTH, info.width)
+    y0 = int(info.height * LEARN_TOP) // 2 * 2
+    crop_h = info.height - y0
+    h = max(2, int(round(crop_h * w / info.width / 2)) * 2)
     pair_rows = np.zeros((N_CLASSES, N_CLASSES, h), dtype=np.int64)
     buf: list[np.ndarray] = []
     hold = LEARN_HOLD
-    for frame in iter_frames(path, LEARN_FPS, w, h, packed=True):
+    for frame in iter_frames(path, LEARN_FPS, w, h, crop=(0, y0, info.width, crop_h), packed=True):
         cls, dark = classify_packed(frame)
-        cls[~_near_dark(dark, 2)] = 0
+        cls[~_near_dark(dark)] = 0
         buf.append(cls)
         if len(buf) < 2 * hold:
             continue
@@ -348,7 +354,7 @@ def learn_palette(path: str, info: VideoInfo) -> Palette:
             if smooth[y0:y1 + 1].sum() >= 0.05 * total and (y1 - y0 + 1) >= max(3, h // 40)]
     if not kept:
         raise TjTimingError("no lyric rows found")
-    out = [(y0 / h, (y1 + 1) / h) for y0, y1 in kept]
+    out = [((y0 + ya / h * crop_h) / info.height, (y0 + (yb + 1) / h * crop_h) / info.height) for ya, yb in kept]
     _log(
         f"wipe colours {sorted(unsung)} -> {sorted(sung)}, "
         f"{len(out)} lyric rows at {[(round(a0, 3), round(a1, 3)) for a0, a1 in out]}, "
@@ -454,8 +460,10 @@ def read_wipes(path: str, info: VideoInfo, palette: Palette) -> WipeReading:
         np.minimum(white_run, 250, out=white_run)
         white_run += 1
         white_run[~um] = 0
-        last_unsung[white_run >= steady] = i
+        held = white_run >= steady
+        last_unsung[held] = i
         sm &= (i - last_unsung) <= memory
+        um = held
         for k, (r0, r1) in enumerate(band_rows):
             per_band_u[k].append(um[r0:r1].view(np.uint8).sum(axis=0, dtype=np.uint16))
             per_band_s[k].append(sm[r0:r1].view(np.uint8).sum(axis=0, dtype=np.uint16))
@@ -475,6 +483,7 @@ def read_wipes(path: str, info: VideoInfo, palette: Palette) -> WipeReading:
     return WipeReading(lines, fps, width)
 
 
+TEXT_SEEN = 0.1  # share of a line's frames a column must show unsung text to count as text
 SPLIT_CHANGE = 0.3  # share of text columns that must change at once for a new line
 
 
@@ -531,8 +540,10 @@ def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: flo
         u_run = U[r0:r1]
         was_unsung = np.maximum.accumulate(u_run >= 2, axis=0)
         s_run = np.where(was_unsung, S[r0:r1], 0)
-        seen = ((u_run + s_run) >= 2).sum(axis=0)
-        cols = np.nonzero(seen >= max(1, 0.3 * (r1 - r0)))[0]
+        # Text columns: seen as steady unsung text for a while. (Sung colour
+        # alone would also pick up background patches beside the line.)
+        seen = (u_run >= 2).sum(axis=0)
+        cols = np.nonzero(seen >= max(3, TEXT_SEEN * (r1 - r0)))[0]
         if cols.size < 4:
             continue
         x0, x1 = int(cols[0]), int(cols[-1]) + 1
@@ -550,7 +561,7 @@ def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: flo
             continue  # not a sung line (title card, preview that never got wiped)
         xs = np.arange(x0, x1 + 1, dtype=np.float64)
         ts = _crossing_times(fx, ft, xs)
-        profile = seen[x0:x1] >= max(1, 0.3 * (r1 - r0))
+        profile = seen[x0:x1] >= max(3, TEXT_SEEN * (r1 - r0))
         out.append(TjLine(band, float(ts[0]), float(ts[-1]), x0, x1, xs, ts,
                           text_height=text_h, profile=profile))
     return out
@@ -668,9 +679,10 @@ RATIO_SIGMA = 0.07
 MAX_RATIO_COST = 25.0
 SKIP_LINE_COST = 8.0
 SKIP_UNIT_COST = 0.9
-GAP_BONUS = 3.0
-LINE_EDGE_COST = 2.5
+GAP_BONUS = 5.0
+LINE_EDGE_COST = 1.5
 UNIT_PER_HEIGHT = (0.75, 1.6)  # syllable width / lyric text height
+K_GRID = 9  # scales tried to start the matcher
 GOOD_RATIO = 0.08  # |log(width ratio)| for a line to count as fitting...
 GOOD_GAP = 0.7  # ...and how well its spaces must sit on gaps
 LINE_JOIN_COST = 1.5
@@ -762,7 +774,7 @@ def _gap_score(ln: TjLine, fracs: list[float], unit_px: float) -> float:
     ref = sum(top) / len(top)
     extra = widths[n] if len(widths) > n else 0.0
     extra_pen = min(1.0, max(0.0, (extra / max(1e-6, ref) - 0.6) / 0.4))
-    return explained - 0.5 * extra_pen
+    return explained - extra_pen
 
 
 def match_lines(reading: WipeReading, lyric_words: list[LyricWord]) -> tuple[list[LineMatch], float, float]:
@@ -788,12 +800,14 @@ def match_lines(reading: WipeReading, lyric_words: list[LyricWord]) -> tuple[lis
     k_lo, k_hi = UNIT_PER_HEIGHT[0] * th, UNIT_PER_HEIGHT[1] * th
     space, edge = SPACE_UNITS, 0.0
     spans = _Spans(lyric_words, space)
-    k = float(raw_widths.sum()) / max(1e-6, spans.units(0, n_words))
-    k = min(k_hi, max(k_lo, k))
+    # Start from the scale that explains the screen best: lyrics with extra
+    # lines or screens with extra text make a plain width ratio misleading.
+    grid = np.geomspace(k_lo, k_hi, K_GRID)
+    k = float(min(grid, key=lambda kk: _line_dp(lines, list(raw_widths), lyric_words, spans, kk)[1]))
     matches: list[LineMatch] = []
     for it in range(6):
         widths = list(raw_widths + edge)
-        matches = _line_dp(lines, widths, lyric_words, spans, k)
+        matches, _ = _line_dp(lines, widths, lyric_words, spans, k)
         if not matches:
             break
         old = (k, space, edge)
@@ -807,7 +821,7 @@ def match_lines(reading: WipeReading, lyric_words: list[LyricWord]) -> tuple[lis
         if abs(k - old[0]) / old[0] < 0.003 and abs(space - old[1]) < 0.01 and abs(edge - old[2]) < 0.3:
             break
     widths = list(raw_widths + edge)
-    matches = _line_dp(lines, widths, lyric_words, spans, k)
+    matches, _ = _line_dp(lines, widths, lyric_words, spans, k)
     reading.space_units = space
     good = 0.0
     for m in matches:
@@ -841,7 +855,7 @@ def _fit_scale(matches: list[LineMatch], raw_widths: np.ndarray, spans: _Spans):
     return k, space, edge
 
 
-def _line_dp(lines, widths, words, spans: _Spans, k: float) -> list[LineMatch]:
+def _line_dp(lines, widths, words, spans: _Spans, k: float) -> tuple[list[LineMatch], float]:
     n, m = len(lines), len(words)
     INF = float("inf")
     D = np.full((n + 1, m + 1), INF)
@@ -894,7 +908,7 @@ def _line_dp(lines, widths, words, spans: _Spans, k: float) -> list[LineMatch]:
                 out.append(LineMatch(i - 1, pj, j, ratio))
         i, j = pi, pj
     out.reverse()
-    return out
+    return out, float(D[n, m])
 
 
 # ---------------------------------------------------------------------------
