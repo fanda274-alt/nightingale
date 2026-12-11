@@ -1,0 +1,1022 @@
+"""Lyric timing from a TJ노래방 karaoke video of the same song.
+
+TJ karaoke videos already colour each lyric line in time with the music: the
+text is drawn in one colour and a second colour wipes across it, left to
+right, as it is sung. This module reads that wipe from the picture and turns
+it into the analyzer's transcript words:
+
+1. ``learn_palette`` watches a low-frame-rate pass for pixels that switch from
+   one steady colour to another steady colour. The commonest switch is the
+   wipe (unsung colour -> sung colour) and the rows where it happens are the
+   lyric lines on screen.
+2. ``read_wipes`` decodes only those rows at the full frame rate, finds where
+   the wipe front is in every frame, cuts each screen row into the lines shown
+   one after another, and splits each line into words at the gaps between
+   them. Every pixel column of a line gets the time the wipe reached it.
+3. ``match_lines`` finds which fetched lyric words each screen line shows by
+   its width (a Hangul syllable is about as wide as any other) and by where
+   the gaps between words are, so no text recognition model is needed. Words
+   inside a line are placed in proportion to their width, snapped to the
+   gaps seen on screen.
+4. ``sync_map`` maps the video's time onto the original recording: TJ records
+   its own backing track, so the intro and tempo can differ a little. Both
+   soundtracks are compared by their chroma (which notes sound) with dynamic
+   time warping.
+
+Everything here is numpy and ffmpeg on the CPU. Any step that does not look
+right raises :class:`TjTimingError`, and the caller falls back to the usual
+speech-model alignment.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+# ---------------------------------------------------------------------------
+# Errors and logging
+# ---------------------------------------------------------------------------
+
+
+class TjTimingError(RuntimeError):
+    """The video could not give trustworthy timing; use another method."""
+
+
+def _log(msg: str) -> None:
+    print(f"[nightingale:LOG] TJ timing: {msg}", flush=True)
+
+
+def _ffmpeg() -> str:
+    return os.environ.get("FFMPEG_PATH", "ffmpeg")
+
+
+# ---------------------------------------------------------------------------
+# Decoding
+# ---------------------------------------------------------------------------
+
+_VIDEO_RE = re.compile(r"Stream #\S+.*Video:.*?(\d{2,5})x(\d{2,5})")
+_FPS_RE = re.compile(r"(\d+(?:\.\d+)?) fps")
+_DURATION_RE = re.compile(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)")
+
+
+@dataclass
+class VideoInfo:
+    width: int
+    height: int
+    fps: float
+    duration: float
+
+
+def probe_video(path: str) -> VideoInfo:
+    """Size, frame rate and length from ffmpeg's own header dump (no ffprobe needed)."""
+    proc = subprocess.run(
+        [_ffmpeg(), "-hide_banner", "-i", path],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    text = proc.stderr
+    size = None
+    fps = 30.0
+    for line in text.splitlines():
+        if "Video:" in line and size is None:
+            m = _VIDEO_RE.search(line)
+            if m:
+                size = (int(m.group(1)), int(m.group(2)))
+                f = _FPS_RE.search(line)
+                if f:
+                    fps = float(f.group(1))
+    if size is None:
+        raise TjTimingError("no video stream in the karaoke video")
+    dur = 0.0
+    m = _DURATION_RE.search(text)
+    if m:
+        dur = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    return VideoInfo(size[0], size[1], fps, dur)
+
+
+def iter_frames(path: str, fps: float, out_w: int, out_h: int, crop: tuple[int, int, int, int] | None = None):
+    """Yield RGB frames (``out_h x out_w x 3`` uint8) at a fixed ``fps``.
+
+    ``crop`` is ``(x, y, w, h)`` in source pixels, applied before scaling. The
+    i-th frame shows the picture at ``i / fps`` seconds.
+    """
+    filters = [f"fps={fps}"]
+    if crop is not None:
+        cx, cy, cw, ch = crop
+        filters.append(f"crop={cw}:{ch}:{cx}:{cy}")
+    filters.append(f"scale={out_w}:{out_h}:flags=area")
+    cmd = [
+        _ffmpeg(), "-v", "error", "-nostdin", "-i", path, "-an", "-sn",
+        "-vf", ",".join(filters), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=out_w * out_h * 3 * 8)
+    size = out_w * out_h * 3
+    try:
+        assert proc.stdout is not None
+        while True:
+            buf = proc.stdout.read(size)
+            if len(buf) < size:
+                break
+            yield np.frombuffer(buf, dtype=np.uint8).reshape(out_h, out_w, 3)
+    finally:
+        if proc.stdout:
+            proc.stdout.close()
+        proc.kill()
+        proc.wait()
+
+
+def load_audio(path: str, sr: int = 22050) -> np.ndarray:
+    """Mono float32 audio through ffmpeg."""
+    cmd = [_ffmpeg(), "-v", "error", "-nostdin", "-i", path, "-vn", "-ac", "1", "-ar", str(sr),
+           "-f", "f32le", "-"]
+    proc = subprocess.run(cmd, capture_output=True)
+    if proc.returncode != 0 or not proc.stdout:
+        raise TjTimingError(f"could not read audio from {os.path.basename(path)}")
+    return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+
+
+# ---------------------------------------------------------------------------
+# Colour classes
+# ---------------------------------------------------------------------------
+
+HUE_BINS = 24
+WHITE = 1
+_FIRST_HUE = 2
+N_CLASSES = _FIRST_HUE + HUE_BINS
+
+
+def classify(frame: np.ndarray) -> np.ndarray:
+    """Per-pixel colour class: 0 other (dark, grey, dull), 1 white, 2.. hue bins."""
+    rgb = frame.astype(np.int16)
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    mx = np.maximum(np.maximum(r, g), b)
+    mn = np.minimum(np.minimum(r, g), b)
+    chroma = mx - mn
+    out = np.zeros(frame.shape[:2], dtype=np.uint8)
+    out[(mx >= 195) & (chroma <= 50)] = WHITE
+    sat = (chroma >= 70) & (mx >= 90) & (chroma * 255 >= 90 * mx)
+    if sat.any():
+        rs, gs, bs = r[sat].astype(np.float32), g[sat].astype(np.float32), b[sat].astype(np.float32)
+        mxs, cs = mx[sat].astype(np.float32), chroma[sat].astype(np.float32)
+        hue = np.where(
+            mxs == rs, ((gs - bs) / cs) % 6,
+            np.where(mxs == gs, (bs - rs) / cs + 2, (rs - gs) / cs + 4),
+        )
+        bins = (hue * (HUE_BINS / 6.0)).astype(np.int32) % HUE_BINS
+        out[sat] = (bins + _FIRST_HUE).astype(np.uint8)
+    return out
+
+
+OUTLINE_REACH = 3  # px (at the measuring size) from a text pixel to its outline
+
+
+def near_outline(frame: np.ndarray, reach: int = OUTLINE_REACH) -> np.ndarray:
+    """Pixels lying between dark outline on both sides.
+
+    Karaoke text is drawn with a dark outline, so each letter stroke is a thin
+    line with dark on both sides (left and right, or above and below). A
+    bright patch of background, even one touching the outline, is not.
+    """
+    dark = frame.max(axis=2) < 100
+    left = np.zeros_like(dark)
+    right = np.zeros_like(dark)
+    up = np.zeros_like(dark)
+    down = np.zeros_like(dark)
+    for d in range(1, reach + 1):
+        left[:, d:] |= dark[:, :-d]
+        right[:, :-d] |= dark[:, d:]
+        up[d:, :] |= dark[:-d, :]
+        down[:-d, :] |= dark[d:, :]
+    return (left & right) | (up & down)
+
+
+def _class_group(c: int) -> set[int]:
+    """A class and its neighbouring hue bins (compression smears hue a little)."""
+    if c < _FIRST_HUE:
+        return {c}
+    h = c - _FIRST_HUE
+    return {_FIRST_HUE + (h + d) % HUE_BINS for d in (-1, 0, 1)}
+
+
+def _lut(group: set[int]) -> np.ndarray:
+    lut = np.zeros(256, dtype=bool)
+    for c in group:
+        lut[c] = True
+    return lut
+
+
+# ---------------------------------------------------------------------------
+# 1. Palette and lyric rows
+# ---------------------------------------------------------------------------
+
+LEARN_FPS = 5.0
+LEARN_WIDTH = 320
+LEARN_HOLD = 3  # a colour switch counts when each side holds this many frames
+# Karaoke text is drawn white until it is sung: a switch away from white is
+# far more likely to be the wipe than any switch in the background picture.
+WHITE_PRIOR = 3.0
+
+
+@dataclass
+class Palette:
+    unsung: set[int]
+    sung: set[int]
+    bands: list[tuple[float, float]]  # lyric text rows as fractions of the frame height
+    events: int
+
+
+def learn_palette(path: str, info: VideoInfo) -> Palette:
+    """Find the wipe's two colours and the screen rows where lyrics are wiped."""
+    w = LEARN_WIDTH
+    h = max(2, int(round(info.height * w / info.width / 2)) * 2)
+    pair_rows = np.zeros((N_CLASSES, N_CLASSES, h), dtype=np.int64)
+    buf: list[np.ndarray] = []
+    hold = LEARN_HOLD
+    for frame in iter_frames(path, LEARN_FPS, w, h):
+        cls = classify(frame)
+        cls[~near_outline(frame, 2)] = 0
+        buf.append(cls)
+        if len(buf) < 2 * hold:
+            continue
+        if len(buf) > 2 * hold:
+            buf.pop(0)
+        before, after = buf[:hold], buf[hold:]
+        a = before[-1]
+        b = after[0]
+        hit = (a != b) & (a != 0) & (b != 0)
+        for f in before[:-1]:
+            hit &= f == a
+        for f in after[1:]:
+            hit &= f == b
+        if hit.any():
+            ys, _ = np.nonzero(hit)
+            np.add.at(pair_rows, (a[hit], b[hit], ys), 1)
+
+    counts = pair_rows.sum(axis=2)
+    best = None
+    for a in range(1, N_CLASSES):
+        for b in range(1, N_CLASSES):
+            if a == b or counts[a, b] == 0:
+                continue
+            if a >= _FIRST_HUE and b >= _FIRST_HUE:
+                d = abs(a - b) % HUE_BINS
+                if min(d, HUE_BINS - d) < 4:
+                    continue  # a slow drift of the background's hue, not a wipe
+            ga, gb = _class_group(a), _class_group(b)
+            if ga & gb:
+                continue
+            rows = sum(pair_rows[x, y] for x in ga for y in gb)
+            # Wipe switches pile up in a few text rows; background motion is spread out.
+            top = np.sort(rows)[::-1][: max(1, h // 8)].sum()
+            if a == WHITE:
+                top = top * WHITE_PRIOR
+            if best is None or top > best[0]:
+                best = (top, a, b, rows)
+    if best is None or best[0] < 200:
+        raise TjTimingError("no lyric wipe found in the video")
+    _, a, b, rows = best
+    unsung, sung = _class_group(a), _class_group(b)
+
+    smooth = np.convolve(rows.astype(np.float64), np.ones(3) / 3, mode="same")
+    thr = 0.15 * smooth.max()
+    bands: list[list[int]] = []
+    for y in range(h):
+        if smooth[y] < thr:
+            continue
+        if bands and y - bands[-1][1] <= max(2, h // 60):
+            bands[-1][1] = y
+        else:
+            bands.append([y, y])
+    total = smooth.sum()
+    kept = [(y0, y1) for y0, y1 in bands
+            if smooth[y0:y1 + 1].sum() >= 0.05 * total and (y1 - y0 + 1) >= max(3, h // 40)]
+    if not kept:
+        raise TjTimingError("no lyric rows found")
+    out = [(y0 / h, (y1 + 1) / h) for y0, y1 in kept]
+    _log(
+        f"wipe colours {sorted(unsung)} -> {sorted(sung)}, "
+        f"{len(out)} lyric rows at {[(round(a0, 3), round(a1, 3)) for a0, a1 in out]}, "
+        f"{int(best[0])} switches"
+    )
+    return Palette(unsung, sung, out, int(best[0]))
+
+
+# ---------------------------------------------------------------------------
+# 2. Wipe reading
+# ---------------------------------------------------------------------------
+
+MEASURE_WIDTH = 640
+MAX_MEASURE_FPS = 30.0
+
+
+@dataclass
+class TjWord:
+    x0: int
+    x1: int
+    line: int  # index of the TjLine it belongs to
+
+
+@dataclass
+class TjLine:
+    band: int
+    start: float          # first frame time the line's wipe moved
+    end: float            # time the wipe reached the right edge
+    x0: int
+    x1: int
+    xs: np.ndarray        # columns, ascending
+    ts: np.ndarray        # time the wipe reached each column in ``xs``
+    words: list[tuple[int, int]] = field(default_factory=list)
+    text_height: float = 0.0
+    profile: np.ndarray | None = None  # columns x0..x1 that hold text
+
+    def time_at(self, x: float) -> float:
+        return float(np.interp(x, self.xs, self.ts))
+
+
+@dataclass
+class WipeReading:
+    lines: list[TjLine]
+    fps: float
+    width: int
+
+
+def _front(s: np.ndarray, u: np.ndarray) -> int:
+    """How many columns from the left are wiped: sung colour to the left of
+    the front, unsung to its right. 0 when nothing is wiped yet."""
+    score = np.cumsum(s.astype(np.int32) - u.astype(np.int32))
+    best = int(np.argmax(score))
+    return best + 1 if score[best] > 0 else 0
+
+
+def read_wipes(path: str, info: VideoInfo, palette: Palette) -> WipeReading:
+    fps = min(MAX_MEASURE_FPS, info.fps if info.fps > 0 else MAX_MEASURE_FPS)
+    width = min(MEASURE_WIDTH, info.width)
+    scale = width / info.width
+    pad = 0.25
+    rows_src = []
+    for f0, f1 in palette.bands:
+        hgt = (f1 - f0) * info.height
+        rows_src.append((max(0, int((f0 * info.height) - pad * hgt)),
+                         min(info.height, int(math.ceil(f1 * info.height + pad * hgt)))))
+    y_top = min(r[0] for r in rows_src)
+    y_bot = max(r[1] for r in rows_src)
+    crop_h = y_bot - y_top
+    out_h = max(2, int(round(crop_h * scale / 2)) * 2)
+    yscale = out_h / crop_h
+    band_rows = [(int((a - y_top) * yscale), max(int((a - y_top) * yscale) + 1, int(math.ceil((b - y_top) * yscale))))
+                 for a, b in rows_src]
+    text_heights = [(f1 - f0) * info.height * yscale for f0, f1 in palette.bands]
+
+    lut_u, lut_s = _lut(palette.unsung), _lut(palette.sung)
+    per_band_u: list[list[np.ndarray]] = [[] for _ in band_rows]
+    per_band_s: list[list[np.ndarray]] = [[] for _ in band_rows]
+    for frame in iter_frames(path, fps, width, out_h, crop=(0, y_top, info.width, crop_h)):
+        cls = classify(frame)
+        cls[~near_outline(frame)] = 0
+        um, sm = lut_u[cls], lut_s[cls]
+        for k, (r0, r1) in enumerate(band_rows):
+            per_band_u[k].append(um[r0:r1].sum(axis=0).astype(np.uint16))
+            per_band_s[k].append(sm[r0:r1].sum(axis=0).astype(np.uint16))
+
+    lines: list[TjLine] = []
+    for k in range(len(band_rows)):
+        if not per_band_u[k]:
+            continue
+        U = np.stack(per_band_u[k])
+        S = np.stack(per_band_s[k])
+        lines.extend(_band_lines(k, U, S, fps, text_heights[k]))
+    lines.sort(key=lambda ln: ln.start)
+    if not lines:
+        raise TjTimingError("the wipe never crossed a lyric line")
+    _split_words(lines)
+    _log(f"read {len(lines)} wiped lines, {sum(len(ln.words) for ln in lines)} words at {fps:g} fps")
+    return WipeReading(lines, fps, width)
+
+
+def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: float) -> list[TjLine]:
+    n, w = U.shape
+    tot = U.sum(axis=1).astype(np.float64) + S.sum(axis=1)
+    s_tot = S.sum(axis=1).astype(np.float64)
+    present_thr = max(4.0, 0.12 * np.percentile(tot, 95)) if n else 0
+    occ = (U + S) >= 2
+    present = tot >= present_thr
+
+    # Cut the frames into runs that show one line of text.
+    runs: list[tuple[int, int]] = []
+    start = None
+    ref = None
+    for t in range(n):
+        if not present[t]:
+            if start is not None:
+                runs.append((start, t))
+                start = None
+            continue
+        if start is None:
+            start, ref = t, occ[t]
+            continue
+        inter = np.count_nonzero(occ[t] & ref)
+        union = np.count_nonzero(occ[t] | ref)
+        jac = inter / union if union else 1.0
+        prev_s = s_tot[max(start, t - 3):t].max() if t - start >= 1 else 0.0
+        reset = prev_s > 0.2 * present_thr * 3 and s_tot[t] < 0.4 * prev_s
+        if jac < 0.55 or reset:
+            runs.append((start, t))
+            start, ref = t, occ[t]
+        elif t - start < 4:
+            ref = ref | occ[t]
+    if start is not None:
+        runs.append((start, n))
+
+    out: list[TjLine] = []
+    for r0, r1 in runs:
+        if r1 - r0 < 3:
+            continue
+        # Lyrics show up unsung first and only then get wiped, so a column only
+        # counts as sung once it has been seen unsung in this run. Sung-coloured
+        # background (a patch of the same colour next to something dark) never
+        # was, and is dropped here.
+        u_run = U[r0:r1]
+        was_unsung = np.maximum.accumulate(u_run >= 2, axis=0)
+        s_run = np.where(was_unsung, S[r0:r1], 0)
+        seen = ((u_run + s_run) >= 2).sum(axis=0)
+        cols = np.nonzero(seen >= max(1, 0.3 * (r1 - r0)))[0]
+        if cols.size < 4:
+            continue
+        x0, x1 = int(cols[0]), int(cols[-1]) + 1
+        raw = np.array([x0 + _front(s_run[t, x0:x1], u_run[t, x0:x1]) for t in range(r1 - r0)],
+                       dtype=np.float64)
+        if raw.size >= 3:
+            # A single noisy frame must not push the (only ever rising) front ahead.
+            med = raw.copy()
+            med[1:-1] = np.median(np.stack([raw[:-2], raw[1:-1], raw[2:]]), axis=0)
+            raw = med
+        fx = np.maximum.accumulate(raw)
+        ft = np.arange(r0, r1, dtype=np.float64) / fps
+        span = x1 - x0
+        if fx[-1] - x0 < 0.6 * span or fx[0] - x0 > 0.3 * span:
+            continue  # not a sung line (title card, preview that never got wiped)
+        xs = np.arange(x0, x1 + 1, dtype=np.float64)
+        ts = _crossing_times(fx, ft, xs)
+        profile = seen[x0:x1] >= max(1, 0.3 * (r1 - r0))
+        out.append(TjLine(band, float(ts[0]), float(ts[-1]), x0, x1, xs, ts,
+                          text_height=text_h, profile=profile))
+    return out
+
+
+def _crossing_times(fx: np.ndarray, ft: np.ndarray, xs: np.ndarray) -> np.ndarray:
+    """Time the (rising) wipe front ``fx`` at times ``ft`` passes each of ``xs``.
+
+    Between two frames the front is taken to move at a steady speed. When it
+    starts moving after standing still (a new syllable or word after a pause),
+    the start inside that frame interval is estimated from the speed over the
+    following frame instead, which removes most of the frame-step error.
+    """
+    ts = np.empty_like(xs)
+    n = len(fx)
+    for i, x in enumerate(xs):
+        b = int(np.searchsorted(fx, x, side="right"))
+        if b >= n:
+            # Past where the front stopped (outline columns): done when it stopped.
+            ts[i] = ft[int(np.searchsorted(fx, fx[-1], side="left"))]
+            continue
+        if b == 0:
+            ts[i] = ft[0]
+            continue
+        a = b - 1
+        fa, fb, ta, tb = fx[a], fx[b], ft[a], ft[b]
+        t = ta + (tb - ta) * (x - fa) / (fb - fa)
+        if a >= 1 and fx[a - 1] == fa and b + 1 < n and fx[b + 1] > fb:
+            # The front stood at fa and set off during (ta, tb): extrapolate back
+            # from its speed over the next interval.
+            speed = (fx[b + 1] - fb) / (ft[b + 1] - tb)
+            t = min(tb, max(ta, tb - (fb - x) / speed))
+        ts[i] = t
+    return np.maximum.accumulate(ts)
+
+
+def _zero_runs(profile: np.ndarray) -> list[tuple[int, int]]:
+    runs = []
+    start = None
+    for i, v in enumerate(profile):
+        if not v:
+            if start is None:
+                start = i
+        elif start is not None:
+            runs.append((start, i))
+            start = None
+    return runs
+
+
+def _split_words(lines: list[TjLine]) -> None:
+    """Record the gaps inside each line that are wide enough to be spaces.
+
+    Fonts and outlines vary, so these are only candidates: the lyrics decide
+    which of them are spaces (see :func:`match_lines`).
+    """
+    for ln in lines:
+        prof = _text_profile(ln)
+        min_gap = max(2.0, 0.08 * ln.text_height)
+        ln.words = [
+            (ln.x0 + a, ln.x0 + b)
+            for a, b in _zero_runs(prof)
+            if a > 0 and b < len(prof) and (b - a) >= min_gap
+        ]
+
+
+def _text_profile(ln: TjLine) -> np.ndarray:
+    if ln.profile is None:
+        return np.ones(ln.x1 - ln.x0, dtype=bool)
+    return ln.profile
+
+
+# ---------------------------------------------------------------------------
+# 3. Matching on-screen lines to the fetched lyrics
+# ---------------------------------------------------------------------------
+
+SPACE_UNITS = 0.3
+
+
+def char_units(text: str) -> float:
+    """Rough on-screen width of ``text`` in Hangul-syllable widths."""
+    total = 0.0
+    for ch in text:
+        o = ord(ch)
+        if 0xAC00 <= o <= 0xD7A3 or 0x3040 <= o <= 0x30FF or 0x4E00 <= o <= 0x9FFF or 0x3130 <= o <= 0x318F:
+            total += 1.0
+        elif ch.isupper():
+            total += 0.68
+        elif ch.isalpha():
+            total += 0.52
+        elif ch.isdigit():
+            total += 0.55
+        else:
+            total += SPACE_UNITS
+    return total
+
+
+@dataclass
+class LyricWord:
+    text: str
+    line: int
+    units: float
+
+
+@dataclass
+class LineMatch:
+    tj_line: int
+    w0: int  # lyric words [w0, w1) shown on this screen line
+    w1: int
+    ratio: float  # measured width / expected width
+
+
+MAX_WORDS_PER_LINE = 24
+RATIO_SIGMA = 0.07
+MAX_RATIO_COST = 25.0
+SKIP_LINE_COST = 8.0
+SKIP_UNIT_COST = 0.9
+GAP_BONUS = 3.0
+
+
+class _Spans:
+    def __init__(self, words: list[LyricWord]):
+        self.cum = np.concatenate(([0.0], np.cumsum([w.units for w in words])))
+
+    def units(self, a: int, b: int) -> float:
+        return float(self.cum[b] - self.cum[a]) + SPACE_UNITS * (b - a - 1)
+
+    def boundaries(self, a: int, b: int) -> list[float]:
+        """Where each space between words a..b falls, as a fraction of the span."""
+        total = self.units(a, b)
+        out = []
+        for w in range(a + 1, b):
+            left = float(self.cum[w] - self.cum[a]) + SPACE_UNITS * (w - a - 1)
+            out.append((left + SPACE_UNITS / 2) / total)
+        return out
+
+
+def _gap_score(ln: TjLine, fracs: list[float], unit_px: float) -> float:
+    """How well the spaces the lyrics predict line up with gaps on screen (0..1)."""
+    if not fracs:
+        return 1.0 if not ln.words else 0.5
+    width = ln.x1 - ln.x0
+    centers = [((a + b) / 2 - ln.x0) for a, b in ln.words]
+    tol = 0.6 * unit_px
+    hit = 0
+    for f in fracs:
+        p = f * width
+        if any(abs(c - p) <= tol for c in centers):
+            hit += 1
+    explained = 0
+    for c in centers:
+        if any(abs(c - f * width) <= tol for f in fracs):
+            explained += 1
+    return 0.5 * hit / len(fracs) + 0.5 * (explained / len(centers) if centers else 1.0)
+
+
+def match_lines(reading: WipeReading, lyric_words: list[LyricWord]) -> tuple[list[LineMatch], float, float]:
+    """Find which lyric words each wiped screen line shows.
+
+    Screen lines are matched to runs of lyric words by width (dynamic
+    programming in order), with a bonus when the predicted spaces sit on gaps
+    seen on screen. Screen lines or lyric words with no counterpart are
+    skipped at a cost. Returns the matches, the share of the lyrics matched
+    well, and pixels per Hangul syllable.
+    """
+    lines = reading.lines
+    if not lines or not lyric_words:
+        raise TjTimingError("nothing to match")
+    spans = _Spans(lyric_words)
+    widths = [ln.x1 - ln.x0 for ln in lines]
+    k = sum(widths) / max(1e-6, spans.units(0, len(lyric_words)))
+    matches: list[LineMatch] = []
+    for _ in range(4):
+        matches = _line_dp(lines, widths, lyric_words, spans, k)
+        ratios = [m.ratio for m in matches]
+        if not ratios:
+            break
+        k_new = k * float(np.median(ratios))
+        done = abs(k_new - k) / k < 0.005
+        k = k_new
+        if done:
+            matches = _line_dp(lines, widths, lyric_words, spans, k)
+            break
+    good = sum(spans.units(m.w0, m.w1) for m in matches if abs(math.log(m.ratio)) < 0.15)
+    coverage = good / max(1e-6, spans.units(0, len(lyric_words)))
+    _log(f"matched {len(matches)} of {len(lines)} screen lines to the lyrics, "
+         f"{coverage:.0%} of the lyrics fit ({k:.1f} px per syllable)")
+    return matches, coverage, k
+
+
+def _line_dp(lines, widths, words, spans: _Spans, k: float) -> list[LineMatch]:
+    n, m = len(lines), len(words)
+    INF = float("inf")
+    D = np.full((n + 1, m + 1), INF)
+    back: dict[tuple[int, int], tuple[int, int, int]] = {}
+    D[0, 0] = 0.0
+    unit_cost = [SKIP_UNIT_COST * w.units for w in words]
+    for i in range(n + 1):
+        for j in range(m + 1):
+            best = D[i, j]
+            arg = back.get((i, j))
+            if j > 0 and D[i, j - 1] + unit_cost[j - 1] < best:
+                best, arg = D[i, j - 1] + unit_cost[j - 1], (i, j - 1, 0)
+            if i > 0:
+                if D[i - 1, j] + SKIP_LINE_COST < best:
+                    best, arg = D[i - 1, j] + SKIP_LINE_COST, (i - 1, j, 0)
+                w = widths[i - 1]
+                for j0 in range(max(0, j - MAX_WORDS_PER_LINE), j):
+                    prev = D[i - 1, j0]
+                    if prev == INF:
+                        continue
+                    r = math.log(w / (k * spans.units(j0, j)))
+                    c = min(MAX_RATIO_COST, (r / RATIO_SIGMA) ** 2)
+                    if c < 9.0:
+                        c -= GAP_BONUS * _gap_score(lines[i - 1], spans.boundaries(j0, j), k)
+                    if prev + c < best:
+                        best, arg = prev + c, (i - 1, j0, 1)
+            D[i, j] = best
+            if arg is not None:
+                back[(i, j)] = arg
+    out: list[LineMatch] = []
+    i, j = n, m
+    while (i, j) != (0, 0):
+        pi, pj, kind = back[(i, j)]
+        if kind == 1:
+            ratio = widths[i - 1] / (k * spans.units(pj, j))
+            if abs(math.log(ratio)) < 0.35:
+                out.append(LineMatch(i - 1, pj, j, ratio))
+        i, j = pi, pj
+    out.reverse()
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 4. Video time -> original recording time
+# ---------------------------------------------------------------------------
+
+SYNC_SR = 22050
+SYNC_HOP = 0.1
+SYNC_WIN = 4096
+
+
+def chroma(audio: np.ndarray, sr: int = SYNC_SR, hop_s: float = SYNC_HOP) -> np.ndarray:
+    """12-bin chroma, smoothed over half a second and unit-length per frame."""
+    hop = int(round(sr * hop_s))
+    n = max(1, 1 + (len(audio) - SYNC_WIN) // hop) if len(audio) >= SYNC_WIN else 1
+    if len(audio) < SYNC_WIN:
+        audio = np.pad(audio, (0, SYNC_WIN - len(audio)))
+    freqs = np.fft.rfftfreq(SYNC_WIN, 1.0 / sr)
+    keep = (freqs >= 60) & (freqs <= 2500)
+    pc = (np.round(12 * np.log2(freqs[keep] / 440.0)).astype(int) + 9) % 12
+    proj = np.zeros((keep.sum(), 12), dtype=np.float32)
+    proj[np.arange(len(pc)), pc] = 1.0
+    window = np.hanning(SYNC_WIN).astype(np.float32)
+    out = np.zeros((n, 12), dtype=np.float32)
+    step = 512
+    for s0 in range(0, n, step):
+        idx = np.arange(s0, min(n, s0 + step))
+        frames = np.stack([audio[i * hop:i * hop + SYNC_WIN] for i in idx])
+        if frames.shape[1] < SYNC_WIN:
+            frames = np.pad(frames, ((0, 0), (0, SYNC_WIN - frames.shape[1])))
+        mag = np.abs(np.fft.rfft(frames * window, axis=1))[:, keep]
+        out[idx] = np.log1p(100.0 * (mag ** 2) @ proj / SYNC_WIN)
+    kernel = np.ones(5, dtype=np.float32) / 5
+    out = np.stack([np.convolve(out[:, c], kernel, mode="same") for c in range(12)], axis=1)
+    norm = np.linalg.norm(out, axis=1, keepdims=True)
+    silent = norm[:, 0] < 1e-3 * max(1e-9, float(norm.max()))
+    out = out / np.maximum(norm, 1e-9)
+    out[silent] = 0.0
+    return out
+
+
+def dtw_path(cost: np.ndarray) -> np.ndarray:
+    """Global DTW path (steps (1,1), (1,0), (0,1), each weighted by the cell cost).
+
+    Rows use a vectorised min-plus scan: within a row,
+    ``D[j] = min(a[j], D[j-1]) + C[j]`` is ``S[j] + cummin(a[k] - S[k-1])``.
+    """
+    n, m = cost.shape
+    D = np.empty((n, m), dtype=np.float64)
+    D[0] = np.cumsum(cost[0])
+    for i in range(1, n):
+        prev = D[i - 1]
+        a = np.empty(m)
+        a[0] = prev[0]
+        a[1:] = np.minimum(prev[1:], prev[:-1])
+        S = np.cumsum(cost[i])
+        S_prev = np.concatenate(([0.0], S[:-1]))
+        D[i] = S + np.minimum.accumulate(a - S_prev)
+    i, j = n - 1, m - 1
+    path = [(i, j)]
+    while i > 0 or j > 0:
+        if i == 0:
+            j -= 1
+        elif j == 0:
+            i -= 1
+        else:
+            choices = (D[i - 1, j - 1], D[i - 1, j], D[i, j - 1])
+            c = int(np.argmin(choices))
+            if c == 0:
+                i, j = i - 1, j - 1
+            elif c == 1:
+                i -= 1
+            else:
+                j -= 1
+        path.append((i, j))
+    path.reverse()
+    return np.array(path, dtype=np.int64)
+
+
+@dataclass
+class SyncMap:
+    knots_tj: np.ndarray
+    knots_orig: np.ndarray
+    key_shift: int
+    mean_cost: float
+    offset: float
+    tempo: float
+
+    def __call__(self, t: float) -> float:
+        return float(np.interp(t, self.knots_tj, self.knots_orig,
+                               left=self.knots_orig[0] + (t - self.knots_tj[0]) * self.tempo,
+                               right=self.knots_orig[-1] + (t - self.knots_tj[-1]) * self.tempo))
+
+
+def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
+             region: tuple[float, float] | None = None) -> SyncMap:
+    """Map times in the karaoke video's soundtrack onto the original recording."""
+    X = chroma(tj_audio, sr)
+    Y = chroma(orig_audio, sr)
+    mx, my = X.mean(axis=0), Y.mean(axis=0)
+    scores = [float(np.dot(np.roll(mx, r), my)) for r in range(12)]
+    shift = int(np.argmax(scores))
+    if scores[0] >= 0.97 * scores[shift]:
+        shift = 0
+    if shift:
+        X = np.roll(X, shift, axis=1)
+    cost = 1.0 - X @ Y.T
+    silent_x = ~X.any(axis=1)
+    silent_y = ~Y.any(axis=1)
+    cost[silent_x, :] = 0.5
+    cost[:, silent_y] = 0.5
+    path = dtw_path(cost.astype(np.float64))
+    pi, pj = path[:, 0], path[:, 1]
+    tt, to = pi * SYNC_HOP, pj * SYNC_HOP
+
+    lo, hi = (region if region else (0.0, len(X) * SYNC_HOP))
+    in_region = (tt >= lo) & (tt <= hi)
+    mean_cost = float(cost[pi[in_region], pj[in_region]].mean()) if in_region.any() else 1.0
+
+    # Local straight-line fits over +-8 s turn the 0.1 s path steps into a
+    # smooth, sub-step map.
+    grid = np.arange(0.0, len(X) * SYNC_HOP + 1e-9, 0.5)
+    vals = np.empty_like(grid)
+    slopes = np.empty_like(grid)
+    for g, t in enumerate(grid):
+        sel = np.abs(tt - t) <= 8.0
+        if sel.sum() < 10:
+            sel = np.argsort(np.abs(tt - t))[:40]
+        A = np.stack([tt[sel] - t, np.ones(np.size(tt[sel]))], axis=1)
+        coef, *_ = np.linalg.lstsq(A, to[sel], rcond=None)
+        slopes[g], vals[g] = coef
+    vals = np.maximum.accumulate(vals)
+    reg = (grid >= lo) & (grid <= hi)
+    tempo = float(np.median(slopes[reg])) if reg.any() else 1.0
+    offset = float(np.median(vals[reg] - grid[reg] * tempo)) if reg.any() else 0.0
+    _log(f"soundtrack sync: key shift {shift}, tempo x{tempo:.3f}, offset {offset:+.2f}s, "
+         f"mean distance {mean_cost:.3f}")
+    if mean_cost > 0.45:
+        raise TjTimingError(f"the karaoke soundtrack does not match the song (distance {mean_cost:.2f})")
+    if reg.any():
+        s = slopes[reg]
+        if np.percentile(s, 10) < 0.75 or np.percentile(s, 90) > 1.33:
+            raise TjTimingError("the karaoke soundtrack runs at a very different speed")
+    return SyncMap(grid, vals, shift, mean_cost, offset, tempo)
+
+
+# ---------------------------------------------------------------------------
+# Building transcript words
+# ---------------------------------------------------------------------------
+
+FILL_KNOTS = 8
+MIN_COVERAGE = 0.7
+
+
+def split_lyric_words(lines: list[str]) -> list[LyricWord]:
+    words: list[LyricWord] = []
+    for li, line in enumerate(lines):
+        tokens = line.split()
+        if len(tokens) == 1 and not any(c.isspace() for c in line) and _is_spaceless(line):
+            tokens = list(line)
+        for tok in tokens:
+            words.append(LyricWord(tok, li, max(0.25, char_units(tok))))
+    return words
+
+
+def _is_spaceless(text: str) -> bool:
+    """Japanese/Chinese lines carry no spaces; time them character by character."""
+    cjk = sum(1 for c in text if 0x3040 <= ord(c) <= 0x30FF or 0x4E00 <= ord(c) <= 0x9FFF)
+    return len(text) > 6 and cjk >= 0.6 * len(text)
+
+
+def _word_spans(ln: TjLine, words: list[LyricWord], spans: _Spans, w0: int, w1: int,
+                unit_px: float) -> list[tuple[float, float]]:
+    """Screen columns of each lyric word on a matched line.
+
+    Words are laid out in proportion to their widths; a predicted space that
+    sits near a gap seen on screen snaps to that gap.
+    """
+    width = ln.x1 - ln.x0
+    fracs = spans.boundaries(w0, w1)
+    total = spans.units(w0, w1)
+    half_space = 0.5 * SPACE_UNITS / total * width
+    cuts: list[tuple[float, float]] = []
+    tol = 0.6 * unit_px
+    for f in fracs:
+        p = ln.x0 + f * width
+        near = [(abs((a + b) / 2 - p), a, b) for a, b in ln.words if abs((a + b) / 2 - p) <= tol]
+        if near:
+            _, a, b = min(near)
+            cuts.append((float(a), float(b)))
+        else:
+            cuts.append((p - half_space, p + half_space))
+    out = []
+    left = float(ln.x0)
+    for a, b in cuts:
+        out.append((left, max(left, a)))
+        left = b
+    out.append((left, float(ln.x1)))
+    return out
+
+
+def word_timings(reading: WipeReading, lyric_words: list[LyricWord], matches: list[LineMatch],
+                 unit_px: float, to_orig) -> list[dict | None]:
+    """Start, end and fill knots (original-recording seconds) for each lyric word."""
+    out: list[dict | None] = [None] * len(lyric_words)
+    spans = _Spans(lyric_words)
+    for m in matches:
+        ln = reading.lines[m.tj_line]
+        for j, (a, b) in zip(range(m.w0, m.w1), _word_spans(ln, lyric_words, spans, m.w0, m.w1, unit_px)):
+            start = to_orig(ln.time_at(a))
+            end = to_orig(ln.time_at(b))
+            if end <= start:
+                end = start + 0.05
+            knots = [(to_orig(ln.time_at(a + (b - a) * kk / FILL_KNOTS)), kk / FILL_KNOTS)
+                     for kk in range(1, FILL_KNOTS)]
+            out[j] = {"start": round(start, 3), "end": round(end, 3), "_syl": knots}
+    return out
+
+
+def time_lyrics(video_path: str, audio_path: str, lines: list[str], *,
+                sync_audio: np.ndarray | None = None) -> tuple[list[dict], dict]:
+    """Lyric segments timed from a TJ karaoke video.
+
+    ``lines`` are the lyric lines as displayed (markup already removed).
+    Returns ``(segments, stats)``; segments use the transcript word shape
+    with ``_syl`` fill knots still in absolute seconds.
+    """
+    stats: dict = {}
+    t0 = time.perf_counter()
+    info = probe_video(video_path)
+    palette = learn_palette(video_path, info)
+    stats["palette_s"] = time.perf_counter() - t0
+
+    t1 = time.perf_counter()
+    reading = read_wipes(video_path, info, palette)
+    stats["wipe_s"] = time.perf_counter() - t1
+
+    t2 = time.perf_counter()
+    lyric_words = split_lyric_words(lines)
+    matches, coverage, unit_px = match_lines(reading, lyric_words)
+    stats["match_s"] = time.perf_counter() - t2
+    stats["coverage"] = coverage
+    if coverage < MIN_COVERAGE:
+        raise TjTimingError(f"only {coverage:.0%} of the lyrics fit the words on screen")
+
+    t3 = time.perf_counter()
+    region = (reading.lines[0].start - 5.0, reading.lines[-1].end + 5.0)
+    tj_audio = load_audio(video_path, SYNC_SR)
+    orig = sync_audio if sync_audio is not None else load_audio(audio_path, SYNC_SR)
+    smap = sync_map(tj_audio, orig, SYNC_SR, region)
+    stats["sync_s"] = time.perf_counter() - t3
+    stats.update(tempo=smap.tempo, offset=smap.offset, key_shift=smap.key_shift, sync_cost=smap.mean_cost)
+
+    timings = word_timings(reading, lyric_words, matches, unit_px, smap)
+    segments = _segments(lines, lyric_words, timings)
+    stats["total_s"] = time.perf_counter() - t0
+    stats["lines"] = len(reading.lines)
+    return segments, stats
+
+
+def _segments(lines: list[str], lyric_words: list[LyricWord], timings: list[dict | None]) -> list[dict]:
+    # Words the screen did not show get times between their timed neighbours.
+    timed = [i for i, t in enumerate(timings) if t is not None]
+    if not timed:
+        raise TjTimingError("no lyric word got a time")
+    entries: list[dict | None] = []
+    for i, w in enumerate(lyric_words):
+        t = timings[i]
+        if t is not None:
+            entries.append({"word": w.text, **t})
+            continue
+        prev = max((p for p in timed if p < i), default=None)
+        nxt = min((p for p in timed if p > i), default=None)
+        if prev is None or nxt is None:
+            entries.append(None)
+            continue
+        a, b = timings[prev]["end"], timings[nxt]["start"]  # type: ignore[index]
+        span_words = nxt - prev - 1
+        pos = i - prev - 1
+        step = max(0.0, b - a) / max(1, span_words)
+        s = a + step * pos
+        entries.append({"word": w.text, "start": round(s, 3), "end": round(s + step, 3), "estimated": True})
+
+    segments: list[dict] = []
+    by_line: dict[int, list[dict]] = {}
+    for w, e in zip(lyric_words, entries):
+        if e is not None:
+            by_line.setdefault(w.line, []).append(e)
+    for li, text in enumerate(lines):
+        words = by_line.get(li)
+        if not words:
+            continue
+        for a, b in zip(words, words[1:]):
+            if b["start"] < a["start"]:
+                b["start"] = a["start"]
+            if a["end"] > b["start"]:
+                a["end"] = max(a["start"], b["start"])
+        for w in words:
+            if w["end"] < w["start"]:
+                w["end"] = w["start"]
+        segments.append({"text": text, "start": words[0]["start"], "end": words[-1]["end"], "words": words})
+    return segments
+
+
+def _main(argv: list[str]) -> int:
+    import argparse
+
+    p = argparse.ArgumentParser(description="Time lyrics from a TJ karaoke video")
+    p.add_argument("video")
+    p.add_argument("audio")
+    p.add_argument("lyrics", help="lyrics JSON with a 'lines' list")
+    args = p.parse_args(argv)
+    with open(args.lyrics, encoding="utf-8") as f:
+        lines = [str(x).strip() for x in json.load(f).get("lines", []) if str(x).strip()]
+    try:
+        segments, stats = time_lyrics(args.video, args.audio, lines)
+    except TjTimingError as e:
+        print(json.dumps({"error": str(e)}, ensure_ascii=False))
+        return 1
+    print(json.dumps({"stats": stats, "segments": segments}, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main(sys.argv[1:]))
