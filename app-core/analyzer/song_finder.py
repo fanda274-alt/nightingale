@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import shutil
 import sys
@@ -593,7 +594,15 @@ def download_song(
         else:
             stem = safe_filename(f"{artist} - {title}" if artist else title)
         dest = unique_path(folder, stem, ext)
-        shutil.move(str(src), str(dest))
+        # 임시 폴더가 다른 드라이브일 수 있어요. 옮기다 끊겨도 반쪽 파일이 곡으로
+        # 잡히지 않게, 같은 폴더에 .part로 먼저 옮긴 뒤 이름만 바꿔요.
+        part = dest.with_name(dest.name + ".part")
+        try:
+            shutil.move(str(src), str(part))
+            os.replace(part, dest)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
     return dest, info
 
 
@@ -639,6 +648,8 @@ def recognize_korean(pcm: bytes, rate: int = 16000) -> str:
     import speech_recognition as speech
 
     recognizer = speech.Recognizer()
+    # 응답이 없을 때 화면이 계속 '듣는 중'에 머물지 않게 기다리는 시간을 정해 둬요.
+    recognizer.operation_timeout = 20
     audio = speech.AudioData(pcm, rate, 2)
     return recognizer.recognize_google(
         audio, language="ko-KR", endpoint="https://www.google.com/speech-api/v2/recognize"

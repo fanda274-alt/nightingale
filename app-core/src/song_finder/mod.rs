@@ -244,12 +244,26 @@ pub fn song_finder_replace(id: &str, candidate: SongFinderCandidate) -> Result<(
     Ok(())
 }
 
-/// Removes the job from the list only; a downloaded file stays.
+/// Removes the job from the list; a downloaded file stays. A job that is
+/// still searching or downloading is cancelled and its process stopped.
 pub fn song_finder_remove(id: &str) -> Result<(), String> {
     let mut store = lock_store();
-    store.remove(id)?;
+    let removed = store.remove(id)?;
     persist(&store);
+    drop(store);
+    if matches!(
+        removed.status,
+        JobStatus::Searching | JobStatus::Downloading
+    ) {
+        worker::cancel_running_job();
+    }
     Ok(())
+}
+
+/// Stops every song finder process; called when the app exits so downloads
+/// do not finish behind its back and come back as duplicates.
+pub(crate) fn song_finder_shutdown() {
+    runner::stop_runs(None);
 }
 
 pub fn song_finder_clear_finished() -> Result<(), String> {

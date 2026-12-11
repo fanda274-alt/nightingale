@@ -56,6 +56,11 @@ impl SongFinderStore {
                     "[song-finder] ignoring unreadable {}: {error}",
                     path.display()
                 );
+                // Keep the damaged file for recovery instead of overwriting it.
+                let aside = path.with_extension("json.damaged");
+                if let Err(rename) = std::fs::rename(path, &aside) {
+                    warn!("[song-finder] could not keep {}: {rename}", aside.display());
+                }
                 Self::default()
             }),
             Err(_) => Self::default(),
@@ -74,7 +79,11 @@ impl SongFinderStore {
         }
         let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, json)?;
+        let mut file = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut file, json.as_bytes())?;
+        // A power cut on the car PC must not leave a truncated store behind.
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(&tmp, path)
     }
 
@@ -161,11 +170,19 @@ impl SongFinderStore {
             .file_path
             .take()
             .map(|path| (path, job.file_hash.take()));
+        let wrong_pick = job.chosen.as_ref().map(|chosen| chosen.id.clone());
         job.chosen = Some(candidate);
         job.status = JobStatus::Pending;
         job.progress = None;
         job.error = None;
         job.force = true;
+        // The replaced video was the wrong song, so it no longer counts as
+        // one the library already has.
+        if old.is_some()
+            && let Some(wrong_pick) = wrong_pick
+        {
+            self.downloaded_ids.retain(|id| *id != wrong_pick);
+        }
         Ok(old)
     }
 
@@ -175,7 +192,9 @@ impl SongFinderStore {
             .iter()
             .position(|job| job.id == id)
             .ok_or("job_not_found")?;
-        if is_running(self.jobs[index].status) {
+        // A job that is searching or downloading can be cancelled; the caller
+        // stops its process. Adding to the library is too short to interrupt.
+        if self.jobs[index].status == JobStatus::Adding {
             return Err("job_running".into());
         }
         Ok(self.jobs.remove(index))

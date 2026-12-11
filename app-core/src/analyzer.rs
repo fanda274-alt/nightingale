@@ -630,6 +630,9 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
 }
 
 pub fn shutdown_server() {
+    // Song finder downloads would otherwise finish after the app is gone and
+    // be downloaded again as duplicates at the next start.
+    crate::song_finder::song_finder_shutdown();
     // `ServerProcess::drop` kills the child on every platform, which the old
     // Unix-only `kill` shell-out could not do on Windows.
     let Ok(mut guard) = ANALYZER_SERVER.try_lock() else {
@@ -1149,10 +1152,16 @@ pub(crate) fn prepare_no_stems(
 /// closed mid-detection or the analyzer was unavailable), one song at a time
 /// in the background.
 pub(crate) fn resume_key_detection() {
+    let cache = CacheDir::new();
     let pending: Vec<Song> = match library_db::load_original_mix_songs() {
         Ok(songs) => songs
             .into_iter()
-            .filter(|song| song.no_stems && song.key.is_none() && song.path.is_file())
+            .filter(|song| {
+                song.no_stems
+                    && song.key.is_none()
+                    && song.path.is_file()
+                    && !cache.key_unknown_path(&song.file_hash).exists()
+            })
             .collect(),
         Err(e) => {
             warn!("[analyzer] Could not list songs waiting for key detection: {e}");
@@ -1181,6 +1190,13 @@ fn detect_key(local_path: &Path, file_hash: &str) {
         return;
     }
     let meta = read_transcript_meta(&cache, file_hash);
+    if meta.key.is_none() {
+        // The pass ran but found no key; remember that so the next launch
+        // does not run it again for nothing.
+        if let Err(e) = std::fs::write(cache.key_unknown_path(file_hash), b"") {
+            warn!("[analyzer] Could not mark key as unknown for {file_hash}: {e}");
+        }
+    }
     if let Some(mut updated) = library_db::load_song_by_hash(file_hash).ok().flatten() {
         updated.key = meta.key;
         let _ = library_db::update_song_fields(file_hash, &updated);

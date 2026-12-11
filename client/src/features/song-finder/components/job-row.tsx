@@ -3,7 +3,7 @@ import { useState } from 'react';
 
 import { ReplacePanel } from '@/features/song-finder/components/replace-panel';
 import { usePlayDownloadedSong } from '@/features/song-finder/hooks/use-play-downloaded-song';
-import { isJobRunning, jobStatusLabel } from '@/features/song-finder/lib/job-status';
+import { jobStatusLabel } from '@/features/song-finder/lib/job-status';
 import {
   useAddSongBatch,
   useRemoveSongJob,
@@ -72,7 +72,7 @@ const JobActions = ({ job, replaceOpen, onToggleReplace }: JobActionsProps) => {
           {t('songFinder.actions.otherResults')}
         </Button>
       )}
-      {!isJobRunning(job) && (
+      {job.status !== 'adding' && (
         <Button
           size="icon-sm"
           variant="ghost"

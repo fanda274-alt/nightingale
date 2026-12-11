@@ -197,7 +197,16 @@ impl LibraryOps for RealLibrary {
         let is_video = mode != DownloadMode::Audio;
         let mut song = build_song(path, &CacheDir::new(), is_video).map_err(|e| e.to_string())?;
         song.source_id = folder_source().map(|(id, _)| id);
-        library_db::insert_song(&song).map_err(|e| e.to_string())?;
+        // A file downloaded again to the same path replaces the old row,
+        // which would otherwise keep the old hash and hide the new file.
+        if let Some(source_id) = &song.source_id {
+            library_db::delete_song_by_path(source_id, &path.to_string_lossy())
+                .map_err(|e| e.to_string())?;
+        }
+        let inserted = library_db::insert_song(&song).map_err(|e| e.to_string())?;
+        if !inserted && !matches!(library_db::load_song_by_hash(&song.file_hash), Ok(Some(_))) {
+            return Err("could not add the song to the library".to_string());
+        }
         if mode == DownloadMode::Karaoke {
             lyrics::provide_karaoke_video(&song.file_hash)?;
         } else {

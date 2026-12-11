@@ -49,8 +49,5 @@ export const jobStatusLabel = (job: SongFinderJobView): string => {
   return t(STATUS_KEYS[status]);
 };
 
-export const isJobRunning = (job: SongFinderJobView): boolean =>
-  job.status === 'searching' || job.status === 'downloading' || job.status === 'adding';
-
 export const isJobFinished = (job: SongFinderJobView): boolean =>
   job.status === 'skipped' || (job.status === 'done' && job.analysis.state === 'ready');

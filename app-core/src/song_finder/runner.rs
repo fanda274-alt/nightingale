@@ -4,6 +4,8 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::thread::ThreadId;
 
 use serde::Deserialize;
 use tracing::info;
@@ -156,6 +158,71 @@ fn mode_arg(mode: DownloadMode) -> &'static str {
 /// Runs the real script with the song finder venv's Python.
 pub(crate) struct PythonRunner;
 
+/// Every running song finder process and the thread that started it, so
+/// cancelling a job or closing the app can stop it (and the yt-dlp and ffmpeg
+/// processes under it) instead of leaving it to finish on its own.
+static RUNNING: Mutex<Vec<(u32, ThreadId)>> = Mutex::new(Vec::new());
+
+/// Runs read the shared Python environment; the yt-dlp upgrade replaces
+/// packages in it, so it waits until no run is using it.
+static ENV_LOCK: RwLock<()> = RwLock::new(());
+
+pub(super) fn env_read() -> RwLockReadGuard<'static, ()> {
+    ENV_LOCK
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(super) fn env_write() -> RwLockWriteGuard<'static, ()> {
+    ENV_LOCK
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn running() -> std::sync::MutexGuard<'static, Vec<(u32, ThreadId)>> {
+    RUNNING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Stops the processes started by `thread`, or every one when `None`.
+pub(crate) fn stop_runs(thread: Option<ThreadId>) {
+    let pids: Vec<u32> = running()
+        .iter()
+        .filter(|(_, owner)| thread.is_none_or(|thread| *owner == thread))
+        .map(|(pid, _)| *pid)
+        .collect();
+    for pid in pids {
+        kill_tree(pid);
+    }
+}
+
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    let result = silent_command("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if let Err(error) = result {
+        tracing::warn!("[song-finder] could not stop process {pid}: {error}");
+    }
+}
+
+#[cfg(not(windows))]
+fn kill_tree(pid: u32) {
+    // The child leads its own process group, so this reaches yt-dlp and
+    // ffmpeg too.
+    let result = std::process::Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if let Err(error) = result {
+        tracing::warn!("[song-finder] could not stop process {pid}: {error}");
+    }
+}
+
 impl PythonRunner {
     /// Runs one sub-command; progress goes to `on_progress`, the last
     /// result/done/error event is returned.
@@ -166,16 +233,23 @@ impl PythonRunner {
         on_progress: &mut dyn FnMut(Option<f32>),
     ) -> Result<RunnerEvent, JobError> {
         let script = ensure_script().map_err(|e| JobError::new("not_ready", e))?;
-        let mut child = silent_command(song_finder_python())
+        let _env = env_read();
+        let mut command = silent_command(song_finder_python());
+        command
             .arg(script)
             .args(args)
             .env("PYTHONUTF8", "1")
             .env("PYTHONIOENCODING", "utf-8")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command
             .spawn()
             .map_err(|e| JobError::new("not_ready", format!("failed to start Python: {e}")))?;
+        let pid = child.id();
+        running().push((pid, std::thread::current().id()));
 
         let stderr_logger = child.stderr.take().map(|stderr| {
             std::thread::spawn(move || {
@@ -196,6 +270,7 @@ impl PythonRunner {
             }
         }
         let status = child.wait();
+        running().retain(|(running_pid, _)| *running_pid != pid);
         if let Some(handle) = stderr_logger {
             let _ = handle.join();
         }

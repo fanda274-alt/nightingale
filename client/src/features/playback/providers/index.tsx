@@ -23,6 +23,14 @@ type PlaybackProvidersProps = {
   children: ReactNode;
 };
 
+/**
+ * An UltraStar song without its own vocals file plays the full mix as "vocals",
+ * so rhythm scoring against it would follow the band, not the singer.
+ */
+function songHasVocalStem(song: Song): boolean {
+  return song.usdx === null || song.usdx.vocals !== null;
+}
+
 export function PlaybackProviders({ song, config, players, children }: PlaybackProvidersProps) {
   return (
     <PlaybackTransportProvider
@@ -31,7 +39,12 @@ export function PlaybackProviders({ song, config, players, children }: PlaybackP
       initialMasterVolume={config?.master_volume ?? 1}
     >
       <PlaybackThemeProvider song={song} config={config}>
-        <PlaybackMicProvider config={config} players={players} scoring={songHasScoring(song)}>
+        <PlaybackMicProvider
+          config={config}
+          players={players}
+          scoring={songHasScoring(song)}
+          rhythmScoring={songHasVocalStem(song)}
+        >
           <PlaybackTranscriptProvider fileHash={song.file_hash}>
             <PlaybackStartupProvider>{children}</PlaybackStartupProvider>
           </PlaybackTranscriptProvider>

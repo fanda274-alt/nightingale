@@ -49,6 +49,12 @@ impl CacheDir {
         self.path.join(format!("{hash}_vocals.mp3"))
     }
 
+    /// Marker left when key detection ran but found no key, so it is not
+    /// retried on every launch.
+    pub(crate) fn key_unknown_path(&self, hash: &str) -> PathBuf {
+        self.path.join(format!("{hash}_key_unknown"))
+    }
+
     pub fn variant_instrumental_path(&self, hash: &str, key: &str, tempo: f64) -> PathBuf {
         self.path.join(format!(
             "{hash}_instrumental_{}_{}.mp3",
@@ -135,6 +141,7 @@ impl CacheDir {
             self.legacy_vocals_path(hash),
             self.lyrics_path(hash),
             self.playable_video_path(hash),
+            self.key_unknown_path(hash),
         ] {
             if path.is_file() {
                 let _ = std::fs::remove_file(&path);

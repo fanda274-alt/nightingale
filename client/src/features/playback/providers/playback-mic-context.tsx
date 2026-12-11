@@ -71,6 +71,7 @@ export type PlaybackMicActions = {
 };
 
 const EMPTY_PLAYERS: readonly PlaybackPlayer[] = [];
+const NO_VOCALS = (): AudioBuffer | null => null;
 const MicStateContext = createContext<PlaybackMicState | null>(null);
 const MicActionsContext = createContext<PlaybackMicActions | null>(null);
 
@@ -79,6 +80,8 @@ type PlaybackMicProviderProps = {
   players?: readonly PlaybackPlayer[];
   /** False for songs that are never scored: reference and microphone pitch analysis stay off. */
   scoring: boolean;
+  /** False when the song has no separate vocals track to score rhythm against. */
+  rhythmScoring: boolean;
   children: ReactNode;
 };
 
@@ -298,6 +301,7 @@ export function PlaybackMicProvider({
   config,
   players,
   scoring,
+  rhythmScoring,
   children,
 }: PlaybackMicProviderProps) {
   const sessionPlayers = players ?? EMPTY_PLAYERS;
@@ -323,10 +327,10 @@ export function PlaybackMicProvider({
       isReady: isReady && scoring,
       duration,
       getReferenceBuffer: getScoringBuffer,
-      getVocalsBuffer,
+      getVocalsBuffer: rhythmScoring ? getVocalsBuffer : NO_VOCALS,
       subscribe,
     }),
-    [duration, getScoringBuffer, getVocalsBuffer, isReady, scoring, subscribe],
+    [duration, getScoringBuffer, getVocalsBuffer, isReady, rhythmScoring, scoring, subscribe],
   );
   const configs = playerConfigs(sessionPlayers, selectedMicId);
   const latencySec = latencyCompensation(config);

@@ -5,7 +5,7 @@ import { importSongPack, onSongPackProgress, pickSongPack } from '@/bridge/song-
 import { ImportDetails } from '@/features/library/components/song-pack/import-details';
 import { songPackErrorKey, songPackErrorText } from '@/features/library/lib/song-pack';
 import { t, tp } from '@/i18n';
-import { MENU, SONGS, SONGS_META } from '@/shared/query-keys';
+import { CONFIG, MENU, SONGS, SONGS_META } from '@/shared/query-keys';
 import type { SongPackImportResult } from '@/types/SongPackImportResult';
 
 const PROGRESS_TOAST_ID = 'song-pack-import';
@@ -64,6 +64,8 @@ export const useSongPackImport = () => {
         return;
       }
       showResult(result);
+      // The import may have registered the import folder as a library source.
+      void queryClient.invalidateQueries({ queryKey: CONFIG });
       if (result.imported.length > 0) {
         void queryClient.invalidateQueries({ queryKey: MENU });
         void queryClient.invalidateQueries({ queryKey: SONGS });

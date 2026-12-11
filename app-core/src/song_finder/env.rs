@@ -126,9 +126,18 @@ fn check(output: std::io::Result<Output>, what: &str) -> Result<(), String> {
 }
 
 fn upgrade_ytdlp() {
+    // Wait for running searches and downloads; new ones wait for this.
+    let _env = super::runner::env_write();
     let result = check(
         silent_command(uv_path())
-            .args(["pip", "install", "--upgrade", "yt-dlp[default]", "--python"])
+            .args([
+                "pip",
+                "install",
+                "--upgrade-package",
+                "yt-dlp",
+                "yt-dlp[default]",
+                "--python",
+            ])
             .arg(song_finder_python())
             .output(),
         "yt-dlp upgrade failed",

@@ -134,7 +134,7 @@ const lineClass = (
 ) =>
   hasReading
     ? `flex flex-wrap items-end ${horizontalTextClass[horizontalPosition]} ${gap} ${base}`
-    : `text-balance ${horizontalTextClass[horizontalPosition]} ${base}`;
+    : `text-balance break-keep ${horizontalTextClass[horizontalPosition]} ${base}`;
 
 // --- Component ---
 

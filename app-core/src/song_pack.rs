@@ -30,6 +30,40 @@ const MAX_PACK_SONGS: usize = 5000;
 const FAT32_LIMIT_MARGIN_BYTES: u64 = 1024 * 1024;
 const MAX_SONG_ENTRIES: usize = 6;
 const MAX_MEDIA_NAME_CHARS: usize = 120;
+/// Same cap the .nge reader uses for entries it reads into memory.
+const MAX_TEXT_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+const RESERVED_WINDOWS_NAMES: [&str; 30] = [
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    "com0",
+    "com1",
+    "com2",
+    "com3",
+    "com4",
+    "com5",
+    "com6",
+    "com7",
+    "com8",
+    "com9",
+    "com\u{b9}",
+    "com\u{b2}",
+    "com\u{b3}",
+    "lpt0",
+    "lpt1",
+    "lpt2",
+    "lpt3",
+    "lpt4",
+    "lpt5",
+    "lpt6",
+    "lpt7",
+    "lpt8",
+    "lpt9",
+    "lpt\u{b9}",
+    "lpt\u{b2}",
+    "lpt\u{b3}",
+];
 
 static PACK_BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -301,14 +335,41 @@ pub fn import_song_pack(
             Ok(true) => result.imported.push(song.title.clone()),
             Ok(false) => result.existing.push(song.title.clone()),
             Err(error) => {
-                for path in created.iter().rev() {
-                    let _ = std::fs::remove_file(path);
+                for leftover in created.iter().rev() {
+                    if let Err(remove) = std::fs::remove_file(leftover) {
+                        tracing::warn!(
+                            "[song-pack] Could not remove {}: {remove}",
+                            leftover.display()
+                        );
+                    }
                 }
+                // FAT32 reports a file past 4 GiB as a full disk; that only
+                // rules out this song, not the ones after it.
+                let past_fat32_limit = song
+                    .entries
+                    .iter()
+                    .any(|entry| entry.length >= u64::from(u32::MAX));
+                let disk_full = !past_fat32_limit
+                    && matches!(&error, NightingaleError::Io(io) if io.kind() == ErrorKind::StorageFull);
+                let pack_gone = !path.is_file();
+                let message = error.to_string();
                 result.failed.push(SongPackFailure {
                     file_hash: song.file_hash.clone(),
                     title: song.title.clone(),
-                    message: error.to_string(),
+                    message: message.clone(),
                 });
+                if disk_full || pack_gone {
+                    // Report every song that was not tried, so none goes missing
+                    // from the result.
+                    for rest in &manifest.songs[index + 1..] {
+                        result.failed.push(SongPackFailure {
+                            file_hash: rest.file_hash.clone(),
+                            title: rest.title.clone(),
+                            message: message.clone(),
+                        });
+                    }
+                    break;
+                }
             }
         }
     }
@@ -407,11 +468,7 @@ fn lowercase_extension(path: &Path) -> String {
 
 fn source_entries(song: &Song, cache: &CacheDir) -> Vec<SourceEntry> {
     let hash = &song.file_hash;
-    let mut entries = vec![SourceEntry {
-        kind: PackEntryKind::Media,
-        name: format!("media.{}", lowercase_extension(&song.path)),
-        path: song.path.clone(),
-    }];
+    let mut entries = Vec::new();
 
     for (kind, name, path) in [
         (
@@ -425,7 +482,11 @@ fn source_entries(song: &Song, cache: &CacheDir) -> Vec<SourceEntry> {
             cache.lyrics_path(hash),
         ),
     ] {
-        if path.is_file() {
+        // Import refuses text entries past this size, so leave them out here.
+        let fits = path
+            .metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_TEXT_ENTRY_BYTES);
+        if fits {
             entries.push(SourceEntry {
                 kind,
                 name: name.to_string(),
@@ -457,6 +518,13 @@ fn source_entries(song: &Song, cache: &CacheDir) -> Vec<SourceEntry> {
             path: playable_video,
         });
     }
+    // Media goes last: if a smaller file changes mid-export, the big media
+    // entry has not been written yet and nothing large is left orphaned.
+    entries.push(SourceEntry {
+        kind: PackEntryKind::Media,
+        name: format!("media.{}", lowercase_extension(&song.path)),
+        path: song.path.clone(),
+    });
     entries
 }
 
@@ -500,20 +568,29 @@ fn write_pack(
         }
 
         let mut entries = Vec::new();
+        let mut song_changed = false;
         for source in source_entries(song, cache) {
-            let length = source.path.metadata()?.len();
+            let Ok((length, mut input)) = source
+                .path
+                .metadata()
+                .and_then(|meta| Ok((meta.len(), File::open(&source.path)?)))
+            else {
+                song_changed = true;
+                break;
+            };
             let options = SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Stored)
                 .large_file(length >= u64::from(u32::MAX));
             zip.start_file(format!("songs/{}/{}", song.file_hash, source.name), options)
                 .map_err(zip_error)?;
-            let (copied, blake3) = copy_hashed(&mut File::open(&source.path)?, &mut zip)?;
+            let (copied, blake3) = copy_hashed(&mut input, &mut zip)?;
             if copied != length || (source.kind == PackEntryKind::Media && blake3 != song.file_hash)
             {
-                return Err(NightingaleError::Other(format!(
-                    "{} changed while it was exported",
-                    song.title
-                )));
+                // Entries already written for this song stay as unlisted
+                // orphans; import only reads what the manifest names.
+                zip.abort_file().map_err(zip_error)?;
+                song_changed = true;
+                break;
             }
             entries.push(PackEntry {
                 kind: source.kind,
@@ -521,6 +598,10 @@ fn write_pack(
                 length: copied,
                 blake3,
             });
+        }
+        if song_changed {
+            changed.push(skip(song, SongPackSkipReason::ChangedFile));
+            continue;
         }
 
         manifest.songs.push(PackSong {
@@ -637,7 +718,7 @@ fn sanitize_file_stem(file_name: &str) -> String {
     if stem.is_empty() {
         "songs".to_string()
     } else {
-        stem.to_string()
+        avoid_reserved_name(stem.to_string())
     }
 }
 
@@ -700,6 +781,7 @@ fn validate_manifest(
     }
 
     let mut hashes = HashSet::new();
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
     for song in &manifest.songs {
         if !is_short_hash(&song.file_hash) || !hashes.insert(song.file_hash.as_str()) {
             return Err(invalid("invalid or duplicate song hash"));
@@ -733,10 +815,26 @@ fn validate_manifest(
             if stored.size() != entry.length {
                 return Err(invalid("entry length does not match"));
             }
+            if stored.compressed_size() > 0 {
+                let start = stored.data_start();
+                ranges.push((start, start + stored.compressed_size()));
+            }
+            let is_text = matches!(
+                entry.kind,
+                PackEntryKind::Transcript | PackEntryKind::Lyrics
+            );
+            if is_text && entry.length > MAX_TEXT_ENTRY_BYTES {
+                return Err(invalid("text entry is too large"));
+            }
         }
         if !kinds.contains(&PackEntryKind::Media) {
             return Err(invalid("song has no media"));
         }
+    }
+    // Entries pointing at shared data would let a small pack fill the disk.
+    ranges.sort_unstable();
+    if ranges.windows(2).any(|pair| pair[1].0 < pair[0].1) {
+        return Err(invalid("entries overlap"));
     }
     Ok(())
 }
@@ -831,6 +929,12 @@ fn import_song(
     built.source_id = folder.source_id.clone();
     if library_db::insert_song(&built)? {
         Ok(())
+    } else if library_db::load_song_by_hash(&song.file_hash)?
+        .is_some_and(|existing| existing.path == destination)
+    {
+        // A library scan found the renamed file first; the row is ours.
+        created.clear();
+        Ok(())
     } else {
         Err(NightingaleError::Other(
             "the library already has a song at this file's path".into(),
@@ -863,6 +967,20 @@ fn extract_entry(
         let _ = std::fs::remove_file(&temporary);
     }
     written
+}
+
+/// Windows opens a device for `CON`, `NUL.txt`, `COM1.tar.gz` and the like,
+/// whatever follows the first dot, so the mark goes right after that part.
+fn avoid_reserved_name(mut stem: String) -> String {
+    let device = stem.split('.').next().unwrap_or_default().trim_end();
+    if RESERVED_WINDOWS_NAMES
+        .iter()
+        .any(|name| device.to_lowercase() == *name)
+    {
+        let at = device.len();
+        stem.insert(at, '_');
+    }
+    stem
 }
 
 fn clean_name_part(value: &str) -> String {
@@ -904,7 +1022,7 @@ fn available_media_path(
     }
     let room = MAX_MEDIA_NAME_CHARS.saturating_sub(extension.chars().count() + 6);
     let stem: String = stem.chars().take(room).collect();
-    let stem = stem.trim_end();
+    let stem = avoid_reserved_name(stem.trim_end().to_string());
 
     let taken = |candidate: &Path| -> Result<bool, NightingaleError> {
         Ok(candidate.exists()
@@ -918,4 +1036,71 @@ fn available_media_path(
         counter += 1;
     }
     Ok(candidate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{avoid_reserved_name, sanitize_file_stem};
+
+    #[test]
+    fn reserved_device_names_get_a_mark_after_the_device_part() {
+        assert_eq!(avoid_reserved_name("CON".into()), "CON_");
+        assert_eq!(avoid_reserved_name("nul".into()), "nul_");
+        assert_eq!(
+            avoid_reserved_name("Con.Te.Partiro".into()),
+            "Con_.Te.Partiro"
+        );
+        assert_eq!(avoid_reserved_name("com1.tar".into()), "com1_.tar");
+        assert_eq!(avoid_reserved_name("LPT\u{b9}".into()), "LPT\u{b9}_");
+    }
+
+    #[test]
+    fn ordinary_names_are_left_alone() {
+        assert_eq!(avoid_reserved_name("console".into()), "console");
+        assert_eq!(avoid_reserved_name("COM1 (2)".into()), "COM1 (2)");
+        assert_eq!(avoid_reserved_name("노래묶음".into()), "노래묶음");
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn an_aborted_entry_leaves_a_readable_archive_without_overlaps() {
+        use std::io::{Read, Write};
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+        let path = std::env::temp_dir().join(format!("ngepack-abort-{}.zip", std::process::id()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let mut zip = ZipWriter::new(std::fs::File::create(&path).unwrap());
+        zip.start_file("a", options).unwrap();
+        zip.write_all(&[1; 1000]).unwrap();
+        zip.start_file("b", options).unwrap();
+        zip.write_all(&[2; 5000]).unwrap();
+        zip.abort_file().unwrap();
+        zip.start_file("c", options).unwrap();
+        zip.write_all(&[3; 10]).unwrap();
+        zip.finish().unwrap();
+
+        let mut archive = ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        assert!(archive.by_name("b").is_err());
+        let mut ranges = Vec::new();
+        for (name, byte, length) in [("a", 1_u8, 1000_usize), ("c", 3, 10)] {
+            let mut entry = archive.by_name(name).unwrap();
+            ranges.push((
+                entry.data_start(),
+                entry.data_start() + entry.compressed_size(),
+            ));
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).unwrap();
+            assert_eq!(data, vec![byte; length]);
+        }
+        ranges.sort_unstable();
+        assert!(ranges[1].0 >= ranges[0].1);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn pack_file_names_avoid_device_names() {
+        assert_eq!(sanitize_file_stem("nul.ngepack"), "nul_");
+        assert_eq!(sanitize_file_stem("  "), "songs");
+    }
 }

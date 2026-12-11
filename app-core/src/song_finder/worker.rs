@@ -18,6 +18,25 @@ use crate::cache::nightingale_dir;
 
 static STORE: OnceLock<Mutex<SongFinderStore>> = OnceLock::new();
 static WORKER_RUNNING: AtomicBool = AtomicBool::new(false);
+static WORKER_THREAD: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+
+/// Stops the process of the job the worker is on, after that job was removed.
+pub(crate) fn cancel_running_job() {
+    let thread = *WORKER_THREAD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(thread) = thread {
+        super::runner::stop_runs(Some(thread));
+    }
+}
+
+fn job_exists(id: &str) -> bool {
+    lock_store().job_mut(id).is_some()
+}
+
+fn cancelled() -> JobError {
+    JobError::new("cancelled", "the job was removed")
+}
 
 fn store_path() -> PathBuf {
     nightingale_dir().join("song_finder.json")
@@ -70,6 +89,8 @@ fn process_job(id: &str, runner: &dyn FinderRunner, lib: &dyn LibraryOps, folder
                 mode: job.mode,
                 chosen: job.chosen.clone(),
                 force: job.force,
+                kept_file: job.file_path.clone().filter(|_| job.file_hash.is_none()),
+                music_video_missing: job.music_video_missing,
             })
     };
     let Some(input) = input else {
@@ -90,6 +111,9 @@ struct JobInput {
     mode: DownloadMode,
     chosen: Option<SongFinderCandidate>,
     force: bool,
+    /// A file an earlier try downloaded but could not add to the library.
+    kept_file: Option<String>,
+    music_video_missing: bool,
 }
 
 /// Errors after which another upload of the same song may still download.
@@ -103,6 +127,9 @@ fn download(
     runner: &dyn FinderRunner,
     folder: &Path,
 ) -> Result<DownloadedFile, JobError> {
+    if !job_exists(id) {
+        return Err(cancelled());
+    }
     update_job(true, id, |job| {
         job.chosen = Some(candidate.clone());
         job.status = JobStatus::Downloading;
@@ -142,7 +169,30 @@ fn run_job(
         mode,
         chosen,
         force,
+        kept_file,
+        music_video_missing,
     } = input;
+
+    // A retry after the adding step failed adds the file it already has
+    // instead of downloading a second copy.
+    if let (Some(path), Some(chosen)) = (kept_file, chosen.as_ref()) {
+        let path = PathBuf::from(path);
+        if path.is_file() && is_file_inside(&path, folder) {
+            let download_mode = if music_video_missing {
+                DownloadMode::Audio
+            } else {
+                chosen.download_mode(mode)
+            };
+            let file = DownloadedFile {
+                path,
+                artist: String::new(),
+                title: String::new(),
+                video_id: chosen.id.clone(),
+            };
+            return add_to_library(id, &file, download_mode, lib);
+        }
+    }
+
     let picked_by_search = chosen.is_none();
     let chosen = match chosen {
         Some(chosen) => chosen,
@@ -201,6 +251,27 @@ fn run_job(
         ));
     }
 
+    if !job_exists(id) {
+        // Removed while the download finished: drop the file it left.
+        if let Err(error) = std::fs::remove_file(&file.path) {
+            warn!("[song-finder] could not remove a cancelled download: {error}");
+        }
+        return Ok(());
+    }
+    // Keep the path first, so a retry after a failed add reuses the file.
+    update_job(true, id, |job| {
+        job.file_path = Some(file.path.to_string_lossy().into_owned());
+        job.file_hash = None;
+    });
+    add_to_library(id, &file, download_mode, lib)
+}
+
+fn add_to_library(
+    id: &str,
+    file: &DownloadedFile,
+    download_mode: DownloadMode,
+    lib: &dyn LibraryOps,
+) -> Result<(), JobError> {
     set_status(id, JobStatus::Adding);
     let hash = lib
         .add(&file.path, download_mode)
@@ -242,6 +313,9 @@ pub(crate) fn ensure_worker() {
         return;
     }
     std::thread::spawn(|| {
+        *WORKER_THREAD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::thread::current().id());
         loop {
             while let Some((id, folder)) = next_job() {
                 match folder {

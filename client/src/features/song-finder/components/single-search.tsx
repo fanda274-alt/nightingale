@@ -52,7 +52,12 @@ export const SingleSearch = ({ settings, queuedIds }: SingleSearchProps) => {
         onSuccess: (response) => {
           setResult({ query: trimmed, mode, response });
           const top = response.candidates.at(0);
-          if (settings.autoDownload && top !== undefined && !top.alreadyHave) {
+          if (
+            settings.autoDownload &&
+            top !== undefined &&
+            !top.alreadyHave &&
+            !queuedIds.has(top.id)
+          ) {
             addSong({ query: trimmed, mode, candidate: top });
           }
         },
