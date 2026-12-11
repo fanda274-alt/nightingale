@@ -1147,7 +1147,8 @@ fn fetch_video_listing(flavor: &str) -> Result<Vec<PendingDownload>, String> {
         order,
     );
 
-    let body: Value = ureq::get(&url)
+    let body: Value = pixabay_agent()
+        .get(&url)
         .call()
         .map_err(|e| e.to_string())?
         .body_mut()
@@ -1176,12 +1177,42 @@ fn fetch_video_listing(flavor: &str) -> Result<Vec<PendingDownload>, String> {
     Ok(results)
 }
 
-fn download_file(url: &str, dest: &PathBuf) -> Result<(), String> {
-    let resp = ureq::get(url).call().map_err(|e| e.to_string())?;
-    let mut reader = resp.into_body().into_reader();
-    let mut file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
-    std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
-    Ok(())
+/// Background videos come over the car's weak Wi-Fi or a phone hotspot:
+/// without timeouts a connection that goes dead mid-download held the thread
+/// (and setup's "Pre-downloading video backgrounds" step) forever. ureq has no
+/// idle timeout, so the body's whole download is capped instead.
+fn pixabay_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_resolve(Some(std::time::Duration::from_secs(30)))
+        .timeout_connect(Some(std::time::Duration::from_secs(30)))
+        .timeout_recv_response(Some(std::time::Duration::from_secs(60)))
+        .timeout_recv_body(Some(std::time::Duration::from_secs(300)))
+        .build()
+        .into()
+}
+
+fn download_file(url: &str, dest: &Path) -> Result<(), String> {
+    let resp = pixabay_agent().get(url).call().map_err(|e| e.to_string())?;
+    save_download(resp.into_body().into_reader(), dest)
+}
+
+/// Writes `reader` to `<dest>.part` and moves it to `dest` once complete. A
+/// download cut off mid-way used to stay at `dest`: as an `.mp4` it counted
+/// as a cached background (a broken video) and was never downloaded again.
+fn save_download(mut reader: impl std::io::Read, dest: &Path) -> Result<(), String> {
+    let mut part = dest.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let written = std::fs::File::create(&part)
+        .and_then(|mut file| {
+            std::io::copy(&mut reader, &mut file)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&part, dest));
+    written.map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        e.to_string()
+    })
 }
 
 fn oldest_cached_video(cached: &[PathBuf], exclude: Option<&PathBuf>) -> Option<PathBuf> {
@@ -1308,6 +1339,34 @@ pub fn prefetch_one_per_flavor(mut on_progress: impl FnMut(&str) + Send) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A connection that drops after the first bytes of a video.
+    struct DroppedConnection(bool);
+
+    impl std::io::Read for DroppedConnection {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::replace(&mut self.0, true) {
+                return Err(std::io::ErrorKind::ConnectionReset.into());
+            }
+            buf[..4].copy_from_slice(b"ftyp");
+            Ok(4)
+        }
+    }
+
+    #[test]
+    fn a_cut_off_background_video_is_not_kept_as_cached() {
+        let dir = std::env::temp_dir().join(format!("ng-pixabay-{:08x}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let dest = dir.join("123.mp4");
+        assert!(save_download(DroppedConnection(false), &dest).is_err());
+        assert!(!dest.exists());
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 0);
+
+        save_download(&b"whole video"[..], &dest).expect("saved");
+        assert_eq!(std::fs::read(&dest).expect("video"), b"whole video");
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn failed_rubberband_leaves_no_variant_behind() {
