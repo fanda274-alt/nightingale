@@ -46,13 +46,46 @@ jobs:
           }
           (Get-Item $out).VersionInfo | Format-List FileVersion, ProductName
 
+      # tauri.conf.json embeds the WebView2 offline installer. The bundler finds
+      # it by following Microsoft's fwlink and fails the whole build if the
+      # redirect no longer has the form it expects. Check that first and, if it
+      # changed, fall back to the small embedded bootstrapper (WebView2 is then
+      # downloaded during install) instead of producing no installer at all.
+      - name: Check the WebView2 offline installer link
+        id: webview2
+        shell: pwsh
+        run: |
+          $prefix = "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/"
+          $final = ""
+          try {
+            $r = Invoke-WebRequest -Method Head -Uri "https://go.microsoft.com/fwlink/?linkid=2124701" -MaximumRedirection 10
+            $final = [string]$r.BaseResponse.RequestMessage.RequestUri.AbsoluteUri
+          } catch {
+            Write-Host "HEAD request failed: $_"
+          }
+          $final = [string]$final
+          $rest = if ($final.StartsWith($prefix)) { $final.Substring($prefix.Length) } else { "" }
+          if ($rest -match "^[^/]+/[^/]+") {
+            Write-Host "Offline installer link OK: $final"
+            "fallback=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            Write-Host "::warning::WebView2 offline installer link changed ($final); embedding the bootstrapper instead"
+            "fallback=1" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
       # The app has no self-updater, so no updater artifacts are built.
       - name: Build installer
         working-directory: client
         shell: bash
         env:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-        run: pnpm tauri build --bundles nsis
+          WEBVIEW2_FALLBACK: ${{ steps.webview2.outputs.fallback }}
+        run: |
+          args=(--bundles nsis)
+          if [ -n "$WEBVIEW2_FALLBACK" ]; then
+            args+=(--config '{"bundle":{"windows":{"webviewInstallMode":{"type":"embedBootstrapper","silent":true}}}}')
+          fi
+          pnpm tauri build "${args[@]}"
 
       - name: Publish installer
         uses: softprops/action-gh-release@v2
