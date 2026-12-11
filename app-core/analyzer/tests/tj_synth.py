@@ -75,7 +75,9 @@ class Score:
     char_index: list[list[int]] = field(default_factory=list)  # position of each syllable in its line
 
 
-def make_score(seed: int = 1, lines: list[str] | None = None) -> Score:
+def make_score(seed: int = 1, lines: list[str] | None = None, held: bool = False) -> Score:
+    """``held``: every third line ends on a long held note (its last syllable
+    is wiped much more slowly than the rest of the line)."""
     rng = np.random.default_rng(seed)
     lines = lines or LYRICS
     t = 10.0
@@ -86,10 +88,13 @@ def make_score(seed: int = 1, lines: list[str] | None = None) -> Score:
         if li and li % 8 == 0:
             t += 8 * BEAT  # instrumental break
         out, idx = [], []
+        last_ci = max(ci for ci, ch in enumerate(line) if ch != " ")
         for ci, ch in enumerate(line):
             if ch == " ":
                 continue
             beats = rng.choice([0.5, 0.5, 0.5, 1.0, 1.0, 1.5])
+            if held and li % 3 == 2 and ci == last_ci:
+                beats = 4.0
             dur = beats * BEAT
             out.append(Syllable(ch, round(t, 4), round(t + 0.85 * dur, 4), int(rng.choice([60, 62, 64, 65, 67, 69]))))
             idx.append(ci)
@@ -129,9 +134,11 @@ def _add(buf, start, sig):
     buf[i:j] += sig[: j - i]
 
 
-def render_audio(score: Score, karaoke: bool, seed: int = 2) -> np.ndarray:
-    """The original mix, or (``karaoke``) TJ's backing track on TJ's timeline."""
+def render_audio(score: Score, karaoke: bool, seed: int = 2, key_shift: int = 0) -> np.ndarray:
+    """The original mix, or (``karaoke``) TJ's backing track on TJ's timeline,
+    transposed by ``key_shift`` semitones."""
     rng = np.random.default_rng(seed)
+    ks = key_shift if karaoke else 0
     warp = tj_time if karaoke else (lambda x: x)
     stretch = TJ_RATE if karaoke else 1.0
     total = warp(score.end) + 1.0
@@ -144,10 +151,10 @@ def render_audio(score: Score, karaoke: bool, seed: int = 2) -> np.ndarray:
         notes = [root, root + (3 if minor else 4), root + 7]
         for n in notes:
             if karaoke:
-                _add(buf, warp(start), 0.10 * _tone(_midi(n + 12), bar, SR, organ))
+                _add(buf, warp(start), 0.10 * _tone(_midi(n + 12 + ks), bar, SR, organ))
             else:
                 _add(buf, warp(start), 0.10 * _tone(_midi(n), bar, SR, saw))
-        _add(buf, warp(start), 0.18 * _tone(_midi(root - 12), bar, SR, square if karaoke else [(1, 1.0), (2, 0.3)]))
+        _add(buf, warp(start), 0.18 * _tone(_midi(root - 12 + ks), bar, SR, square if karaoke else [(1, 1.0), (2, 0.3)]))
     # drums
     b = 0.0
     while b < score.end:
@@ -160,7 +167,7 @@ def render_audio(score: Score, karaoke: bool, seed: int = 2) -> np.ndarray:
     for line in score.syllables:
         for s in line:
             dur = (s.end - s.start) * stretch
-            f = _midi(s.pitch + (12 if karaoke else 0))
+            f = _midi(s.pitch + (12 + ks if karaoke else 0))
             if karaoke:
                 sig = _tone(f, dur, SR, [(1, 1.0), (3, 0.11), (5, 0.04)])
             else:
@@ -191,13 +198,40 @@ def write_wav(path: str, audio: np.ndarray, sr: int = SR) -> None:
 # Video
 # ---------------------------------------------------------------------------
 
-W, H = 640, 360
+W, H = 640, 360  # the reference size; other sizes scale everything
 FPS = 30
 FONT_SIZE = 30
 ROW_TOP = (232, 284)  # top of each lyric row
 UNSUNG = (255, 255, 255)
 SUNG = (40, 110, 255)
+PINK = (255, 70, 150)
 OUTLINE = (12, 18, 60)
+
+
+@dataclass
+class Style:
+    """How the karaoke video looks; the defaults are the plain test video."""
+
+    width: int = W
+    height: int = H
+    fps: int = FPS
+    crf: int = 30
+    sung: tuple[int, int, int] = SUNG
+    duet: tuple[int, int, int] | None = None  # second singer's colour (every other pair of lines)
+    background: str = "pan"  # "pan": slow colourful pan; "busy": fast, wipe-coloured clutter
+    title_in_rows: bool = False  # title card text drawn where the lyrics go
+    ending_card: bool = False  # white text over the lyric rows after the song
+    countdown: bool = False  # four dots counting in each line after a break
+    instant_swap: bool = False  # next line replaces a finished one at once (no blank frames)
+
+    @property
+    def scale(self) -> float:
+        return self.height / H
+
+    def line_colour(self, li: int) -> tuple[int, int, int]:
+        if self.duet is not None and (li // 2) % 2 == 1:
+            return self.duet
+        return self.sung
 
 
 def find_font() -> str | None:
@@ -243,11 +277,32 @@ class LineLayout:
         return self.syl[-1][1]
 
 
-def layout_lines(score: Score, font_path: str | None) -> list[LineLayout]:
-    from PIL import Image, ImageDraw, ImageFont
+def _strip(text: str, x0: float, font, fill, char_x, width: int, strip_h: int, sc: float, stroke: int) -> np.ndarray:
+    from PIL import Image, ImageDraw
 
-    font = ImageFont.truetype(font_path, FONT_SIZE) if font_path else None
-    strip_h = FONT_SIZE + 16
+    img = Image.new("RGBA", (width, strip_h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    if font is not None:
+        d.text((x0, int(4 * sc)), text, font=font, fill=fill + (255,), stroke_width=stroke, stroke_fill=OUTLINE + (255,))
+    else:
+        # No Korean font: every syllable is a filled block with an outline.
+        for (a, b), ch in zip(char_x, text):
+            if ch != " ":
+                d.rectangle([a + 3 * sc, 8 * sc, b - 3 * sc, (8 + FONT_SIZE - 6) * sc], fill=fill + (255,),
+                            outline=OUTLINE + (255,), width=stroke)
+    return np.asarray(img).copy()
+
+
+def layout_lines(score: Score, font_path: str | None, style: Style | None = None) -> list[LineLayout]:
+    from PIL import ImageFont
+
+    st = style or Style()
+    sc = st.scale
+    fs = int(round(FONT_SIZE * sc))
+    font = ImageFont.truetype(font_path, fs) if font_path else None
+    strip_h = int(round((FONT_SIZE + 16) * sc))
+    stroke = max(2, int(round(2 * sc)))
+    margin = 40.0 * st.width / W
     out: list[LineLayout] = []
     for li, line in enumerate(score.lines):
         row = li % 2
@@ -256,94 +311,169 @@ def layout_lines(score: Score, font_path: str | None) -> list[LineLayout]:
         else:
             widths, x = [0.0], 0.0
             for ch in line:
-                x += 9.0 if ch == " " else 30.0
+                x += (9.0 if ch == " " else 30.0) * sc
                 widths.append(x)
         total = widths[-1]
-        x0 = 40.0 if row == 0 else W - 40.0 - total
+        x0 = margin if row == 0 else st.width - margin - total
         char_x = [(x0 + widths[k], x0 + widths[k + 1]) for k in range(len(line))]
-        layers = []
-        for fill in (SUNG, UNSUNG):
-            img = Image.new("RGBA", (W, strip_h), (0, 0, 0, 0))
-            d = ImageDraw.Draw(img)
-            if font is not None:
-                d.text((x0, 4), line, font=font, fill=fill + (255,), stroke_width=2, stroke_fill=OUTLINE + (255,))
-            else:
-                for (a, b), ch in zip(char_x, line):
-                    if ch != " ":
-                        d.rectangle([a + 3, 8, b - 3, 8 + FONT_SIZE - 6], fill=fill + (255,), outline=OUTLINE + (255,), width=2)
-            layers.append(np.asarray(img).copy())
+        layers = [_strip(line, x0, font, fill, char_x, st.width, strip_h, sc, stroke)
+                  for fill in (st.line_colour(li), UNSUNG)]
         syl = []
         for s, ci in zip(score.syllables[li], score.char_index[li]):
             a, b = char_x[ci]
             syl.append((tj_time(s.start), tj_time(s.end), a, b))
-        out.append(LineLayout(row, x0, char_x, layers[0], layers[1], ROW_TOP[row] - 4, 0.0, 0.0, syl))
+        out.append(LineLayout(row, x0, char_x, layers[0], layers[1], int(round((ROW_TOP[row] - 4) * sc)),
+                              0.0, 0.0, syl))
     for li, ln in enumerate(out):
         start = ln.syl[0][0]
-        prev_same = out[li - 2].syl[-1][1] + 0.3 if li >= 2 else 0.0
+        if st.instant_swap:
+            # TJ style: a line is replaced the moment it has been sung.
+            prev_same = out[li - 2].syl[-1][1] + 0.05 if li >= 2 else 0.0
+        else:
+            prev_same = out[li - 2].syl[-1][1] + 0.3 if li >= 2 else 0.0
         ln.appear = max(prev_same, start - 3.0, TJ_OFFSET + 0.5)
         ln.vanish = ln.syl[-1][1] + 0.4
         if li + 2 < len(out):
-            ln.vanish = min(ln.vanish, out[li + 2].syl[0][0] - 0.2)
+            nxt = out[li + 2].syl[0][0]
+            ln.vanish = min(ln.vanish, nxt - 0.2)
+    for li, ln in enumerate(out):
+        if li + 2 < len(out):
+            ln.vanish = min(ln.vanish, out[li + 2].appear)  # never two lines in one row at once
     return out
 
 
-def _background(rng, frames_hint: int):
+def _background(rng, frames_hint: int, style: Style | None = None):
     """A colourful texture panned slowly, with white and blue patches in it."""
+    from PIL import Image
+
+    st = style or Style()
+    if st.background == "busy":
+        # Fine-grained clutter in the wipe's own colours, white and near-black,
+        # so that sung- and unsung-coloured pixels sit next to dark ones.
+        small = rng.random((40, 70, 3))
+        pick = rng.random((40, 70))
+        cols = [np.array(st.sung) / 255, np.array(st.duet or PINK) / 255, np.array([0.97, 0.97, 0.97]),
+                np.array([0.05, 0.05, 0.1])]
+        for ci, c in enumerate(cols):
+            sel = (pick >= 0.12 * ci) & (pick < 0.12 * (ci + 1))
+            small[sel] = c
+        tex = Image.fromarray((small * 255).astype(np.uint8)).resize(
+            (st.width + int(400 * st.scale), st.height + int(200 * st.scale)), Image.BILINEAR)
+        return np.asarray(tex).astype(np.float32)
     small = rng.random((12, 20, 3))
     small[..., 2] = np.maximum(small[..., 2], 0.3)
     small[2:4, 5:8] = [0.95, 0.95, 0.97]
     small[7:9, 12:15] = [0.2, 0.45, 1.0]
-    from PIL import Image
-
-    tex = Image.fromarray((small * 255).astype(np.uint8)).resize((W + 400, H + 200), Image.BICUBIC)
+    tex = Image.fromarray((small * 255).astype(np.uint8)).resize(
+        (st.width + int(400 * st.scale), st.height + int(200 * st.scale)), Image.BICUBIC)
     return np.asarray(tex).astype(np.float32) * 0.75
 
 
-def render_video(score: Score, path: str, audio: np.ndarray, font_path: str | None = None,
-                 crf: int = 30, seed: int = 3) -> list[LineLayout]:
-    """Write the karaoke video (with ``audio`` as its soundtrack) to ``path``."""
+def _card(lines_xy: list[tuple[str, float, float]], font_path: str | None, size: int, st: Style,
+          fill=(255, 255, 255)) -> np.ndarray:
     from PIL import Image, ImageDraw, ImageFont
 
+    img = Image.new("RGBA", (st.width, st.height), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    font = ImageFont.truetype(font_path, size) if font_path else None
+    stroke = max(2, int(round(2 * st.scale)))
+    for text, x, y in lines_xy:
+        if font is not None:
+            d.text((x, y), text, font=font, fill=fill + (255,), stroke_width=stroke, stroke_fill=OUTLINE + (255,))
+        else:
+            d.rectangle([x, y, x + size * len(text) * 0.8, y + size], fill=fill + (255,), outline=OUTLINE + (255,),
+                        width=stroke)
+    return np.asarray(img)
+
+
+def _paste(frame: np.ndarray, layer: np.ndarray, y0: int = 0) -> None:
+    a = layer[..., 3:4].astype(np.float32) / 255
+    region = frame[y0:y0 + layer.shape[0]]
+    frame[y0:y0 + layer.shape[0]] = region * (1 - a) + layer[..., :3] * a
+
+
+def render_video(score: Score, path: str, audio: np.ndarray, font_path: str | None = None,
+                 crf: int | None = None, seed: int = 3, style: Style | None = None) -> list[LineLayout]:
+    """Write the karaoke video (with ``audio`` as its soundtrack) to ``path``."""
+    from PIL import Image, ImageDraw
+
+    st = style or Style()
+    if crf is not None:
+        st = Style(**{**st.__dict__, "crf": crf})
+    sc = st.scale
+    Wd, Hd, fps = st.width, st.height, st.fps
     rng = np.random.default_rng(seed)
-    layouts = layout_lines(score, font_path)
-    tex = _background(rng, 0)
+    layouts = layout_lines(score, font_path, st)
+    tex = _background(rng, 0, st)
     duration = len(audio) / SR
-    nframes = int(duration * FPS)
+    nframes = int(duration * fps)
     wav = path + ".wav"
     write_wav(wav, audio)
-    title = np.zeros((H, W, 4), dtype=np.uint8)
-    if font_path:
-        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        d = ImageDraw.Draw(img)
-        d.text((150, 140), "작은 노래 - 시험 가수", font=ImageFont.truetype(font_path, 36), fill=(255, 255, 255, 255),
-               stroke_width=2, stroke_fill=OUTLINE + (255,))
-        title = np.asarray(img)
-    cmd = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS),
-           "-i", "-", "-i", wav, "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
+    title_items = [("작은 노래 - 시험 가수", 150 * Wd / W, 140 * sc)]
+    if st.title_in_rows:
+        title_items += [("작사 김작사  작곡 이작곡", 60 * Wd / W, (ROW_TOP[0] - 4) * sc),
+                        ("편곡 박편곡  노래 시험 가수", 200 * Wd / W, (ROW_TOP[1] - 4) * sc)]
+    title = _card(title_items, font_path, int(round(36 * sc)), st) if (font_path or st.title_in_rows) else None
+    if title is not None and st.title_in_rows:
+        # The smaller credit lines sit in the lyric rows, in the font size of the lyrics.
+        title = np.maximum(title, _card(title_items[1:], font_path, int(round(FONT_SIZE * sc)), st))
+    last_end = max(ln.syl[-1][1] for ln in layouts)
+    ending = None
+    if st.ending_card:
+        ending = _card([("반주 끝  감사합니다", 120 * Wd / W, (ROW_TOP[0] - 4) * sc),
+                        ("TJ 노래방 시험 영상", 220 * Wd / W, (ROW_TOP[1] - 4) * sc)],
+                       font_path, int(round(FONT_SIZE * sc)), st)
+    # Countdown dots before the first line and each line after a break.
+    counts = []
+    if st.countdown:
+        for li, ln in enumerate(layouts):
+            if li == 0 or (li % 8 == 0):
+                counts.append((ln, ln.syl[0][0], st.line_colour(li)))
+    dot_r = 6 * sc
+    cmd = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{Wd}x{Hd}", "-r", str(fps),
+           "-i", "-", "-i", wav, "-c:v", "libx264", "-preset", "veryfast", "-crf", str(st.crf), "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "96k", "-shortest", path]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     assert proc.stdin is not None
-    for fi in range(nframes):
-        t = fi / FPS
-        ox = int(200 + 180 * math.sin(t / 7.0))
-        oy = int(100 + 90 * math.sin(t / 5.0))
-        frame = tex[oy:oy + H, ox:ox + W].copy()
-        if t < TJ_OFFSET:
-            a = title[..., 3:4].astype(np.float32) / 255
-            frame = frame * (1 - a) + title[..., :3] * a
-        for ln in layouts:
-            if not (ln.appear <= t < ln.vanish):
-                continue
-            front = ln.front(t)
-            strip = np.where((np.arange(W) < front)[None, :, None], ln.sung, ln.unsung).astype(np.float32)
-            a = strip[..., 3:4] / 255
-            y0 = ln.top
-            region = frame[y0:y0 + strip.shape[0]]
-            frame[y0:y0 + strip.shape[0]] = region * (1 - a) + strip[..., :3] * a
-        proc.stdin.write(np.clip(frame, 0, 255).astype(np.uint8).tobytes())
-    proc.stdin.close()
-    proc.wait()
-    os.remove(wav)
+    busy = st.background == "busy"
+    pad_x, pad_y = int(400 * sc), int(200 * sc)
+    try:
+        for fi in range(nframes):
+            t = fi / fps
+            if busy:
+                ox = int(pad_x / 2 + (pad_x / 2 - 1) * math.sin(t * 1.3))
+                oy = int(pad_y / 2 + (pad_y / 2 - 1) * math.sin(t * 0.9))
+            else:
+                ox = int(pad_x / 2 + 180 * sc * math.sin(t / 7.0))
+                oy = int(pad_y / 2 + 90 * sc * math.sin(t / 5.0))
+            frame = tex[oy:oy + Hd, ox:ox + Wd].copy()
+            if t < TJ_OFFSET and title is not None:
+                _paste(frame, title)
+            if ending is not None and t > last_end + 1.0:
+                _paste(frame, ending)
+            for ln, start, colour in counts:
+                if start - 4.5 * BEAT * TJ_RATE <= t < start:
+                    left = int((start - t) / (BEAT * TJ_RATE)) + 1  # dots still to go
+                    y = ln.top - 8 * sc
+                    img = Image.new("RGBA", (Wd, int(20 * sc)), (0, 0, 0, 0))
+                    d = ImageDraw.Draw(img)
+                    for k in range(4):
+                        cx = ln.x0 + dot_r + k * 3 * dot_r
+                        fill = colour if k >= left else UNSUNG
+                        d.ellipse([cx - dot_r, 2 * sc, cx + dot_r, 2 * sc + 2 * dot_r], fill=fill + (255,),
+                                  outline=OUTLINE + (255,), width=max(2, int(2 * sc)))
+                    _paste(frame, np.asarray(img), max(0, int(y - 20 * sc)))
+            for ln in layouts:
+                if not (ln.appear <= t < ln.vanish):
+                    continue
+                front = ln.front(t)
+                strip = np.where((np.arange(Wd) < front)[None, :, None], ln.sung, ln.unsung)
+                _paste(frame, strip, ln.top)
+            proc.stdin.write(np.clip(frame, 0, 255).astype(np.uint8).tobytes())
+    finally:
+        proc.stdin.close()
+        proc.wait()
+        os.remove(wav)
     if proc.returncode != 0:
         raise RuntimeError("ffmpeg failed to write the test video")
     return layouts

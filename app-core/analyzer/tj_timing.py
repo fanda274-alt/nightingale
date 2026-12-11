@@ -223,6 +223,7 @@ LEARN_HOLD = 3  # a colour switch counts when each side holds this many frames
 # Karaoke text is drawn white until it is sung: a switch away from white is
 # far more likely to be the wipe than any switch in the background picture.
 WHITE_PRIOR = 3.0
+SECOND_COLOUR_SHARE = 0.12  # a duet colour needs this share of the main wipe's switches
 
 
 @dataclass
@@ -262,6 +263,7 @@ def learn_palette(path: str, info: VideoInfo) -> Palette:
 
     counts = pair_rows.sum(axis=2)
     best = None
+    cands: list[tuple[float, int, int, np.ndarray]] = []
     for a in range(1, N_CLASSES):
         for b in range(1, N_CLASSES):
             if a == b or counts[a, b] == 0:
@@ -278,12 +280,27 @@ def learn_palette(path: str, info: VideoInfo) -> Palette:
             top = np.sort(rows)[::-1][: max(1, h // 8)].sum()
             if a == WHITE:
                 top = top * WHITE_PRIOR
+            cands.append((float(top), a, b, rows))
             if best is None or top > best[0]:
                 best = (top, a, b, rows)
     if best is None or best[0] < 200:
         raise TjTimingError("no lyric wipe found in the video")
     _, a, b, rows = best
     unsung, sung = _class_group(a), _class_group(b)
+    # Duets wipe the same white text in a second (or third) colour. Such a
+    # colour switches away from the same unsung colour, in the same rows.
+    text_rows = rows >= 0.2 * rows.max()
+    picked = [b]
+    for top, a2, b2, rows2 in sorted(cands, key=lambda c: -c[0]):
+        if a2 != a or top < SECOND_COLOUR_SHARE * best[0] or b2 < _FIRST_HUE:
+            continue
+        if any(min(abs(b2 - p) % HUE_BINS, HUE_BINS - abs(b2 - p) % HUE_BINS) < 4 for p in picked):
+            continue
+        if rows2[text_rows].sum() < 0.6 * rows2.sum():
+            continue  # spread over the picture: background, not lyrics
+        picked.append(b2)
+        sung |= _class_group(b2)
+        rows = rows + rows2
 
     smooth = np.convolve(rows.astype(np.float64), np.ones(3) / 3, mode="same")
     thr = 0.15 * smooth.max()
@@ -314,6 +331,7 @@ def learn_palette(path: str, info: VideoInfo) -> Palette:
 # ---------------------------------------------------------------------------
 
 MEASURE_WIDTH = 640
+STEADY_WHITE_S = 0.1  # unsung text must hold still this long before its wipe counts
 SUNG_MEMORY_S = 12.0  # a text pixel stays sung this long after it was last seen unsung
 MAX_MEASURE_FPS = 30.0
 
@@ -387,13 +405,20 @@ def read_wipes(path: str, info: VideoInfo, palette: Palette) -> WipeReading:
     # A pixel only counts as sung when it was seen unsung (lyric text) not
     # long before: the wipe recolours text, while sung-coloured patches of the
     # background were never white text in that spot.
+    # Lyrics sit still, so the white has to have stayed put for a few frames;
+    # a moving background rarely does.
     last_unsung = np.full((out_h, width), -(10 ** 6), dtype=np.int32)
+    white_run = np.zeros((out_h, width), dtype=np.uint8)
     memory = int(round(SUNG_MEMORY_S * fps))
+    steady = max(2, int(round(STEADY_WHITE_S * fps)))
     for i, frame in enumerate(iter_frames(path, fps, width, out_h, crop=(0, y_top, info.width, crop_h))):
         cls = classify(frame)
         cls[~near_outline(frame)] = 0
         um, sm = lut_u[cls], lut_s[cls]
-        last_unsung[um] = i
+        np.minimum(white_run, 250, out=white_run)
+        white_run += 1
+        white_run[~um] = 0
+        last_unsung[white_run >= steady] = i
         sm &= (i - last_unsung) <= memory
         for k, (r0, r1) in enumerate(band_rows):
             per_band_u[k].append(um[r0:r1].sum(axis=0).astype(np.uint16))
@@ -608,6 +633,7 @@ SKIP_LINE_COST = 8.0
 SKIP_UNIT_COST = 0.9
 GAP_BONUS = 3.0
 LINE_EDGE_COST = 2.5
+UNIT_PER_HEIGHT = (0.75, 1.6)  # syllable width / lyric text height
 LINE_JOIN_COST = 1.5
 
 
@@ -700,14 +726,20 @@ def match_lines(reading: WipeReading, lyric_words: list[LyricWord]) -> tuple[lis
         raise TjTimingError("nothing to match")
     spans = _Spans(lyric_words)
     widths = [ln.x1 - ln.x0 for ln in lines]
+    # A Hangul syllable is about as wide as the text is tall: that bounds the
+    # scale, so a song read with half its lines missing (say, a duet colour
+    # not recognised) cannot be fitted by squeezing two lyric lines into one.
+    th = float(np.median([ln.text_height for ln in lines])) or 1.0
+    k_lo, k_hi = UNIT_PER_HEIGHT[0] * th, UNIT_PER_HEIGHT[1] * th
     k = sum(widths) / max(1e-6, spans.units(0, len(lyric_words)))
+    k = min(k_hi, max(k_lo, k))
     matches: list[LineMatch] = []
     for _ in range(4):
         matches = _line_dp(lines, widths, lyric_words, spans, k)
         ratios = [m.ratio for m in matches]
         if not ratios:
             break
-        k_new = k * float(np.median(ratios))
+        k_new = min(k_hi, max(k_lo, k * float(np.median(ratios))))
         done = abs(k_new - k) / k < 0.005
         k = k_new
         if done:
@@ -978,35 +1010,69 @@ def _word_spans(ln: TjLine, words: list[LyricWord], spans: _Spans, w0: int, w1: 
 # syllable widths.
 BOX_LEAD = 0.10
 BOX_TRAIL = 0.15
-SPEED_SPAN = 0.3  # syllable widths over which the local wipe speed is measured
+START_INSET = 0.1  # syllable widths in from the first fill column where the start is measured
+END_INSET = 0.15  # syllable widths in from the last fill column where the end is measured
+EDGE_FIT = 0.45  # syllable widths at each end of a word fitted for its start and end
+
+
+def _edge_fit(ln: TjLine, x_lo: float, x_hi: float):
+    """Robust straight line ``t = c + slope * x`` through the wipe times of the
+    text columns in ``[x_lo, x_hi]`` (Theil-Sen, so a few late or early
+    columns do not tilt it). None when there are too few columns."""
+    cols = np.arange(math.ceil(x_lo), math.floor(x_hi) + 1)
+    prof = _text_profile(ln)
+    idx = cols - ln.x0
+    ok = (idx >= 0) & (idx < len(prof))
+    text = cols[ok][prof[idx[ok]]]
+    if text.size >= 3:
+        cols = text
+    if cols.size < 2:
+        return None
+    xs = cols.astype(np.float64)
+    ts = np.interp(xs, ln.xs, ln.ts)
+    i, j = np.triu_indices(len(xs), 1)
+    slope = float(np.median((ts[j] - ts[i]) / (xs[j] - xs[i])))
+    slope = max(0.0, slope)
+    c = float(np.median(ts - slope * xs))
+    return c, slope
 
 
 def _box_times(ln: TjLine, a: float, b: float, unit_px: float, lo: float, hi: float):
     """Wipe time at a word's box edges and a function giving the time at any
     fraction of the box. ``a``/``b`` are the word's first fill column and the
-    column after its last; ``lo``/``hi`` bound the result (neighbouring words)."""
-    span = max(1.0, SPEED_SPAN * unit_px)
+    column after its last; ``lo``/``hi`` bound the result (neighbouring words).
+
+    The very first and last columns of a word are the least reliable (a stray
+    pixel at the edge, thin final strokes that only turn sung once the wipe is
+    already in the next word), so each edge is fitted over the first or last
+    part of the word and carried out to the box edge at the wipe's speed there.
+    """
     last = max(a, b - 1.0)
-    t_a = ln.time_at(a)
-    t_l = ln.time_at(last)
-    dt_in = ln.time_at(min(last, a + span)) - t_a
-    dt_out = t_l - ln.time_at(max(a, last - span))
-    d_in = min(last, a + span) - a
-    d_out = last - max(a, last - span)
+    reach = EDGE_FIT * unit_px
     lead = BOX_LEAD * unit_px
     trail = BOX_TRAIL * unit_px
-    start = t_a - (lead * dt_in / d_in if d_in > 0 and dt_in > 0 else 0.0)
-    end = t_l + (trail * dt_out / d_out if d_out > 0 and dt_out > 0 else 0.0)
-    start = min(max(start, lo), t_a)
-    end = max(min(end, hi), t_l)
+    t_in = ln.time_at(min(last, a + START_INSET * unit_px))
+    t_out = ln.time_at(max(a, last - END_INSET * unit_px))
+    fs = _edge_fit(ln, a, min(last, a + reach))
+    fe = _edge_fit(ln, max(a, last - reach), last)
+    start = fs[0] + fs[1] * (a - lead) if fs else t_in
+    end = fe[0] + fe[1] * (last + trail) if fe else t_out
+    start = min(max(start, lo), t_in)
+    end = min(end, hi)
+    if end <= start:
+        end = min(hi, max(t_out, start + 0.05))
+    box0, box1 = a - lead, last + trail
+    split_in, split_out = min(last, a + reach), max(a, last - reach)
 
     def at(f: float) -> float:
-        x = (a - lead) + f * ((last + trail) - (a - lead))
-        if x <= a:
-            return start + (t_a - start) * (x - (a - lead)) / max(1e-6, lead)
-        if x >= last:
-            return t_l + (end - t_l) * (x - last) / max(1e-6, trail)
-        return ln.time_at(x)
+        x = box0 + f * (box1 - box0)
+        if x <= split_in and fs:
+            t = fs[0] + fs[1] * x
+        elif x >= split_out and fe:
+            t = fe[0] + fe[1] * x
+        else:
+            t = ln.time_at(min(max(x, a), last))
+        return min(end, max(start, t))
 
     return start, end, at
 
@@ -1029,7 +1095,8 @@ def word_timings(reading: WipeReading, lyric_words: list[LyricWord], matches: li
             end = to_orig(e_tj)
             if end <= start:
                 end = start + 0.05
-            knots = [(round(to_orig(at(kk / FILL_KNOTS)), 3), kk / FILL_KNOTS) for kk in range(1, FILL_KNOTS)]
+            kt = np.maximum.accumulate([at(kk / FILL_KNOTS) for kk in range(1, FILL_KNOTS)])
+            knots = [(round(to_orig(float(t)), 3), kk / FILL_KNOTS) for kk, t in zip(range(1, FILL_KNOTS), kt)]
             out[j] = {"start": round(start, 3), "end": round(end, 3), "_syl": knots}
     return out
 
