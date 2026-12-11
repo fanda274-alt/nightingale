@@ -19,7 +19,8 @@ use super::connection::with_conn;
 use super::migrations::{is_song_migration_in_progress, song_migration_done, song_migration_total};
 use super::schema::{analysis_queue, library_meta, playlist_songs, playlists, songs};
 use super::sql_functions::{
-    CastInteger, CastOpen, NoCase, instr, json_extract_text, normalize_search, search_normalize,
+    CastInteger, CastOpen, NoCase, instr, is_choseong_query, json_extract_text, normalize_search,
+    search_choseong, search_normalize,
 };
 type SongQuery = songs::BoxedQuery<'static, Sqlite>;
 
@@ -130,18 +131,29 @@ macro_rules! any_analysis_exists {
 fn apply_search(mut query: SongQuery, words: &[String]) -> SongQuery {
     for word in words {
         let pattern = format!("%{word}%");
-        query = query.filter(
-            search_normalize(songs::title)
+        let text_match = search_normalize(songs::title)
+            .like(pattern.clone())
+            .escape('\\')
+            .or(search_normalize(songs::artist)
                 .like(pattern.clone())
-                .escape('\\')
-                .or(search_normalize(songs::artist)
-                    .like(pattern.clone())
-                    .escape('\\'))
-                .or(search_normalize(songs::album)
-                    .like(pattern.clone())
-                    .escape('\\'))
-                .or(search_normalize(songs::path).like(pattern).escape('\\')),
-        );
+                .escape('\\'))
+            .or(search_normalize(songs::album)
+                .like(pattern.clone())
+                .escape('\\'))
+            .or(search_normalize(songs::path)
+                .like(pattern.clone())
+                .escape('\\'));
+        query = if is_choseong_query(word) {
+            query.filter(
+                text_match
+                    .or(search_choseong(songs::title)
+                        .like(pattern.clone())
+                        .escape('\\'))
+                    .or(search_choseong(songs::artist).like(pattern).escape('\\')),
+            )
+        } else {
+            query.filter(text_match)
+        };
     }
     query
 }
@@ -823,4 +835,55 @@ pub(crate) fn query_library_menu_items() -> Result<LibraryMenuItems, Nightingale
             folders,
         })
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use diesel::connection::SimpleConnection;
+
+    use super::*;
+
+    #[test]
+    fn library_search_ignores_spacing_and_takes_choseong() {
+        let path =
+            std::env::temp_dir().join(format!("nightingale-search-{}.db", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        let mut conn = super::super::connection::open_connection(&path).unwrap();
+        conn.batch_execute(
+            "INSERT INTO songs (path, file_hash, source_id, title, artist, album,
+                duration_secs, is_analyzed, is_video, payload) VALUES
+             ('/usb/1.mp3', 'a', 'usb', '좋은 날', '아이유', '', 1.0, 0, 0, '{}'),
+             ('/usb/2.mp3', 'b', 'usb', '너의 의미', '아이유', '', 1.0, 0, 0, '{}'),
+             ('/usb/3.mp3', 'c', 'usb', '봄날', '방탄소년단', '', 1.0, 0, 0, '{}');",
+        )
+        .unwrap();
+        let mut search = |query: &str| -> Vec<String> {
+            let words = search_words_from_query(query).unwrap();
+            let mut titles = filtered_songs(
+                &LibraryMenuFilters::default(),
+                Some(&words),
+                ExtraFilter::None,
+            )
+            .select(songs::title)
+            .load::<String>(&mut conn)
+            .unwrap();
+            titles.sort();
+            titles
+        };
+
+        assert_eq!(search("좋은날"), ["좋은 날"]);
+        assert_eq!(search("너의의미"), ["너의 의미"]);
+        assert_eq!(search("ㅈㅇㄴ"), ["좋은 날"]);
+        assert_eq!(search("ㅂㄴ"), ["봄날"]);
+        assert_eq!(search("ㅇㅇㅇ ㄴㅇ"), ["너의 의미"]);
+        assert_eq!(search("날"), ["봄날", "좋은 날"]);
+
+        drop(conn);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
 }
