@@ -3,18 +3,21 @@ const TRACEBACK_START = /^(?:… \(truncated\)|Traceback \(most recent call last
 const PARAGRAPH_BREAK = /\n\s*\n/;
 const BILINGUAL_SEPARATOR = ' / ';
 
-/** Of an "English / 한국어" line, the half in the reader's language. */
+/**
+ * Of an "English / 한국어" line, the half in the reader's language. Only that
+ * order counts (as the analyzer writes it): a song title such as "아이유 / IU"
+ * in some other message must not be cut in half.
+ */
 const pickLanguage = (line: string, preferKorean: boolean): string => {
   const parts = line.split(BILINGUAL_SEPARATOR);
   if (parts.length !== 2) {
     return line;
   }
-  const korean = parts.find((part) => HANGUL.test(part));
-  const other = parts.find((part) => !HANGUL.test(part));
-  if (korean === undefined || other === undefined) {
+  const [english = '', korean = ''] = parts;
+  if (HANGUL.test(english) || !HANGUL.test(korean)) {
     return line;
   }
-  return (preferKorean ? korean : other).trim();
+  return (preferKorean ? korean : english).trim();
 };
 
 /** The last line of a Python traceback names the error ("RuntimeError: …"). */
@@ -38,11 +41,14 @@ const tracebackError = (message: string): string | undefined => {
 export function failureSummary(message: string, preferKorean: boolean): string | undefined {
   const whole = message.trim();
   const first = whole.split(PARAGRAPH_BREAK)[0]?.trim() ?? '';
-  const readable = TRACEBACK_START.test(first) ? tracebackError(whole) : first;
+  // A traceback's error line is shown as Python wrote it: only the analyzer's
+  // own readable line is ever bilingual.
+  const fromTraceback = TRACEBACK_START.test(first);
+  const readable = fromTraceback ? tracebackError(whole) : first;
   if (readable === undefined || readable === '') {
     return undefined;
   }
 
-  const summary = pickLanguage(readable, preferKorean);
+  const summary = fromTraceback ? readable : pickLanguage(readable, preferKorean);
   return summary === whole ? undefined : summary;
 }
