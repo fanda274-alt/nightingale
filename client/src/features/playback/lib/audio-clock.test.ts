@@ -3,7 +3,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { AudioClock, audibleTime, MAX_OUTPUT_DELAY_SEC, outputDelaySec } from './audio-clock';
+import {
+  AudioClock,
+  audibleTime,
+  MAX_OUTPUT_DELAY_SEC,
+  NOTIFY_INTERVAL_MS,
+  outputDelaySec,
+  TickGate,
+} from './audio-clock';
 
 void test('output delay adds base and output latency', () => {
   assert.ok(Math.abs(outputDelaySec({ baseLatency: 0.01, outputLatency: 0.09 }) - 0.1) < 1e-9);
@@ -279,4 +286,34 @@ void test('clock: coarse, late and wobbling context reads never move the positio
       last = time;
     }
   }
+});
+
+void test('the tick delivers the drained position even when a reader got there first', () => {
+  const clock = new AudioClock();
+  const gate = new TickGate();
+  clock.start(0, 0);
+  assert.equal(gate.wants(clock), true);
+  clock.audibleTime(5, 0.1);
+  assert.equal(gate.deliver(clock, 1000), true);
+  clock.stop(5);
+  // A pause just after a delivery: the throttle holds the next tick back.
+  assert.equal(gate.wants(clock), true);
+  clock.audibleTime(5.05, 0.1);
+  assert.equal(gate.deliver(clock, 1000 + NOTIFY_INTERVAL_MS - 10), false);
+  // getCurrentTime() between two ticks carries the clock to where it stopped.
+  assert.equal(clock.audibleTime(5.2, 0.1), 5);
+  assert.equal(clock.isDraining(), false);
+  // The next tick still reads it and delivers that final position, once.
+  assert.equal(gate.wants(clock), true);
+  assert.equal(clock.audibleTime(5.21, 0.1), 5);
+  assert.equal(gate.deliver(clock, 1000 + NOTIFY_INTERVAL_MS - 5), true);
+  assert.equal(gate.wants(clock), false);
+});
+
+void test('the tick stays idle on a clock that never ran', () => {
+  const clock = new AudioClock();
+  const gate = new TickGate();
+  assert.equal(gate.wants(clock), false);
+  clock.seek(30);
+  assert.equal(gate.wants(clock), false);
 });

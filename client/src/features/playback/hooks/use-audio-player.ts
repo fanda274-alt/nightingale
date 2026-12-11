@@ -16,6 +16,7 @@ import { playbackAdapter } from '@/bridge/playback';
 import {
   AudioClock,
   OUTPUT_DELAY_REFRESH_MS,
+  TickGate,
   type ClockPhase,
   outputDelaySec,
 } from '@/features/playback/lib/audio-clock';
@@ -321,9 +322,8 @@ export function useAudioPlayer(
         }
       });
 
-    let lastNotify = 0;
     let lastDelayRead = Number.NEGATIVE_INFINITY;
-    const NOTIFY_INTERVAL = 33;
+    const gate = new TickGate();
 
     const tick = () => {
       if (isCancelled()) {
@@ -333,7 +333,7 @@ export function useAudioPlayer(
       const tickCtx = ctxRef.current;
       // Keep ticking after a pause or the song end until the samples already
       // sent to the device have played out, so lyrics stop where the audio does.
-      if (tickCtx && (clock.isRunning() || clock.isDraining())) {
+      if (tickCtx && gate.wants(clock)) {
         const now = performance.now();
         if (now - lastDelayRead >= OUTPUT_DELAY_REFRESH_MS) {
           // Re-read now and then: the device (and its latency) can change mid-song.
@@ -343,11 +343,8 @@ export function useAudioPlayer(
         const renderTime = clock.renderTime(tickCtx.currentTime);
         const currentTime = clock.audibleTime(tickCtx.currentTime, outputDelayRef.current);
         const phase = clock.phase(tickCtx.currentTime, outputDelayRef.current);
-        // Always deliver the last drained position, whatever the throttle says.
-        const drained = !clock.isRunning() && !clock.isDraining();
 
-        if (drained || now - lastNotify >= NOTIFY_INTERVAL) {
-          lastNotify = now;
+        if (gate.deliver(clock, now)) {
           for (const fn of subscribersRef.current) {
             fn(currentTime, renderTime, phase);
           }
@@ -391,9 +388,14 @@ export function useAudioPlayer(
     setIsPlaying(false);
   }, [stopSources]);
 
+  // Like play: a second resume while playing must not restart the sources from
+  // the old start offset, and with the stems not loaded yet nothing starts.
   const resume = useCallback(() => {
+    if (playingRef.current) {
+      return;
+    }
     startSources(clock.startOffset());
-    setIsPlaying(true);
+    setIsPlaying(playingRef.current);
   }, [clock, startSources]);
 
   const seek = useCallback(
