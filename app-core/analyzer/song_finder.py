@@ -319,12 +319,12 @@ def title_coverage(query: str, title: str, channel: str) -> float | None:
         if tok and (not _scripts(tok) or _scripts(tok) & query_scripts)
     ]
     # 한 글자 낱말('날')은 검색어 낱말과 같을 때만, 나머지는 붙여 쓴 검색어('좋은날')에 들어 있으면 맞아요.
-    title_side = (
-        sum(1 for tok in title_tokens if (tok in query_tokens if len(tok) < 2 else tok in hay_query))
-        / len(title_tokens)
-        if title_tokens else None
+    # 제목 낱말이 다 들어 있을 때만 봐요: 'IU Love wins all'에 같은 가수의 다른 곡 'Love poem'이
+    # 반쯤 맞는다고 공식 음원 가산점을 받으면 안 돼요.
+    title_named = bool(title_tokens) and all(
+        tok in query_tokens if len(tok) < 2 else tok in hay_query for tok in title_tokens
     )
-    return max(query_side, title_side or 0.0)
+    return 1.0 if title_named else query_side
 
 
 def _asked_categories(query: str) -> set[str]:

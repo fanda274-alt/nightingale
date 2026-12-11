@@ -196,6 +196,9 @@ class RankDetails(unittest.TestCase):
         self.assertEqual(sf.title_coverage("IU 좋은 날 원곡", "좋은 날", "IU - Topic"), 1.0)
         self.assertEqual(sf.title_coverage("아이유 밤편지 노래", "밤편지", "IU - Topic"), 1.0)
         self.assertEqual(sf.title_coverage("아이유 좋은 날 노래", "너랑 나", "IU - Topic"), 0.0)
+        # Half of another song's title in the query is not that song's title.
+        self.assertEqual(sf.title_coverage("IU Love wins all", "Love poem", "IU - Topic"), 1 / 3)
+        self.assertEqual(sf.title_coverage("IU Love wins all", "Love wins all", "IU - Topic"), 1.0)
         self.assertIsNone(sf.title_coverage("아이유", "좋은 날", "아이유 - Topic"))
 
     def test_expected_duration_wins_over_the_guess(self):
