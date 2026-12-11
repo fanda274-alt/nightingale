@@ -23,13 +23,13 @@ pub struct LrclibCandidate {
     #[serde(default, skip_serializing)]
     #[ts(skip)]
     id: Option<i64>,
-    #[serde(default, alias = "trackName")]
+    #[serde(default, deserialize_with = "null_as_default", alias = "trackName")]
     pub track_name: String,
-    #[serde(default, alias = "artistName")]
+    #[serde(default, deserialize_with = "null_as_default", alias = "artistName")]
     pub artist_name: String,
-    #[serde(default, alias = "albumName")]
+    #[serde(default, deserialize_with = "null_as_default", alias = "albumName")]
     pub album_name: String,
-    #[serde(default, alias = "duration")]
+    #[serde(default, deserialize_with = "null_as_default", alias = "duration")]
     pub duration_secs: f64,
     #[serde(skip_deserializing, default)]
     pub lines: Vec<String>,
@@ -39,9 +39,25 @@ pub struct LrclibCandidate {
     /// but still serializes as `synced_lyrics` for the frontend type.
     #[serde(default, alias = "syncedLyrics")]
     pub synced_lyrics: Option<String>,
-    #[serde(default, rename = "plainLyrics", skip_serializing)]
+    #[serde(
+        default,
+        rename = "plainLyrics",
+        deserialize_with = "null_as_default",
+        skip_serializing
+    )]
     #[ts(skip)]
     plain_lyrics: String,
+}
+
+/// LRCLIB sends `null` for the lyrics of an instrumental entry (and may for
+/// other missing fields); read it as the field's default, or one such entry
+/// would make the whole search answer unreadable.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -116,12 +132,40 @@ const LRCLIB_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// connection never holds up analysis; the song then falls back to transcription.
 const LRCLIB_LOOKUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// `None` when the request itself failed (no connection, timeout, bad reply),
-/// so the caller can stop instead of sending the remaining searches.
+/// Pause before the one repeat of a search that failed on a passing network
+/// error.
+const LRCLIB_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether a failed LRCLIB request may succeed if sent again: the connection
+/// dropped or timed out (a weak Wi-Fi), or LRCLIB was briefly overloaded. A
+/// refused request (429, 4xx) or an answer that is not LRCLIB's is not
+/// repeated.
+fn worth_retrying(error: &ureq::Error) -> bool {
+    match error {
+        ureq::Error::StatusCode(code) => (500..=599).contains(code),
+        ureq::Error::Json(e) => e.is_io() || e.is_eof(),
+        ureq::Error::Io(_)
+        | ureq::Error::Timeout(_)
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::BodyStalled => true,
+        _ => false,
+    }
+}
+
 fn lrclib_search(
     agent: &ureq::Agent,
     params: &[(&'static str, String)],
 ) -> Option<Vec<LrclibCandidate>> {
+    lrclib_search_once(agent, params).ok()
+}
+
+/// `Err` when the request itself failed (no connection, timeout, bad reply),
+/// so the caller can stop instead of sending the remaining searches; `true`
+/// when sending it again may help ([`worth_retrying`]).
+fn lrclib_search_once(
+    agent: &ureq::Agent,
+    params: &[(&'static str, String)],
+) -> Result<Vec<LrclibCandidate>, bool> {
     let query: Vec<String> = params
         .iter()
         .map(|(key, value)| format!("{key}={}", urlencoding::encode(value)))
@@ -135,14 +179,14 @@ fn lrclib_search(
         Ok(r) => r,
         Err(e) => {
             warn!("[lrclib] Search request failed: {e}");
-            return None;
+            return Err(worth_retrying(&e));
         }
     };
     match resp.into_body().read_json() {
-        Ok(r) => Some(r),
+        Ok(r) => Ok(r),
         Err(e) => {
             warn!("[lrclib] Failed to parse search results: {e}");
-            None
+            Err(worth_retrying(&e))
         }
     }
 }
@@ -201,14 +245,32 @@ fn lrclib_results(song: &Song) -> LrclibResults {
     let started = std::time::Instant::now();
     let mut seen = HashSet::new();
     let mut scored: Vec<(i64, bool, LrclibCandidate)> = Vec::new();
+    // One passing network error is sent again once per lookup; a song whose
+    // lookup failed is transcribed for good, so one Wi-Fi drop should not
+    // decide that, but a dead connection is not hammered either.
+    let mut retried = false;
 
     for params in lyrics_search::search_plan(&query) {
         if started.elapsed() >= LRCLIB_LOOKUP_BUDGET {
             warn!("[lrclib] Lookup took too long; giving up on the remaining searches");
             break;
         }
-        let Some(found) = lrclib_search(&agent, &params) else {
-            break;
+        let found = match lrclib_search_once(&agent, &params) {
+            Ok(found) => found,
+            Err(true)
+                if !retried
+                    && started.elapsed() + LRCLIB_RETRY_PAUSE + LRCLIB_REQUEST_TIMEOUT
+                        <= LRCLIB_LOOKUP_BUDGET =>
+            {
+                retried = true;
+                std::thread::sleep(LRCLIB_RETRY_PAUSE);
+                info!("[lrclib] Sending the search again");
+                match lrclib_search_once(&agent, &params) {
+                    Ok(found) => found,
+                    Err(_) => break,
+                }
+            }
+            Err(_) => break,
         };
         info!(
             "[lrclib] Search {params:?} returned {} results",
@@ -957,5 +1019,54 @@ mod tests {
                 None
             )
         );
+    }
+}
+
+#[cfg(test)]
+mod lrclib_json_tests {
+    use super::{LrclibCandidate, with_lines};
+
+    /// A search answer as LRCLIB sends it: an instrumental entry carries
+    /// `null` lyrics, and must not make the whole answer unreadable.
+    const SEARCH_ANSWER: &str = r#"[
+        {"id": 11, "name": "좋은 날 (Inst.)", "trackName": "좋은 날 (Inst.)",
+         "artistName": "IU", "albumName": "Real", "duration": 233.0,
+         "instrumental": true, "plainLyrics": null, "syncedLyrics": null},
+        {"id": 12, "name": "좋은 날", "trackName": "좋은 날", "artistName": "IU",
+         "albumName": null, "duration": 233,
+         "instrumental": false, "plainLyrics": "어쩜 이렇게 하늘은\r\n더 파란 건지",
+         "syncedLyrics": "[00:10.00]어쩜 이렇게 하늘은\n[00:14.00]더 파란 건지\n"}
+    ]"#;
+
+    #[test]
+    fn only_passing_network_errors_are_sent_again() {
+        use super::worth_retrying;
+        assert!(worth_retrying(&ureq::Error::StatusCode(503)));
+        assert!(worth_retrying(&ureq::Error::ConnectionFailed));
+        assert!(worth_retrying(&ureq::Error::Io(std::io::Error::from(
+            std::io::ErrorKind::ConnectionReset
+        ))));
+        // A body cut off mid-answer.
+        let cut = serde_json::from_str::<Vec<LrclibCandidate>>(r#"[{"id": 1, "trackN"#)
+            .expect_err("cut answer");
+        assert!(worth_retrying(&ureq::Error::Json(cut)));
+        // Refused, or not LRCLIB's answer at all: no repeat.
+        assert!(!worth_retrying(&ureq::Error::StatusCode(429)));
+        assert!(!worth_retrying(&ureq::Error::StatusCode(404)));
+        assert!(!worth_retrying(&ureq::Error::HostNotFound));
+        let html = serde_json::from_str::<Vec<LrclibCandidate>>("<html>").expect_err("not json");
+        assert!(!worth_retrying(&ureq::Error::Json(html)));
+    }
+
+    #[test]
+    fn null_lyrics_of_an_instrumental_do_not_break_the_search() {
+        let parsed: Vec<LrclibCandidate> =
+            serde_json::from_str(SEARCH_ANSWER).expect("LRCLIB answer parses");
+        assert_eq!(parsed.len(), 2);
+        let with: Vec<LrclibCandidate> = parsed.into_iter().filter_map(with_lines).collect();
+        assert_eq!(with.len(), 1);
+        assert_eq!(with[0].track_name, "좋은 날");
+        assert_eq!(with[0].lines, vec!["어쩜 이렇게 하늘은", "더 파란 건지"]);
+        assert!(with[0].synced_lyrics.is_some());
     }
 }

@@ -78,6 +78,48 @@ const OTHER_ARTIST_MAX_DELTA_SECS: f64 = 15.0;
 /// only partly matches or is unknown.
 const AUTO_PICK_LOOSE_DELTA_SECS: f64 = 3.0;
 
+/// Words in a bracketed or trailing part of a name ("Butter (Hotter Remix)",
+/// "좋은 날 (Live)", "봄날 - Acoustic Ver.") that mark another recording of the
+/// song than the one its plain name stands for.
+const VERSION_WORDS: [&str; 19] = [
+    "live",
+    "remix",
+    "mix",
+    "ver",
+    "version",
+    "acoustic",
+    "inst",
+    "instrumental",
+    "mr",
+    "karaoke",
+    "edit",
+    "demo",
+    "unplugged",
+    "sped up",
+    "slowed",
+    "라이브",
+    "리믹스",
+    "버전",
+    "어쿠스틱",
+];
+
+/// Words that mark a version sung in another language, whose lyrics are not
+/// the song's ("Spring Day (Japanese ver.)").
+const LANGUAGE_WORDS: [&str; 8] = [
+    "japanese",
+    "english",
+    "chinese",
+    "korean",
+    "일본어",
+    "영어",
+    "중국어",
+    "한국어",
+];
+
+/// Extra cost of a result that is another version of the song than the file,
+/// so the plain entry is preferred and a version never ends the search early.
+const OTHER_VERSION_COST: i64 = 400;
+
 /// What one song is searched by.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SongQuery {
@@ -85,6 +127,9 @@ pub(crate) struct SongQuery {
     pub artists: Vec<String>,
     pub album: String,
     pub duration_secs: f64,
+    /// Version and language words of the name as tagged (see
+    /// [`version_marks`]), before tags such as "(Live)" are cleaned away.
+    pub marks: Vec<&'static str>,
 }
 
 impl SongQuery {
@@ -99,6 +144,7 @@ impl SongQuery {
             artists,
             album: album.to_string(),
             duration_secs,
+            marks: version_marks(title),
         }
     }
 
@@ -132,8 +178,13 @@ pub(crate) fn normalize_key(text: &str) -> String {
 }
 
 fn has_tag_word(inner: &str) -> bool {
-    let lower = inner.to_lowercase();
-    TAG_WORDS.iter().any(|word| {
+    has_word(inner, &TAG_WORDS)
+}
+
+/// Whether `text` holds one of `words`, an ASCII word only as a whole word.
+fn has_word(text: &str, words: &[&str]) -> bool {
+    let lower = text.to_lowercase();
+    words.iter().any(|word| {
         if word.is_ascii() {
             lower.match_indices(word).any(|(at, _)| {
                 let before = lower[..at].chars().next_back();
@@ -145,6 +196,53 @@ fn has_tag_word(inner: &str) -> bool {
             lower.contains(word)
         }
     })
+}
+
+/// The version and language words in the decorated part of a name: from its
+/// first bracket or " - " on, so a title such as "Live Your Life" has none.
+pub(crate) fn version_marks(name: &str) -> Vec<&'static str> {
+    let text: String = name.nfkc().collect();
+    let start = [
+        text.find(|c: char| OPENERS.contains(&c)),
+        text.find(" - "),
+        text.find(" – "),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    let Some(start) = start else {
+        return Vec::new();
+    };
+    let decoration = &text[start..];
+    VERSION_WORDS
+        .iter()
+        .chain(LANGUAGE_WORDS.iter())
+        .copied()
+        .filter(|word| has_word(decoration, &[word]))
+        .collect()
+}
+
+/// `Some(true)` when the result is sung in another language than the file,
+/// `Some(false)` when it is only another version (live, remix …), `None`
+/// when it is the same version.
+fn other_version(query: &SongQuery, found: &Found<'_>) -> Option<bool> {
+    let theirs = version_marks(found.track);
+    let language = |marks: &[&'static str]| {
+        let mut words: Vec<&'static str> = marks
+            .iter()
+            .copied()
+            .filter(|w| LANGUAGE_WORDS.contains(w))
+            .collect();
+        words.sort_unstable();
+        words
+    };
+    if language(&query.marks) != language(&theirs) {
+        return Some(true);
+    }
+    theirs
+        .iter()
+        .any(|w| !query.marks.contains(w))
+        .then_some(false)
 }
 
 /// Byte ranges of bracketed groups (`(…)`, `[…]`, `【…】` …), outermost
@@ -290,7 +388,9 @@ fn name_rank(ours: &[String], theirs: &[String]) -> Option<u8> {
 /// choosing it. Looser matches stay in the editor's list only, because a
 /// wrong song's lyrics are worse than transcribing the vocals.
 pub(crate) fn auto_pick_ok(query: &SongQuery, found: &Found<'_>) -> bool {
-    if name_rank(&query.titles, &name_variants(found.track)) != Some(0) {
+    if name_rank(&query.titles, &name_variants(found.track)) != Some(0)
+        || other_version(query, found) == Some(true)
+    {
         return false;
     }
     let delta = (query.duration_secs > 0.0 && found.duration_secs > 0.0)
@@ -346,7 +446,20 @@ pub(crate) fn score(query: &SongQuery, found: &Found<'_>) -> Option<i64> {
             0
         };
 
-    Some(i64::from(title) * 300 + artist_cost + duration_cost + synced_bonus + album_bonus)
+    let version_cost = if other_version(query, found).is_some() {
+        OTHER_VERSION_COST
+    } else {
+        0
+    };
+
+    Some(
+        i64::from(title) * 300
+            + artist_cost
+            + duration_cost
+            + synced_bonus
+            + album_bonus
+            + version_cost,
+    )
 }
 
 /// The searches to send, best first, at most [`MAX_SEARCHES`]. Each is a list
@@ -755,6 +868,51 @@ mod tests {
             ("Butter", "BTS", 184.0),
         ];
         assert_eq!(typed_song_length("BTS Butter", close), None);
+    }
+
+    #[test]
+    fn another_language_version_is_never_taken_for_the_song() {
+        let query = SongQuery::new("Spring Day", "BTS", "", 274.0);
+        let japanese = Found {
+            has_synced: true,
+            ..found("Spring Day (Japanese ver.)", "BTS", 274.0)
+        };
+        let korean = found("Spring Day", "BTS", 276.0);
+        assert!(!auto_pick_ok(&query, &japanese));
+        assert!(score(&query, &korean) < score(&query, &japanese));
+        // And the other way round: a Japanese version's file.
+        let query = SongQuery::new("Spring Day (Japanese ver.)", "BTS", "", 274.0);
+        assert!(!auto_pick_ok(&query, &korean));
+        assert!(auto_pick_ok(&query, &japanese));
+    }
+
+    #[test]
+    fn live_and_remix_entries_rank_below_the_studio_song() {
+        let query = SongQuery::new("좋은 날", "IU", "", 233.0);
+        let live = Found {
+            has_synced: true,
+            ..found("좋은 날 (Live)", "IU", 233.0)
+        };
+        let studio = found("좋은 날", "IU", 238.0);
+        assert!(score(&query, &studio) < score(&query, &live));
+        assert!(score(&query, &live).is_some_and(|s| s > GOOD_ENOUGH));
+        let query = SongQuery::new("Butter", "BTS", "", 164.0);
+        let remix = Found {
+            has_synced: true,
+            ..found("Butter (Hotter Remix)", "BTS", 164.0)
+        };
+        assert!(score(&query, &found("Butter", "BTS", 166.0)) < score(&query, &remix));
+        // A file that is itself the remix or the live recording keeps it.
+        let query = SongQuery::new("Butter (Hotter Remix)", "BTS", "", 164.0);
+        assert!(score(&query, &remix).is_some_and(|s| s <= GOOD_ENOUGH));
+        let query = SongQuery::new("좋은 날 (Live)", "IU", "", 233.0);
+        assert!(score(&query, &live).is_some_and(|s| s <= GOOD_ENOUGH));
+        // A plain word of the title is no version mark.
+        let query = SongQuery::new("Live Your Life", "Someone", "", 200.0);
+        assert!(
+            score(&query, &found("Live Your Life", "Someone", 200.0))
+                .is_some_and(|s| s <= GOOD_ENOUGH)
+        );
     }
 
     #[test]
