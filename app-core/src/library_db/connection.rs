@@ -15,7 +15,9 @@ use diesel::sqlite::SqliteConnection;
 use crate::error::NightingaleError;
 
 use super::migrations::{configure, run_migrations};
-use super::sql_functions::{normalize_search, search_normalize_utils};
+use super::sql_functions::{
+    choseong_search, normalize_search, search_choseong_utils, search_normalize_utils,
+};
 
 static LIBRARY_DB: OnceLock<Mutex<SqliteConnection>> = OnceLock::new();
 
@@ -80,6 +82,7 @@ pub(super) fn open_connection(path: &Path) -> Result<SqliteConnection, Nightinga
     let database_url = database_url(path)?;
     let mut conn = SqliteConnection::establish(&database_url)?;
     search_normalize_utils::register_impl(&mut conn, |input: String| normalize_search(&input))?;
+    search_choseong_utils::register_impl(&mut conn, |input: String| choseong_search(&input))?;
     configure(&mut conn)?;
     run_migrations(&mut conn)?;
     Ok(conn)

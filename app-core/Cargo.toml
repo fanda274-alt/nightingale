@@ -27,10 +27,12 @@ unicode-normalization = "0.1"
 qrcode = { version = "0.14", default-features = false }
 
 # Already in the build through dirs/walkdir; the job object in
-# process_tree.rs and the memory size in vendor.rs need these features.
+# process_tree.rs, the memory size in vendor.rs and the CP949 tag decode in
+# song.rs need these features.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",

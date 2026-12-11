@@ -9,6 +9,7 @@ use lofty::{
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+use unicode_normalization::UnicodeNormalization;
 
 use blake3::Hasher;
 use std::{fs::File, io::Read};
@@ -171,11 +172,7 @@ fn try_read_file_derived_fields(
     let genre = if genre.is_empty() { None } else { Some(genre) };
 
     if title.is_empty() {
-        title = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Unknown")
-            .to_string();
+        title = title_from_file_name(path);
     }
     if artist.is_empty() {
         artist = "Unknown Artist".to_string();
@@ -209,13 +206,21 @@ fn try_read_file_derived_fields(
     })
 }
 
+/// The file name without its extension, composed (NFC). Files copied from a
+/// Mac keep decomposed Hangul names (NFD); used as a title as-is they sorted
+/// before every other Korean title, split into loose jamo in some fonts and
+/// never equalled the same title typed or tagged in NFC.
+fn title_from_file_name(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Unknown")
+        .nfc()
+        .collect()
+}
+
 fn read_file_derived_fields(path: &Path, is_video: bool, cache: &CacheDir) -> FileDerivedFields {
     try_read_file_derived_fields(path, is_video, cache).unwrap_or_else(|_| FileDerivedFields {
-        title: path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Unknown")
-            .to_string(),
+        title: title_from_file_name(path),
         artist: "Unknown Artist".to_string(),
         album: "Unknown Album".to_string(),
         genre: None,
@@ -525,14 +530,85 @@ fn read_metadata(path: &Path) -> Result<MediaMetadata, NightingaleError> {
         }
     };
 
-    let title = tag.title().map(|s| s.to_string()).unwrap_or_default();
-    let artist = tag.artist().map(|s| s.to_string()).unwrap_or_default();
-    let album = tag.album().map(|s| s.to_string()).unwrap_or_default();
-    let genre = tag.genre().map(|s| s.to_string()).unwrap_or_default();
+    let is_id3 = matches!(
+        tag.tag_type(),
+        lofty::tag::TagType::Id3v1 | lofty::tag::TagType::Id3v2
+    );
+    let text = |value: Option<std::borrow::Cow<'_, str>>| {
+        let value = value.map(|s| s.to_string()).unwrap_or_default();
+        if is_id3 {
+            repair_legacy_korean(value, decode_korean_ansi)
+        } else {
+            value
+        }
+    };
+    let title = text(tag.title());
+    let artist = text(tag.artist());
+    let album = text(tag.album());
+    let genre = text(tag.genre());
 
     let album_art = tag.pictures().first().map(|pic| pic.data().to_vec());
 
     Ok((title, artist, album, genre, duration_secs, album_art))
+}
+
+/// Korean MP3s tagged by older Korean software carry CP949 bytes in ID3
+/// fields marked Latin-1 (ID3v1 has no other encoding). Read as Latin-1 they
+/// show as mojibake ("¾ÆÀÌÀ¯" for "아이유"); Korean Windows itself (Explorer,
+/// Media Player) reads them in the ANSI code page. `text` is decoded again
+/// with `decode` when every character is a Latin-1 byte, at least one is not
+/// ASCII, the bytes are valid in that code page and the result holds Hangul.
+fn repair_legacy_korean(text: String, decode: impl Fn(&[u8]) -> Option<String>) -> String {
+    if text.is_ascii() || text.chars().any(|c| u32::from(c) > 0xFF) {
+        return text;
+    }
+    let bytes: Vec<u8> = text
+        .chars()
+        .filter_map(|c| u8::try_from(u32::from(c)).ok())
+        .collect();
+    let is_hangul = |c: char| ('\u{AC00}'..='\u{D7A3}').contains(&c);
+    match decode(&bytes) {
+        Some(decoded) if decoded.chars().any(is_hangul) => decoded,
+        _ => text,
+    }
+}
+
+/// `bytes` decoded as CP949 when that is the system ANSI code page (Korean
+/// Windows); `None` elsewhere or when the bytes are not valid CP949.
+#[cfg(windows)]
+fn decode_korean_ansi(bytes: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Globalization::{GetACP, MB_ERR_INVALID_CHARS, MultiByteToWideChar};
+
+    const KOREAN_CODE_PAGE: u32 = 949;
+    // SAFETY: GetACP takes no arguments and only reads process state.
+    #[allow(unsafe_code)]
+    let code_page = unsafe { GetACP() };
+    if code_page != KOREAN_CODE_PAGE || bytes.is_empty() {
+        return None;
+    }
+    let len = i32::try_from(bytes.len()).ok()?;
+    // A code-page byte never decodes to more than one UTF-16 unit.
+    let mut wide = vec![0u16; bytes.len()];
+    // SAFETY: the input pointer and length come from `bytes`; the output
+    // buffer holds `len` UTF-16 units, which the call never writes past.
+    #[allow(unsafe_code)]
+    let written = unsafe {
+        MultiByteToWideChar(
+            KOREAN_CODE_PAGE,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            len,
+            wide.as_mut_ptr(),
+            len,
+        )
+    };
+    wide.truncate(usize::try_from(written).ok().filter(|&n| n > 0)?);
+    String::from_utf16(&wide).ok()
+}
+
+#[cfg(not(windows))]
+fn decode_korean_ansi(_bytes: &[u8]) -> Option<String> {
+    None
 }
 
 fn read_video_metadata(path: &Path) -> Result<MediaMetadata, NightingaleError> {
@@ -648,5 +724,58 @@ fn parse_ffmpeg_duration(s: &str) -> f64 {
         h * 3600.0 + m * 60.0 + s
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod legacy_korean_tests {
+    use super::repair_legacy_korean;
+
+    /// "아이유" and "좋은날" in CP949, as an old Korean tagger wrote them.
+    const IU: &[u8] = b"\xbe\xc6\xc0\xcc\xc0\xaf";
+    const GOOD_DAY: &[u8] = b"\xc1\xc1\xc0\xba\xb3\xaf";
+
+    fn cp949(bytes: &[u8]) -> Option<String> {
+        match bytes {
+            IU => Some("아이유".into()),
+            GOOD_DAY => Some("좋은날".into()),
+            b"Caf\xe9" => None,
+            _ => Some(String::from_utf8_lossy(bytes).into_owned()),
+        }
+    }
+
+    fn as_latin1(bytes: &[u8]) -> String {
+        bytes.iter().map(|&b| char::from(b)).collect()
+    }
+
+    #[test]
+    fn cp949_tags_read_as_latin1_are_decoded() {
+        assert_eq!(as_latin1(IU), "¾ÆÀÌÀ¯");
+        assert_eq!(repair_legacy_korean(as_latin1(IU), cp949), "아이유");
+        assert_eq!(repair_legacy_korean(as_latin1(GOOD_DAY), cp949), "좋은날");
+    }
+
+    #[test]
+    fn other_text_is_left_alone() {
+        let unicode = |_: &[u8]| -> Option<String> { panic!("must not decode") };
+        assert_eq!(repair_legacy_korean("Good Day".into(), unicode), "Good Day");
+        assert_eq!(repair_legacy_korean("아이유".into(), unicode), "아이유");
+        assert_eq!(repair_legacy_korean("Café".into(), cp949), "Café");
+        // Valid in the code page but no Hangul: not Korean mojibake.
+        assert_eq!(repair_legacy_korean("Ü".into(), |_| Some("?".into())), "Ü");
+    }
+}
+
+#[cfg(test)]
+mod file_name_title_tests {
+    use super::title_from_file_name;
+    use std::path::Path;
+
+    #[test]
+    fn a_decomposed_file_name_gives_a_composed_title() {
+        let nfd = "\u{110C}\u{1169}\u{11C2}\u{110B}\u{1173}\u{11AB}\u{1102}\u{1161}\u{11AF}";
+        let path = format!("/usb/{nfd}.mp3");
+        assert_eq!(title_from_file_name(Path::new(&path)), "좋은날");
+        assert_eq!(title_from_file_name(Path::new("/usb/좋은날.mp3")), "좋은날");
     }
 }

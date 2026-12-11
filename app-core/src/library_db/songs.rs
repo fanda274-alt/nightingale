@@ -276,10 +276,12 @@ pub(crate) fn replace_all_songs_sorted(input: &[Song]) -> Result<(), Nightingale
     })
 }
 
+/// Deletes the source's rows whose path is not in `paths` and returns them,
+/// so a file that was only renamed or moved can keep its settings.
 pub(crate) fn delete_songs_not_in_paths(
     source_id: &str,
     paths: &[String],
-) -> Result<(), NightingaleError> {
+) -> Result<Vec<Song>, NightingaleError> {
     with_conn_mut(|conn| delete_songs_not_in_paths_on(conn, source_id, paths))
 }
 
@@ -294,7 +296,7 @@ fn delete_songs_not_in_paths_on(
     conn: &mut SqliteConnection,
     source_id: &str,
     paths: &[String],
-) -> Result<(), NightingaleError> {
+) -> Result<Vec<Song>, NightingaleError> {
     let keep: HashSet<&str> = paths.iter().map(String::as_str).collect();
     conn.transaction::<_, NightingaleError, _>(|conn| {
         let stale: Vec<i64> = songs::table
@@ -305,10 +307,17 @@ fn delete_songs_not_in_paths_on(
             .filter(|(_, path)| !keep.contains(path.as_str()))
             .map(|(id, _)| id)
             .collect();
+        let mut removed = Vec::new();
         for chunk in stale.chunks(DELETE_CHUNK) {
+            removed.extend(
+                songs::table
+                    .filter(songs::id.eq_any(chunk))
+                    .select(songs::payload)
+                    .load::<String>(conn)?,
+            );
             diesel::delete(songs::table.filter(songs::id.eq_any(chunk))).execute(conn)?;
         }
-        Ok(())
+        Ok(deserialize_songs_lossy(removed))
     })
 }
 
@@ -668,6 +677,24 @@ mod tests {
     }
 
     #[test]
+    fn prune_returns_the_removed_songs_so_a_renamed_file_keeps_its_settings() {
+        let (mut conn, path) = temp_library("renamed");
+        let mut song = legacy_song("/usb/old name.mp3");
+        song.source_id = Some("usb".into());
+        song.key_offset = -2;
+        insert_song_row(&mut conn, &NewSongRow::from_song(&song).unwrap()).unwrap();
+
+        let removed =
+            delete_songs_not_in_paths_on(&mut conn, "usb", &["/usb/new name.mp3".into()]).unwrap();
+
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].file_hash, song.file_hash);
+        assert_eq!(removed[0].key_offset, -2);
+        assert!(paths(&mut conn).is_empty());
+        drop_library(conn, &path);
+    }
+
+    #[test]
     fn prune_handles_more_paths_than_sqlite_variables() {
         let path = std::env::temp_dir().join(format!(
             "nightingale-prune-{}.db",
@@ -690,7 +717,8 @@ mod tests {
         keep.push("/usb/a.mp3".into());
         keep.push("/usb/b.mp3".into());
 
-        delete_songs_not_in_paths_on(&mut conn, "usb", &keep).unwrap();
+        let removed = delete_songs_not_in_paths_on(&mut conn, "usb", &keep).unwrap();
+        assert_eq!(removed.len(), 0, "rows with an unreadable payload are not returned");
 
         let mut remaining: Vec<String> = songs::table
             .select(songs::path)
