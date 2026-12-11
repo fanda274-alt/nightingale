@@ -17,6 +17,7 @@ import {
   OUTPUT_DELAY_REFRESH_MS,
   outputDelaySec,
 } from '@/features/playback/lib/audio-clock';
+import { mixToMono } from '@/features/playback/lib/mono-mix';
 import { t } from '@/i18n';
 
 /**
@@ -56,6 +57,24 @@ export type AudioPlayer = {
   getScoringBuffer: () => AudioBuffer | null;
   getAudioContext: () => AudioContext | null;
 };
+
+/**
+ * The guide vocal is a reference voice under the instrumental, so one channel
+ * is enough. A decoded 4-minute stereo stem at 48 kHz holds ~92 MB of float32
+ * for the whole song; mono halves that. Pitch scoring reads the same buffer and
+ * gets the average of both channels instead of the left one.
+ */
+function guideVocalBuffer(ctx: BaseAudioContext, stem: AudioBuffer): AudioBuffer {
+  if (stem.numberOfChannels <= 1) {
+    return stem;
+  }
+  const mono = ctx.createBuffer(1, stem.length, stem.sampleRate);
+  const channels = Array.from({ length: stem.numberOfChannels }, (_, channel) =>
+    stem.getChannelData(channel),
+  );
+  mixToMono(channels, mono.getChannelData(0));
+  return mono;
+}
 
 export function useAudioPlayer(
   fileHash: string,
@@ -280,7 +299,7 @@ export function useAudioPlayer(
         }
 
         instrumentalBufRef.current = instBuf;
-        vocalsBufRef.current = vocBuf;
+        vocalsBufRef.current = vocBuf === null ? null : guideVocalBuffer(ctx, vocBuf);
 
         setDuration(instBuf.duration);
         setIsReady(true);
@@ -412,6 +431,9 @@ export function useAudioPlayer(
     cancelAnimationFrame(rafRef.current);
 
     stopSources();
+    // Leaving the song: drop the decoded stems now rather than at unmount.
+    instrumentalBufRef.current = null;
+    vocalsBufRef.current = null;
 
     void ctxRef.current?.close();
     ctxRef.current = null;
