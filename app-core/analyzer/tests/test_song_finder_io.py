@@ -80,6 +80,46 @@ class DownloadTest(unittest.TestCase):
             self.assertEqual([p.name for p in dest.parent.iterdir()], [dest.name])
 
 
+class LockedFileTest(unittest.TestCase):
+    """On Windows an antivirus scan of the new file (or the app holding the
+    previous TJ video) makes a move or rename fail with PermissionError for a
+    moment; that must not fail a finished download."""
+
+    def test_move_waits_out_a_short_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dest = Path(tmp, "a.m4a"), Path(tmp, "노래.m4a")
+            src.write_bytes(b"x")
+            real_replace = os.replace
+            calls = []
+
+            def flaky_replace(a, b):
+                calls.append(b)
+                if len(calls) < 3:
+                    raise PermissionError(32, "The process cannot access the file")
+                real_replace(a, b)
+
+            with mock.patch.object(song_finder.os, "replace", flaky_replace), \
+                    mock.patch.object(song_finder, "LOCKED_FILE_DELAY", 0):
+                song_finder.move_into_place(src, Path(tmp, "노래.m4a.part"), dest)
+            self.assertEqual(dest.read_bytes(), b"x")
+            self.assertEqual(sorted(os.listdir(tmp)), ["노래.m4a"])
+
+    def test_lasting_lock_fails_and_leaves_no_part(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, part, dest = Path(tmp, "a.m4a"), Path(tmp, "b.m4a.part"), Path(tmp, "b.m4a")
+            src.write_bytes(b"x")
+
+            def locked(a, b):
+                raise PermissionError(32, "locked")
+
+            with mock.patch.object(song_finder.os, "replace", locked), \
+                    mock.patch.object(song_finder, "LOCKED_FILE_DELAY", 0):
+                with self.assertRaises(PermissionError):
+                    song_finder.move_into_place(src, part, dest)
+            self.assertFalse(part.exists())
+            self.assertFalse(dest.exists())
+
+
 class TjDownloadTempTest(unittest.TestCase):
     """The TJ video download is killed at its deadline or on a cancel like any
     other fetch, so its work folder must be one the sweep recognises."""

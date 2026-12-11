@@ -161,6 +161,34 @@ def safe_filename(name: str, limit: int = 120) -> str:
     return name
 
 
+# 윈도우에서 백신이 막 받은 파일을 검사하는 동안이나 앱이 이전 파일을 열어 둔 동안은
+# 옮기기·이름 바꾸기가 PermissionError로 실패해요. 그런 잠금은 금방 풀려서 잠깐 기다려요.
+LOCKED_FILE_ATTEMPTS = 20
+LOCKED_FILE_DELAY = 0.25
+
+
+def retry_locked(fn: Callable[[], object]) -> None:
+    for attempt in range(LOCKED_FILE_ATTEMPTS):
+        try:
+            fn()
+            return
+        except PermissionError:
+            if attempt == LOCKED_FILE_ATTEMPTS - 1:
+                raise
+            time.sleep(LOCKED_FILE_DELAY)
+
+
+def move_into_place(src: Path, part: Path, dest: Path) -> None:
+    """src를 dest로 옮깁니다. 임시 폴더가 다른 드라이브일 수 있어, 옮기다 끊겨도 반쪽 파일이
+    곡으로 잡히지 않게 같은 폴더에 .part로 먼저 옮긴 뒤 이름만 바꿔요."""
+    try:
+        retry_locked(lambda: shutil.move(str(src), str(part)))
+        retry_locked(lambda: os.replace(part, dest))
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+
+
 def unique_path(folder: Path, stem: str, ext: str) -> Path:
     candidate = folder / f"{stem}.{ext}"
     n = 2
@@ -906,15 +934,7 @@ def download_song(
         else:
             stem = safe_filename(f"{artist} - {title}" if artist else title)
         dest = unique_path(folder, stem, ext)
-        # 임시 폴더가 다른 드라이브일 수 있어요. 옮기다 끊겨도 반쪽 파일이 곡으로
-        # 잡히지 않게, 같은 폴더에 .part로 먼저 옮긴 뒤 이름만 바꿔요.
-        part = dest.with_name(dest.name + ".part")
-        try:
-            shutil.move(str(src), str(part))
-            os.replace(part, dest)
-        except BaseException:
-            part.unlink(missing_ok=True)
-            raise
+        move_into_place(src, dest.with_name(dest.name + ".part"), dest)
     return dest, info
 
 
@@ -1264,13 +1284,7 @@ def download_tj_video(url: str, out: Path, tools: Tools, log: Callable[[str], No
             src = max(files, key=lambda p: p.stat().st_size)
         if src.stat().st_size == 0:
             raise RuntimeError("받은 파일이 비어 있어요.")
-        part = out.with_name(out.name + ".part")
-        try:
-            shutil.move(str(src), str(part))
-            os.replace(part, out)
-        except BaseException:
-            part.unlink(missing_ok=True)
-            raise
+        move_into_place(src, out.with_name(out.name + ".part"), out)
     return info
 
 

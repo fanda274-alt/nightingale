@@ -598,5 +598,64 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
         self.assertLessEqual(seg["words"][-1]["end"], sung[4][1] + 0.1)
 
 
+class LanguageDetectionModelFreedTest(unittest.TestCase):
+    def test_whisper_is_released_before_alignment(self):
+        """The Whisper model loaded only to detect the lyrics' language must be
+        gone before the align model loads: on an 8 GB CPU-only PC the two
+        together are ~1 GB more at the analysis peak."""
+        import contextlib
+        import gc
+        import json
+        import tempfile
+        import weakref
+
+        class FakeWhisper:
+            pass
+
+        refs = []
+
+        def load_model(*_a, **_kw):
+            model = FakeWhisper()
+            refs.append(weakref.ref(model))
+            return model
+
+        @contextlib.contextmanager
+        def gpu_model(_name):
+            held = []
+            try:
+                yield held
+            finally:
+                held.clear()
+                gc.collect()
+
+        alive_at_align = []
+
+        class Stop(Exception):
+            pass
+
+        def fake_align(*_a, **_kw):
+            alive_at_align.append(refs[0]() is not None)
+            raise Stop
+
+        _, texts, sung, duration = make_song(n=6, breaks=())
+        whisperx = types.ModuleType("whisperx")
+        whisperx.load_audio = lambda path: voice(duration, sung)
+        qwen = types.ModuleType("qwen_align")
+        qwen.is_supported = lambda lang: False
+        with stubbed({"whisperx": whisperx, "qwen_align": qwen}), \
+                mock.patch.multiple(align, align_with_fallback=fake_align, gpu_model=gpu_model,
+                                    load_whisper_model=load_model,
+                                    detect_language_multiwindow=lambda model, audio: "en",
+                                    get_align_backend=lambda: "whisperx", progress=lambda *a: None,
+                                    align_device_for=lambda d: "cpu", compute_type_for=lambda d: "int8"), \
+                tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "lyrics.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"lines": texts}, f, ensure_ascii=False)
+            with self.assertRaises(Stop):
+                align.align_lyrics(path, "vocals.mp3", "cpu", model_name="large-v3-turbo")
+        self.assertEqual(alive_at_align, [False])
+
+
 if __name__ == "__main__":
     unittest.main()

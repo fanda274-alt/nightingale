@@ -93,6 +93,9 @@ def align_lyrics(
             )
             held.append(model)
             language = detect_language_multiwindow(model, audio)
+            # gpu_model drops its own reference on exit; this local one kept
+            # Whisper (~1 GB as int8 on CPU) loaded through the alignment.
+            del model
         print(f"[nightingale:LOG] Detected language: '{language}'", flush=True)
         progress(59, f"Detected language: {language}")
 

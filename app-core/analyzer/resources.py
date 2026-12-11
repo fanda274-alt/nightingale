@@ -431,6 +431,22 @@ def configure_thread_env(threads: int | None = None) -> int:
     return threads
 
 
+def utf8_stdio() -> None:
+    """Write stdout/stderr as UTF-8 and never fail on a character.
+
+    The app reads both as UTF-8. Without PYTHONIOENCODING, Python on Korean
+    Windows writes them as cp949, and a log line with a character cp949 lacks
+    (a Japanese or emoji title, a lone surrogate) raised UnicodeEncodeError and
+    failed the song; with PYTHONIOENCODING=utf-8 stdout still raises on a lone
+    surrogate.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def apply_torch_threads(threads: int) -> None:
     try:
         import torch

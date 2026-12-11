@@ -244,5 +244,30 @@ class CpuOutOfMemoryTest(unittest.TestCase):
         self.assertFalse(is_oom(ValueError("")))
 
 
+class Utf8StdioTest(unittest.TestCase):
+    def test_logs_are_utf8_and_never_raise_in_a_non_utf8_locale(self):
+        """Without PYTHONIOENCODING (cp949 on Korean Windows, ASCII here) a
+        log line with an unencodable character must not raise."""
+        script = textwrap.dedent(f"""\
+            import sys
+            sys.path.insert(0, {ANALYZER!r})
+            import resources
+            resources.utf8_stdio()
+            print("[nightingale:LOG] 日本語 アイユ \\udc80 done", flush=True)
+            print("err 노래", file=sys.stderr, flush=True)
+            """)
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+        env.update(LC_ALL="C", LANG="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+        with tempfile.TemporaryDirectory() as tmp:
+            # A file, not -c: a non-ASCII command line does not decode in the C locale.
+            path = os.path.join(tmp, "log.py")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(script)
+            proc = subprocess.run([sys.executable, path], env=env, capture_output=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        self.assertEqual(proc.stdout.decode("utf-8"), "[nightingale:LOG] 日本語 アイユ ? done\n")
+        self.assertEqual(proc.stderr.decode("utf-8"), "err 노래\n")
+
+
 if __name__ == "__main__":
     unittest.main()

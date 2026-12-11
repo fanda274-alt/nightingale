@@ -22,6 +22,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import resources
+resources.utf8_stdio()
 resources.configure_thread_env()  # before torch is imported
 from whisper_compat import progress, detect_device, set_align_backend
 from audio import set_vocal_threshold_pct
