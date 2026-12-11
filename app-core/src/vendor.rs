@@ -485,6 +485,15 @@ fn download_attempt(agent: &ureq::Agent, url: &str, part: &Path) -> Result<(), A
             (false, total)
         }
         416 => {
+            // The whole file is already on disk: the download finished but
+            // was not moved into place (the app closed, or antivirus held
+            // the new file). Throwing it away meant fetching it all again.
+            let remote_total = header_str(&resp, "content-range")
+                .and_then(|v| v.trim().rsplit_once('/'))
+                .and_then(|(_, total)| total.trim().parse::<u64>().ok());
+            if offset > 0 && remote_total == Some(offset) {
+                return Ok(());
+            }
             // Our partial file is longer than the remote one: it changed.
             remove_partial(part);
             return Err(AttemptError::Retry("HTTP 416 while resuming".to_string()));
@@ -557,7 +566,7 @@ fn download_to_file_with(
         let before = file_len(&part);
         match download_attempt(agent, url, &part) {
             Ok(()) => {
-                std::fs::rename(&part, dest).map_err(|e| {
+                rename_waiting_for_scan(&part, dest).map_err(|e| {
                     format!("Cannot move download into place {}: {e}", dest.display())
                 })?;
                 let _ = std::fs::remove_file(validator_path(&part));
@@ -614,13 +623,42 @@ fn download_and_install(
     Err(last_err)
 }
 
+/// Renames `from` to `to`, waiting out a short lock: Windows Defender scans a
+/// freshly written `.exe` or archive and holds it meanwhile, so the rename
+/// failed with "being used by another process" and setup threw away a good
+/// download and fetched it again.
+fn rename_waiting_for_scan(from: &Path, to: &Path) -> std::io::Result<()> {
+    const ATTEMPTS: u32 = 10;
+    let mut attempt = 1;
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if attempt < ATTEMPTS
+                    && (e.kind() == std::io::ErrorKind::PermissionDenied
+                        // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+                        || matches!(e.raw_os_error(), Some(32 | 33))) =>
+            {
+                warn!(
+                    "[vendor] {} is locked ({e}); waiting before renaming it",
+                    from.display()
+                );
+                std::thread::sleep(Duration::from_millis(500));
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Copies `src` to `dest` through a temporary name, so a power cut never
 /// leaves a truncated binary under the final name.
 fn install_file_atomically(src: &Path, dest: &Path) -> Result<(), String> {
     let tmp = partial_path(dest);
     std::fs::copy(src, &tmp).map_err(|e| format!("Failed to copy {}: {e}", dest.display()))?;
     mark_executable(&tmp)?;
-    std::fs::rename(&tmp, dest).map_err(|e| format!("Failed to install {}: {e}", dest.display()))
+    rename_waiting_for_scan(&tmp, dest)
+        .map_err(|e| format!("Failed to install {}: {e}", dest.display()))
 }
 
 fn extract_archive(archive: &Path, dest_dir: &Path) -> Result<(), String> {
@@ -1476,6 +1514,43 @@ mod tests {
         assert!(!partial_path(&dest).exists());
         assert!(!validator_path(&partial_path(&dest)).exists());
         assert_eq!(seen.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn complete_partial_is_kept_when_the_server_says_416() {
+        let data = payload(500, 5);
+        let (url, seen) = serve(
+            2,
+            Box::new(move |i, head| match i {
+                0 if head.contains("range: bytes=500-") => response(
+                    "416 Range Not Satisfiable",
+                    &[
+                        "Content-Range: bytes */500".into(),
+                        "Content-Length: 0".into(),
+                    ],
+                    b"",
+                ),
+                _ => response(
+                    "500 Internal Server Error",
+                    &["Content-Length: 0".into()],
+                    b"",
+                ),
+            }),
+        );
+        let dir = tempdir();
+        let dest = dir.join("file.bin");
+        let part = partial_path(&dest);
+        std::fs::write(&part, &data).expect("write part");
+        std::fs::write(validator_path(&part), "\"v1\"").expect("write validator");
+
+        quick_download(&url, &dest).expect("download");
+
+        assert_eq!(std::fs::read(&dest).expect("read"), data);
+        assert_eq!(
+            seen.lock().expect("lock").len(),
+            1,
+            "nothing is fetched again"
+        );
     }
 
     #[test]

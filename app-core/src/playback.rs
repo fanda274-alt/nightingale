@@ -1389,7 +1389,10 @@ mod tests {
         reply.extend_from_slice(&[7u8; 400]);
         let url = serve_once(reply);
         assert!(download_file_with(&video_agent(), &url, &dest).is_err());
-        let left: Vec<_> = std::fs::read_dir(&dir).expect("read dir").flatten().collect();
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .flatten()
+            .collect();
         assert!(left.is_empty(), "no partial video is left behind: {left:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
