@@ -219,7 +219,9 @@ def _load_server():
     stubs = {}
     for name, attrs in {
         "gpu": ("end_of_song_cleanup", "hard_free_gpu", "log_vram", "reset_peak_stats", "vram_snapshot"),
-        "whisper_compat": ("detect_device", "is_oom", "set_align_backend", "set_progress_sink"),
+        "whisper_compat": (
+            "detect_device", "is_oom", "progress", "set_align_backend", "set_progress_sink",
+        ),
         "pipeline": ("run_pipeline",),
         "huggingface_hub": (),
         "huggingface_hub.file_download": (),
