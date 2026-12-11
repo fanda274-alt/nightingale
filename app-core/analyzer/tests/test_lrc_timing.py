@@ -286,6 +286,28 @@ class WindowMappingTest(unittest.TestCase):
         self.assertEqual(segs[1]["words"][0]["start"], 4.0)
         self.assertFalse(any(w.get("estimated") for s in segs for w in s["words"]))
 
+    def test_untimed_leading_word_before_a_late_lrc_stamp_keeps_its_length(self):
+        # The stamp (10.0) is a beat late: the first timed word starts in the
+        # window's 1 s pad. "Oh" (outside the Korean vocab) used to be clamped
+        # to the stamp and squashed to zero length at 9.6.
+        result = {"segments": [out_seg("Oh 내 사랑", [
+            ("Oh", None, None), ("내", 9.6, 9.9), ("사랑", 9.9, 10.6),
+        ])]}
+        segs = align._map_words_to_lines(
+            result, ["Oh 내 사랑"], [[]], "ko", line_windows=[(10.0, 14.0)],
+        )
+        oh = segs[0]["words"][0]
+        self.assertEqual(oh["end"], 9.6)
+        self.assertAlmostEqual(oh["start"], 9.6 - align.EST_SECONDS_PER_UNIT)
+        # Still never before the audio the line was aligned in.
+        result = {"segments": [out_seg("우리 함께 가자", [
+            ("우리", None, None), ("함께", 9.1, 9.4), ("가자", 9.4, 9.9),
+        ])]}
+        segs = align._map_words_to_lines(
+            result, ["우리 함께 가자"], [[]], "ko", line_windows=[(10.0, 14.0)],
+        )
+        self.assertEqual((segs[0]["words"][0]["start"], segs[0]["words"][0]["end"]), (9.0, 9.1))
+
     def test_window_segments_are_padded_and_cut_before_long_breaks(self):
         segs = align._window_segments(
             ["사랑해 너를", "", "보고 싶어"], [(10.0, 13.0), (13.0, 14.0), (14.0, 44.0)], 60.0,
