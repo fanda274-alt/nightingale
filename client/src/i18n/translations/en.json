@@ -592,7 +592,6 @@
   "settings.howEachWordIsTimedDescription": "How each word is timed to the audio.",
   "settings.howLoudTheVocalsMustDescription": "How loud the vocals must be to count as the song's start and end. Lower it if quiet intros, outros, or soft singing get cut off; raise it to trim more silence ( {{value1}}% of the loudest moment)",
   "settings.howVocalsAreSplitFromTheMusic": "How vocals are split from the music.",
-  "settings.language.contribute": "Contribute a translation",
   "settings.language.description": "Choose the language used by Nightingale",
   "settings.language.interfaceLabel": "Interface language",
   "settings.language.label": "Language",

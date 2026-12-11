@@ -592,7 +592,6 @@
   "settings.howEachWordIsTimedDescription": "每个字词如何与音频对齐计时。",
   "settings.howLoudTheVocalsMustDescription": "人声要多响才算作歌曲的开始和结束。如果安静的前奏、尾奏或轻声演唱被截掉，请调低；想剪掉更多静音则调高（最响时刻的 {{value1}}%）",
   "settings.howVocalsAreSplitFromTheMusic": "人声如何从音乐中分离。",
-  "settings.language.contribute": "贡献翻译",
   "settings.language.description": "选择 Nightingale 使用的语言",
   "settings.language.interfaceLabel": "界面语言",
   "settings.language.label": "语言",

@@ -218,7 +218,7 @@ export function getSettingsStops(
   const tabs = SETTINGS_TABS.length;
 
   if (tab === 'general') {
-    return [tabs, 2, 2, hasMultiChannelInput ? 2 : 1, 1, 2, 2, 2];
+    return [tabs, 2, 1, hasMultiChannelInput ? 2 : 1, 1, 2, 2, 2];
   }
   if (tab === 'playback') {
     return [tabs, 2, 1, 1, 1, 1, 1, 1, 2, 2];

@@ -592,7 +592,6 @@
   "settings.howEachWordIsTimedDescription": "Wie jedes Wort auf das Audio getaktet wird.",
   "settings.howLoudTheVocalsMustDescription": "Wie laut der Gesang sein muss, um als Anfang und Ende des Liedes zu gelten. Senke den Wert, wenn leise Intros, Outros oder leiser Gesang abgeschnitten werden; erhöhe ihn, um mehr Stille zu entfernen ( {{value1}} % des lautesten Moments)",
   "settings.howVocalsAreSplitFromTheMusic": "Wie der Gesang von der Musik getrennt wird.",
-  "settings.language.contribute": "Übersetzung beisteuern",
   "settings.language.description": "Wähle die Sprache, die Nightingale verwendet",
   "settings.language.interfaceLabel": "Oberflächensprache",
   "settings.language.label": "Sprache",

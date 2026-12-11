@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 
 import { setFullScreen, isFullScreen as tauriIsFullScreen } from '@/bridge/fullScreen';
-import { openUrl } from '@/bridge/opener';
 import { clampPlaybackScale, DEFAULT_PLAYBACK_SCALE } from '@/features/playback/lib/display-scale';
 import { BackgroundSettings } from '@/features/settings/components/background-settings';
 import {
@@ -44,11 +43,7 @@ import { Slider } from '@/shared/components/ui/slider';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/shared/components/ui/tabs';
 import { useConfig } from '@/shared/config/use-config';
 import { useConfigMutation } from '@/shared/config/use-config-mutation';
-import { cn } from '@/shared/utils/cn';
 import type { AppConfig } from '@/types/AppConfig';
-
-const TRANSLATIONS_URL =
-  'https://github.com/rzru/nightingale/tree/master/client/src/i18n/translations#readme';
 
 const generalSettings = (config: AppConfig | undefined) => {
   if (!config) {
@@ -318,21 +313,7 @@ export const SettingsPage = () => {
               </Field>
 
               <Field>
-                <div className="flex items-center justify-between gap-2">
-                  <Label htmlFor="interface-language">
-                    {t('settings.language.interfaceLabel')}
-                  </Label>
-                  <Button
-                    variant="link"
-                    className={cn(
-                      'h-auto px-0 leading-none',
-                      getFocusClassName(NAV.general.language, 1),
-                    )}
-                    onClick={() => void openUrl(TRANSLATIONS_URL)}
-                  >
-                    {t('settings.language.contribute')}
-                  </Button>
-                </div>
+                <Label htmlFor="interface-language">{t('settings.language.interfaceLabel')}</Label>
                 <Hint>{t('settings.language.description')}</Hint>
                 <SettingsSelect
                   id="interface-language"

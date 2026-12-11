@@ -592,7 +592,6 @@
   "settings.howEachWordIsTimedDescription": "Comment chaque mot est synchronisé avec l'audio.",
   "settings.howLoudTheVocalsMustDescription": "Seuil de volume du chant pour détecter le début et la fin de la chanson. Diminuez-le si les passages doux sont coupés ; augmentez-le pour retirer davantage de silence ({{value1}} % du volume maximal).",
   "settings.howVocalsAreSplitFromTheMusic": "Comment les voix sont séparées de la musique.",
-  "settings.language.contribute": "Contribuer à une traduction",
   "settings.language.description": "Choisissez la langue utilisée par Nightingale",
   "settings.language.interfaceLabel": "Langue de l'interface",
   "settings.language.label": "Langue",

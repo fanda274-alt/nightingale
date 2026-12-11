@@ -592,7 +592,6 @@
   "settings.howEachWordIsTimedDescription": "단어마다 소리에 타이밍을 맞추는 방식이에요.",
   "settings.howLoudTheVocalsMustDescription": "곡의 시작과 끝으로 볼 보컬 크기예요. 조용한 전주·후주나 작게 부르는 부분이 잘리면 낮추고, 무음을 더 잘라내려면 높이세요 (가장 큰 소리의 {{value1}}%)",
   "settings.howVocalsAreSplitFromTheMusic": "음악에서 보컬을 분리하는 방식이에요.",
-  "settings.language.contribute": "번역 참여하기",
   "settings.language.description": "Nightingale에서 쓸 언어를 골라요",
   "settings.language.interfaceLabel": "화면 언어",
   "settings.language.label": "언어",
