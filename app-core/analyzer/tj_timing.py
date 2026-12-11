@@ -38,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -65,6 +66,7 @@ def _ffmpeg() -> str:
 
 _VIDEO_RE = re.compile(r"Stream #\S+.*Video:.*?(\d{2,5})x(\d{2,5})")
 _FPS_RE = re.compile(r"(\d+(?:\.\d+)?) fps")
+_TBR_RE = re.compile(r"(\d+(?:\.\d+)?)(k?) tbr")
 _DURATION_RE = re.compile(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)")
 
 
@@ -72,8 +74,15 @@ _DURATION_RE = re.compile(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)")
 class VideoInfo:
     width: int
     height: int
-    fps: float
+    fps: float  # average frame rate
     duration: float
+    tbr: float = 0.0  # ffmpeg's guess of the base frame rate (0: not given)
+
+    @property
+    def variable(self) -> bool:
+        """Frames are not evenly spaced (dropped or held frames): the average
+        frame rate is below the base rate the timestamps are laid out on."""
+        return self.fps > 0 and self.tbr > 0 and abs(self.fps - self.tbr) > VFR_TOLERANCE * self.tbr
 
 
 def probe_video(path: str) -> VideoInfo:
@@ -85,6 +94,7 @@ def probe_video(path: str) -> VideoInfo:
     text = proc.stderr
     size = None
     fps = 30.0
+    tbr = 0.0
     for line in text.splitlines():
         if "Video:" in line and size is None:
             m = _VIDEO_RE.search(line)
@@ -93,35 +103,70 @@ def probe_video(path: str) -> VideoInfo:
                 f = _FPS_RE.search(line)
                 if f:
                     fps = float(f.group(1))
+                r = _TBR_RE.search(line)
+                if r:
+                    tbr = float(r.group(1)) * (1000.0 if r.group(2) else 1.0)
     if size is None:
         raise TjTimingError("no video stream in the karaoke video")
     dur = 0.0
     m = _DURATION_RE.search(text)
     if m:
         dur = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
-    return VideoInfo(size[0], size[1], fps, dur)
+    return VideoInfo(size[0], size[1], fps, dur, tbr)
+
+
+VFR_TOLERANCE = 0.005  # average frame rate this far (share) below the base rate: variable frame rate
+_SHOWINFO_RE = re.compile(r"\bn:\s*(\d+)\s+pts:\s*-?\d+\s+pts_time:\s*(-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)")
+
+
+def _read_frame_times(stream, times: list[float]) -> None:
+    """Collect showinfo's ``pts_time`` of each frame (in order) from ffmpeg's log."""
+    for raw in iter(stream.readline, b""):
+        if b"pts_time:" not in raw:
+            continue
+        m = _SHOWINFO_RE.search(raw.decode("utf-8", "replace"))
+        if m and int(m.group(1)) == len(times):
+            times.append(float(m.group(2)))
 
 
 def iter_frames(path: str, fps: float, out_w: int, out_h: int, crop: tuple[int, int, int, int] | None = None,
-                packed: bool = False):
+                packed: bool = False, times: list[float] | None = None):
     """Yield RGB frames (``out_h x out_w x 3`` uint8) at a fixed ``fps``.
 
     ``crop`` is ``(x, y, w, h)`` in source pixels, applied before scaling. The
     i-th frame shows the picture at ``i / fps`` seconds. With ``packed`` the
     frames are ``out_h x out_w`` uint16 RGB565 instead (a third less to pipe,
     and one table lookup classifies a pixel, see :func:`classify_packed`).
+
+    With ``times`` (a list, filled in as frames are read; complete once the
+    frames run out) the video's own frames are given as they are, at most
+    ``fps`` of them a second, and ``times[i]`` is the time the i-th one is
+    shown, from its timestamp. For variable frame rate videos, where evenly
+    spaced frames would be up to a frame interval off.
     """
-    filters = [f"fps={fps}"]
+    filters = [] if times is not None else [f"fps={fps}"]
+    if times is not None:
+        # Thin a fast base rate (keeping each frame's own time), not a slower one.
+        filters.append(f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{0.95 / fps:.6f})'")
     if crop is not None:
         cx, cy, cw, ch = crop
         filters.append(f"crop={cw}:{ch}:{cx}:{cy}")
     filters.append(f"scale={out_w}:{out_h}:flags=area")
-    cmd = [
-        _ffmpeg(), "-v", "error", "-nostdin", "-i", path, "-an", "-sn",
-        "-vf", ",".join(filters), "-f", "rawvideo", "-pix_fmt", "rgb565le" if packed else "rgb24", "-",
-    ]
+    if times is not None:
+        filters.append("showinfo")
+    cmd = [_ffmpeg(), "-v", "info" if times is not None else "error", "-nostats", "-nostdin", "-i", path,
+           "-an", "-sn", "-vf", ",".join(filters)]
+    if times is not None:
+        cmd += ["-fps_mode", "passthrough"]
+    cmd += ["-f", "rawvideo", "-pix_fmt", "rgb565le" if packed else "rgb24", "-"]
     bpp = 2 if packed else 3
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=out_w * out_h * bpp * 8)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE if times is not None else subprocess.DEVNULL,
+                            bufsize=out_w * out_h * bpp * 8)
+    reader = None
+    if times is not None:
+        reader = threading.Thread(target=_read_frame_times, args=(proc.stderr, times), daemon=True)
+        reader.start()
     size = out_w * out_h * bpp
     try:
         assert proc.stdout is not None
@@ -138,6 +183,10 @@ def iter_frames(path: str, fps: float, out_w: int, out_h: int, crop: tuple[int, 
             proc.stdout.close()
         proc.kill()
         proc.wait()
+        if reader is not None:
+            reader.join(timeout=10)
+            if proc.stderr:
+                proc.stderr.close()
 
 
 def load_audio(path: str, sr: int = 22050, on_video_clock: bool = False) -> np.ndarray:
@@ -572,44 +621,88 @@ def read_wipes(path: str, info: VideoInfo, palette: Palette) -> WipeReading:
     text_heights = [(f1 - f0) * info.height * yscale for f0, f1 in palette.bands]
 
     lut_u, lut_s = _lut(palette.unsung), _lut(palette.sung)
-    per_band_u: list[list[np.ndarray]] = [[] for _ in band_rows]
-    per_band_s: list[list[np.ndarray]] = [[] for _ in band_rows]
-    # A pixel only counts as sung when it was seen unsung (lyric text) not
-    # long before: the wipe recolours text, while sung-coloured patches of the
-    # background were never white text in that spot.
-    # Lyrics sit still, so the white has to have stayed put for a few frames;
-    # a moving background rarely does.
-    last_unsung = np.full((out_h, width), -(10 ** 6), dtype=np.int32)
-    white_run = np.zeros((out_h, width), dtype=np.uint8)
-    since = np.empty((out_h, width), dtype=np.int32)
     memory = int(round(SUNG_MEMORY_S * fps))
     steady = max(2, int(round(STEADY_WHITE_S * fps)))
     cls_t, dark_t = _packed_tables()
     # One table lookup per frame gives all three masks: bit 0 dark, 1 unsung, 2 sung.
     code_t = (dark_t.astype(np.uint8) | (lut_u[cls_t].astype(np.uint8) << 1)
               | (lut_s[cls_t].astype(np.uint8) << 2))
-    code = np.empty((out_h, width), dtype=np.uint8)
-    bit = np.empty((out_h, width), dtype=np.uint8)
-    for i, frame in enumerate(iter_frames(path, fps, width, out_h, crop=(0, y_top, info.width, crop_h), packed=True)):
-        np.take(code_t, frame, out=code, mode="clip")  # every uint16 is in range
-        near = _near_dark(np.bitwise_and(code, 1, out=bit).view(bool))
-        um = np.bitwise_and(np.right_shift(code, 1, out=bit), 1, out=bit).astype(bool)
-        um &= near
-        sm = np.right_shift(code, 2, out=bit).astype(bool)
-        sm &= near
-        np.minimum(white_run, 250, out=white_run)
-        white_run += 1
-        np.multiply(white_run, um, out=white_run)  # back to 0 where not unsung
-        held = white_run >= steady
-        # last_unsung[held] = i, without boolean indexing (slow on speckled masks).
-        np.subtract(np.int32(i), last_unsung, out=since)
-        since *= held
-        last_unsung += since
-        sm &= last_unsung >= i - memory  # i - last_unsung <= memory
-        um = held
-        for k, (r0, r1) in enumerate(band_rows):
-            per_band_u[k].append(um[r0:r1].view(np.uint8).sum(axis=0, dtype=np.uint16))
-            per_band_s[k].append(sm[r0:r1].view(np.uint8).sum(axis=0, dtype=np.uint16))
+
+    def measure(times: list[float] | None) -> tuple[list[list[np.ndarray]], list[list[np.ndarray]]]:
+        per_band_u: list[list[np.ndarray]] = [[] for _ in band_rows]
+        per_band_s: list[list[np.ndarray]] = [[] for _ in band_rows]
+        # A pixel only counts as sung when it was seen unsung (lyric text) not
+        # long before: the wipe recolours text, while sung-coloured patches of
+        # the background were never white text in that spot.
+        # Lyrics sit still, so a white pixel only counts as unsung text when it
+        # holds a text colour (unsung, then maybe sung) for a few frames in a
+        # row; a moving background rarely does. Each frame is decided a few
+        # frames late, once the frames after it are known: a line wiped right
+        # after it appears is white only for a frame or two where the wipe
+        # starts, and those columns would otherwise never count as text.
+        last_unsung = np.full((out_h, width), -(10 ** 6), dtype=np.int32)
+        since = np.empty((out_h, width), dtype=np.int32)
+        code = np.empty((out_h, width), dtype=np.uint8)
+        bit = np.empty((out_h, width), dtype=np.uint8)
+        texts: deque[np.ndarray] = deque(maxlen=steady)  # text-coloured masks of the latest frames
+        held_runs: deque[np.ndarray] = deque(maxlen=steady)  # text colour held from that frame on
+        pending: deque[tuple[np.ndarray, np.ndarray]] = deque()  # (unsung, sung) of frames not yet decided
+        done = [0]
+
+        def decide() -> None:
+            j = done[0]
+            done[0] += 1
+            um, sm = pending.popleft()
+            run_any = held_runs[0].copy()
+            for r in list(held_runs)[1:]:
+                run_any |= r
+            held = um & run_any
+            # last_unsung[held] = j, without boolean indexing (slow on speckled masks).
+            np.subtract(np.int32(j), last_unsung, out=since)
+            np.multiply(since, held, out=since)
+            last_unsung[...] += since
+            sm &= last_unsung >= j - memory  # j - last_unsung <= memory
+            for k, (r0, r1) in enumerate(band_rows):
+                per_band_u[k].append(held[r0:r1].view(np.uint8).sum(axis=0, dtype=np.uint16))
+                per_band_s[k].append(sm[r0:r1].view(np.uint8).sum(axis=0, dtype=np.uint16))
+
+        # Own frame times: every frame, up to the most the reading needs a second.
+        rate = MAX_MEASURE_FPS if times is not None else fps
+        for frame in iter_frames(path, rate, width, out_h, crop=(0, y_top, info.width, crop_h), packed=True,
+                                 times=times):
+            np.take(code_t, frame, out=code, mode="clip")  # every uint16 is in range
+            near = _near_dark(np.bitwise_and(code, 1, out=bit).view(bool))
+            um = np.bitwise_and(np.right_shift(code, 1, out=bit), 1, out=bit).astype(bool)
+            um &= near
+            sm = np.right_shift(code, 2, out=bit).astype(bool)
+            sm &= near
+            texts.append(um | sm)
+            pending.append((um, sm))
+            if len(texts) == steady:
+                run = texts[0].copy()
+                for t in list(texts)[1:]:
+                    run &= t
+                held_runs.append(run)
+                decide()
+        while pending:  # the last frames: nothing after them
+            held_runs.append(np.zeros((out_h, width), dtype=bool))
+            decide()
+        return per_band_u, per_band_s
+
+    frame_times = None
+    if info.variable and info.fps < MAX_MEASURE_FPS:
+        # Evenly spaced frames at the average rate would each be up to a frame
+        # interval off. (At or above the measuring rate the evenly spaced
+        # frames are each the one nearest their time, and close enough.)
+        times: list[float] = []
+        per_band_u, per_band_s = measure(times)
+        n = len(per_band_u[0]) if per_band_u else 0
+        if n and len(times) == n and bool(np.all(np.diff(times) > 0)):
+            frame_times = np.asarray(times, dtype=np.float64)
+        else:
+            _log(f"no frame times ({len(times)} for {n} frames): read at the average {fps:g} fps")
+    if frame_times is None:
+        per_band_u, per_band_s = measure(None)
 
     lines: list[TjLine] = []
     for k in range(len(band_rows)):
@@ -617,12 +710,14 @@ def read_wipes(path: str, info: VideoInfo, palette: Palette) -> WipeReading:
             continue
         U = np.stack(per_band_u[k])
         S = np.stack(per_band_s[k])
-        lines.extend(_band_lines(k, U, S, fps, text_heights[k]))
+        lines.extend(_band_lines(k, U, S, fps, text_heights[k], frame_times))
     lines.sort(key=lambda ln: ln.start)
     if not lines:
         raise TjTimingError("the wipe never crossed a lyric line")
     _split_words(lines)
-    _log(f"read {len(lines)} wiped lines, {sum(len(ln.words) for ln in lines)} words at {fps:g} fps")
+    rate = f"{len(frame_times) / max(1e-6, frame_times[-1] - frame_times[0]):.3g} fps (variable)" \
+        if frame_times is not None and len(frame_times) > 1 else f"{fps:g} fps"
+    _log(f"read {len(lines)} wiped lines, {sum(len(ln.words) for ln in lines)} words at {rate}")
     return WipeReading(lines, fps, width)
 
 
@@ -639,7 +734,9 @@ def _dilate(x: np.ndarray, r: int = 2) -> np.ndarray:
     return y
 
 
-def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: float) -> list[TjLine]:
+def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: float,
+                times: np.ndarray | None = None) -> list[TjLine]:
+    """``times``: when each frame is shown (default: ``i / fps``)."""
     n, w = U.shape
     tot = U.sum(axis=1).astype(np.float64) + S.sum(axis=1)
     s_tot = S.sum(axis=1).astype(np.float64)
@@ -684,16 +781,19 @@ def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: flo
         u_run = U[r0:r1]
         was_unsung = np.maximum.accumulate(u_run >= 2, axis=0)
         s_run = np.where(was_unsung, S[r0:r1], 0)
-        # Text columns: seen as steady unsung text for a while. (Sung colour
-        # alone would also pick up background patches beside the line.)
-        seen = (u_run >= 2).sum(axis=0)
-        cols = np.nonzero(seen >= max(3, TEXT_SEEN * (r1 - r0)))[0]
+        # Text columns: seen as steady unsung text, or sung after that, for a
+        # while. (Sung colour alone would also pick up background patches
+        # beside the line.) Sung counts too: a line wiped soon after it
+        # appears shows its first syllables unsung only for a moment.
+        seen = ((u_run >= 2) | (s_run >= 2)).sum(axis=0)
+        text_thr = max(3, TEXT_SEEN * (r1 - r0))
+        cols = np.nonzero(seen >= text_thr)[0]
         cols = _drop_unwiped_ends(cols, u_run, s_run, text_h)
         if cols.size < 4:
             continue
         x0, x1 = int(cols[0]), int(cols[-1]) + 1
         fx = _front_track(s_run, u_run, x0, x1)
-        ft = np.arange(r0, r1, dtype=np.float64) / fps
+        ft = times[r0:r1] if times is not None else np.arange(r0, r1, dtype=np.float64) / fps
         span = x1 - x0
         if fx[-1] - x0 < 0.6 * span or fx[0] - x0 > 0.3 * span:
             continue  # not a sung line (title card, preview that never got wiped)
@@ -704,7 +804,7 @@ def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: flo
             continue
         xs = np.arange(x0, x1 + 1, dtype=np.float64)
         ts = _crossing_times(fx, ft, xs)
-        profile = seen[x0:x1] >= max(3, TEXT_SEEN * (r1 - r0))
+        profile = seen[x0:x1] >= text_thr
         out.append(TjLine(band, float(ts[0]), float(ts[-1]), x0, x1, xs, ts,
                           text_height=text_h, profile=profile))
     return out
@@ -1869,7 +1969,8 @@ def time_lyrics(video_path: str, audio_path: str, lines: list[str], *,
         raise TjTimingError(f"only {len(matches)} lyric lines were found on screen")
 
     t3 = time.perf_counter()
-    region = (reading.lines[0].start - 5.0, reading.lines[-1].end + 5.0)
+    # Lines are in start order; one in the other row may end after the last to start.
+    region = (reading.lines[0].start - 5.0, max(ln.end for ln in reading.lines) + 5.0)
     tj_audio = tj_audio_job.result()
     orig = sync_audio if orig_job is None else orig_job.result()
     smap = sync_map(tj_audio, orig, SYNC_SR, region)
@@ -1920,7 +2021,7 @@ def _skipped_song(reading: WipeReading, smap) -> float:
     if kt.size < 2 or not reading.lines:
         return 0.0
     tempo = float(getattr(smap, "tempo", 1.0)) or 1.0
-    sel = (kt >= reading.lines[0].start - 1.0) & (kt <= reading.lines[-1].end + 1.0)
+    sel = (kt >= reading.lines[0].start - 1.0) & (kt <= max(ln.end for ln in reading.lines) + 1.0)
     kt, off = kt[sel], ko[sel] - tempo * kt[sel]
     if kt.size < 2:
         return 0.0
