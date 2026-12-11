@@ -7,6 +7,7 @@ import {
   type QueuePlaybackPlayer,
   type RemoteMicrophone,
 } from './schemas';
+import { createSerialSender } from './serial-sender';
 
 export const PLAYBACK_COMMANDS = ['pause', 'resume', 'next', 'exit'] as const;
 
@@ -27,10 +28,15 @@ export type PlaybackStatus = z.infer<typeof playbackStatusSchema>;
 export const loadPlaybackStatus = async (): Promise<PlaybackStatus> =>
   playbackStatusSchema.parse(await invoke('load_playback_status'));
 
-/** Published by whichever surface owns the audio engine. */
-export const setPlaybackStatus = async (status: PlaybackStatus): Promise<void> => {
+/**
+ * Published by whichever surface owns the audio engine. One at a time: the
+ * next song's surface publishes `active` right after the previous one's
+ * `idle`, and the backend must not apply them in the other order (that would
+ * show no song to the phone and let analysis compete with playback).
+ */
+export const setPlaybackStatus = createSerialSender(async (status: PlaybackStatus) => {
   await invoke('set_playback_status', status);
-};
+});
 
 /** Idle snapshot from a surface that is closing; still lands as its tab dies. */
 export const setPlaybackStatusOnUnload = (status: PlaybackStatus): void => {

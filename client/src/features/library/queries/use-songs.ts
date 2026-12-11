@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useRef, useState } from 'react';
 
 import { getPreloadedSongsMeta, loadAnalysisQueue, loadSongs, loadSongsMeta } from '@/bridge/songs';
+import { analysisQueueSignature } from '@/features/library/lib/analysis-queue-signature';
 import { useLibraryFilter } from '@/features/menu/hooks/use-library-filter';
 import { useSearch } from '@/features/menu/hooks/use-search';
 import { useConfig } from '@/shared/config/use-config';
@@ -115,10 +116,7 @@ export const useAnalysisQueue = () => {
     queryFn: loadAnalysisQueue,
     refetchInterval: 2500,
     onSuccess: (data: AnalysisQueue) => {
-      const entries = Object.entries(data.entries)
-        .toSorted(([a], [b]) => a.localeCompare(b))
-        .map(([hash, status]) => `${hash}:${JSON.stringify(status)}`)
-        .join('|');
+      const entries = analysisQueueSignature(data);
       const previous = prevEntriesRef.current;
 
       if (previous !== null && previous !== entries) {

@@ -78,6 +78,20 @@ impl CommandState {
         *status
     }
 
+    /// The session playback window is gone. A window that closes normally
+    /// publishes the idle status itself; one destroyed without it (the
+    /// publish failed or never ran) would leave remotes showing a song that
+    /// no longer plays, and the analyzer and the song finder at idle priority
+    /// until the next song ends. Only a status the session window published is
+    /// cleared: the main window publishes its own.
+    pub fn end_session_playback(&self) {
+        if !self.playback_status().session_playback {
+            return;
+        }
+        let status = self.set_playback_status(PlaybackStatus::default());
+        EventEmitter(self.runtime.clone()).emit("playback-status-changed", &status);
+    }
+
     fn playback_progress(&self) -> PlaybackProgress {
         self.playback_progress
             .lock()
@@ -1382,7 +1396,51 @@ fn fetch_pixabay_videos_cmd(events: EventEmitter, payload: Value) -> CmdResult {
 
 #[cfg(test)]
 mod tests {
-    use super::PlaybackStatus;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::Value;
+
+    use super::{CommandRuntime, CommandState, PlaybackStatus};
+
+    #[derive(Default)]
+    struct RecordingRuntime(Mutex<Vec<(String, Value)>>);
+
+    impl CommandRuntime for RecordingRuntime {
+        fn emit(&self, name: &str, payload: Value) {
+            self.0
+                .lock()
+                .expect("events")
+                .push((name.to_string(), payload));
+        }
+    }
+
+    #[test]
+    fn a_closed_session_window_clears_its_playing_status() {
+        let runtime = Arc::new(RecordingRuntime::default());
+        let state = CommandState::new(runtime.clone());
+
+        // The main window's own status is not the session window's to clear.
+        state.set_playback_status(PlaybackStatus {
+            active: true,
+            ..PlaybackStatus::default()
+        });
+        state.end_session_playback();
+        assert!(state.playback_status().active);
+        assert!(runtime.0.lock().expect("events").is_empty());
+
+        state.set_playback_status(PlaybackStatus {
+            active: true,
+            session_playback: true,
+            ..PlaybackStatus::default()
+        });
+        state.end_session_playback();
+        let status = state.playback_status();
+        assert!(!status.active && !status.session_playback);
+        let events = runtime.0.lock().expect("events");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "playback-status-changed");
+        assert_eq!(events[0].1["active"], Value::Bool(false));
+    }
 
     #[test]
     fn only_a_running_song_counts_as_playing() {
