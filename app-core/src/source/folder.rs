@@ -54,7 +54,11 @@ impl MediaSource for FolderSource {
     }
 
     fn scan(&self, ctx: &ScanContext<'_>) -> Result<(), NightingaleError> {
+        ensure_root_available(&self.root)?;
         let media_files = collect_media_paths(&self.root);
+        // Checked again after the walk: a USB drive pulled mid-scan yields a
+        // partial (or empty) list that must not be used to prune the library.
+        ensure_root_available(&self.root)?;
         let folder_label = self.label();
 
         // Source-switch wipes are handled centrally in `scanner::start_scan`;
@@ -125,6 +129,21 @@ impl MediaSource for FolderSource {
         _cache: &CacheDir,
     ) -> Result<PathBuf, NightingaleError> {
         Ok(song.path.clone())
+    }
+}
+
+/// A folder source whose root is gone (USB drive unplugged, not yet mounted
+/// at boot, network share offline) walks as an empty tree, and the prune step
+/// then deleted every song of that source together with its playlists. Fail
+/// the scan instead so the rows survive until the drive comes back.
+fn ensure_root_available(root: &Path) -> Result<(), NightingaleError> {
+    if std::fs::read_dir(root).is_ok() {
+        Ok(())
+    } else {
+        Err(NightingaleError::Other(format!(
+            "library folder {} is not available; keeping its songs",
+            root.display()
+        )))
     }
 }
 
@@ -282,4 +301,19 @@ fn collect_media_paths(folder: &Path) -> Vec<(PathBuf, MediaKind)> {
 
     paths.retain(|(p, kind)| matches!(kind, MediaKind::Usdx) || !claimed.contains(p));
     paths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_root_fails_the_scan_instead_of_pruning() {
+        let missing = std::env::temp_dir().join(format!(
+            "nightingale-unplugged-usb-{}/Karaoke",
+            std::process::id()
+        ));
+        assert!(ensure_root_available(&missing).is_err());
+        assert!(ensure_root_available(&std::env::temp_dir()).is_ok());
+    }
 }
