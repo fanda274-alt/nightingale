@@ -707,6 +707,18 @@ def trim_partials(folder: Path, margin: int = PART_TRIM_BYTES) -> int:
     for part in folder.iterdir():
         if not part.name.endswith(".part") or not part.is_file():
             continue
+        # 조각(HLS·DASH fragment)으로 받는 파일은 .ytdl에 '몇 번째 조각까지 붙였는지'를 적어 두고
+        # .part 끝에 다음 조각을 이어 붙여요. .part만 자르면 그 사이 조각이 빠진 채 이어 붙어
+        # 깨진 파일이 돼요. 그런 파일은 둘 다 지우고 처음부터 받아요.
+        ytdl = part.with_name(part.name[: -len(".part")] + ".ytdl")
+        if ytdl.exists():
+            for stale in (part, ytdl):
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
+            trimmed += 1
+            continue
         try:
             with open(part, "r+b") as f:
                 size = f.seek(0, os.SEEK_END)
