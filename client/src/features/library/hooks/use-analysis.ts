@@ -148,6 +148,10 @@ export const useAnalysis = () => {
         (fileHash: string, language?: string) => realign(one(fileHash), language),
         invalidateSongs,
       ),
+      realignWithTj: wrap(
+        (fileHash: string) => realign(one(fileHash), undefined, true),
+        invalidateSongs,
+      ),
       realignAll: wrapBulk(
         BulkActionKind.Queued,
         'library.analysis.actions.realigning',

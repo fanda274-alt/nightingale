@@ -37,12 +37,52 @@ pub(crate) fn tj_none_path(cache_dir: &Path, hash: &str) -> PathBuf {
     cache_dir.join(format!("{hash}_tj.none"))
 }
 
+/// Left when the user chose the song's lyric timing themselves (realign with
+/// AI, or line timings pasted with "align LRC"): later analyses of its lyrics
+/// leave the TJ video out until they ask for it again (realign with TJ,
+/// refetch lyrics, full reanalysis or a cache delete).
+fn tj_off_path(cache_dir: &Path, hash: &str) -> PathBuf {
+    cache_dir.join(format!("{hash}_tj.off"))
+}
+
+/// Whether the lyrics of song `hash` may be timed from a TJ video.
+pub(crate) fn tj_allowed(cache_dir: &Path, hash: &str) -> bool {
+    !tj_off_path(cache_dir, hash).exists()
+}
+
+/// Lets later analyses of song `hash` use a TJ video, or keeps them from it.
+/// Allowing also forgets an earlier "no TJ video" answer, so the search runs
+/// again.
+pub(crate) fn set_tj_allowed(cache_dir: &Path, hash: &str, allowed: bool) {
+    let off = tj_off_path(cache_dir, hash);
+    if allowed {
+        let _ = std::fs::remove_file(off);
+        let _ = std::fs::remove_file(tj_none_path(cache_dir, hash));
+    } else if let Err(error) = std::fs::write(&off, b"") {
+        warn!("[tj] Could not remember to skip the TJ video: {error}");
+    }
+}
+
+/// Drops the downloaded TJ video of song `hash` once its analysis is done.
+/// At 10-30 MB a song it would soon fill a small disk, and only a new
+/// analysis needs it, which can download it again.
+pub(crate) fn discard_tj_video(cache_dir: &Path, hash: &str) {
+    let video = tj_video_path(cache_dir, hash);
+    if video.is_file() {
+        match std::fs::remove_file(&video) {
+            Ok(()) => info!("[tj] Removed the TJ video used for the analysis"),
+            Err(error) => warn!("[tj] Could not remove {}: {error}", video.display()),
+        }
+    }
+}
+
 /// Every TJ file kept for song `hash`, for cache cleanup.
-pub(crate) fn tj_cache_files(cache_dir: &Path, hash: &str) -> [PathBuf; 3] {
+pub(crate) fn tj_cache_files(cache_dir: &Path, hash: &str) -> [PathBuf; 4] {
     [
         tj_video_path(cache_dir, hash),
         cache_dir.join(format!("{hash}_tj.mp4.part")),
         tj_none_path(cache_dir, hash),
+        tj_off_path(cache_dir, hash),
     ]
 }
 
@@ -153,7 +193,10 @@ mod tests {
 
     use super::super::runner::{DownloadedFile, FinderRunner};
     use super::super::types::{DownloadMode, JobError, SongFinderCandidate};
-    use super::{TjSong, find_tj_video, tj_cache_files, tj_none_path, tj_video_path};
+    use super::{
+        TjSong, discard_tj_video, find_tj_video, set_tj_allowed, tj_allowed, tj_cache_files,
+        tj_none_path, tj_video_path,
+    };
 
     #[derive(Debug, Clone, PartialEq)]
     struct Call {
@@ -411,7 +454,41 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["abc123_tj.mp4", "abc123_tj.mp4.part", "abc123_tj.none"]
+            [
+                "abc123_tj.mp4",
+                "abc123_tj.mp4.part",
+                "abc123_tj.none",
+                "abc123_tj.off"
+            ]
         );
+    }
+
+    #[test]
+    fn the_user_can_turn_the_tj_video_off_and_on_per_song() {
+        let dir = TempDir::new("off");
+        assert!(tj_allowed(&dir.0, HASH));
+        set_tj_allowed(&dir.0, HASH, false);
+        assert!(!tj_allowed(&dir.0, HASH));
+        assert!(tj_allowed(&dir.0, "other"));
+
+        std::fs::write(tj_none_path(&dir.0, HASH), "artist\ntitle\n").expect("write marker");
+        set_tj_allowed(&dir.0, HASH, true);
+        assert!(tj_allowed(&dir.0, HASH));
+        assert!(
+            !tj_none_path(&dir.0, HASH).exists(),
+            "asking for TJ again searches again"
+        );
+    }
+
+    #[test]
+    fn only_the_downloaded_video_is_discarded() {
+        let dir = TempDir::new("discard");
+        let video = tj_video_path(&dir.0, HASH);
+        std::fs::write(&video, b"mp4").expect("write video");
+        std::fs::write(tj_none_path(&dir.0, "other"), "x").expect("write marker");
+        discard_tj_video(&dir.0, HASH);
+        assert!(!video.exists());
+        assert!(tj_none_path(&dir.0, "other").exists());
+        discard_tj_video(&dir.0, HASH);
     }
 }

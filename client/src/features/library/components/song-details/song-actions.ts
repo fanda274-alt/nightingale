@@ -1,6 +1,7 @@
 import {
   AlignLeftIcon,
   AudioLinesIcon,
+  FilmIcon,
   ImageIcon,
   LanguagesIcon,
   MicIcon,
@@ -39,6 +40,7 @@ type AnalysisHandlers = {
   reanalyzeFull: AnalysisHandler;
   reanalyzeTranscript: AnalysisHandler;
   realign: AnalysisHandler;
+  realignWithTj: AnalysisHandler;
   reanalyzeForceTranscribe: AnalysisHandler;
   refreshMetadata: (fileHash: string) => Promise<boolean | undefined>;
 };
@@ -48,6 +50,8 @@ type BuildActionGroupsParams = {
   status: SongStatusInfo;
   analysisBusy: boolean;
   supportsAnalysisActions: boolean;
+  /** TJ video timing is switched on in the settings. */
+  tjTiming: boolean;
   analysis: AnalysisHandlers;
   onEditLyrics: () => void;
   onChangeLanguage: () => void;
@@ -60,11 +64,37 @@ type BuildActionGroupsParams = {
   ) => () => Promise<void>;
 };
 
+/**
+ * "Realign" means AI alignment; with lyrics and TJ timing on, the TJ video can
+ * be asked for again explicitly.
+ */
+function realignWithTjItems({
+  song,
+  tjTiming,
+  analysis,
+  run,
+}: Pick<BuildActionGroupsParams, 'song' | 'tjTiming' | 'analysis' | 'run'>): ActionItemProps[] {
+  if (!tjTiming || song.transcript_source !== 'Lyrics') {
+    return [];
+  }
+  return [
+    {
+      icon: FilmIcon,
+      title: 'library.songDetails.songActions.realignWithTj',
+      description: 'library.songDetails.songActions.realignWithTjDescription',
+      onClick: run(t('library.songActions.realigning', { title: song.title }), () =>
+        analysis.realignWithTj(song.file_hash),
+      ),
+    },
+  ];
+}
+
 export function buildActionGroups({
   song,
   status,
   analysisBusy,
   supportsAnalysisActions,
+  tjTiming,
   analysis,
   onEditLyrics,
   onChangeLanguage,
@@ -153,6 +183,7 @@ export function buildActionGroups({
             analysis.realign(song.file_hash),
           ),
         },
+        ...realignWithTjItems({ song, tjTiming, analysis, run }),
         {
           icon: RefreshCwIcon,
           title: 'library.songDetails.songActions.refetchLyricsAlign',

@@ -21,6 +21,15 @@ export const loadSidecarLrc = async (fileHash: string): Promise<SidecarLrc | nul
   return value === null ? null : sidecarLrcSchema.parse(value);
 };
 
+/** How an analyzed song's lyrics were timed; null when not aligned to lyrics. */
+export type LyricsTiming = 'tj' | 'lrc_sync' | 'ai';
+
+const lyricsTimingSchema = z.enum(['tj', 'lrc_sync', 'ai']).nullable();
+
+export const loadLyricsTiming = async (fileHash: string): Promise<LyricsTiming | null> => {
+  return lyricsTimingSchema.parse(await invoke('lyrics_timing', { fileHash }));
+};
+
 export const searchLrclibLyrics = async (fileHash: string): Promise<LrclibCandidate[]> => {
   return await invoke<LrclibCandidate[]>('search_lrclib_lyrics', { fileHash });
 };

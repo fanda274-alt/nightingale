@@ -8,6 +8,7 @@ import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useProfiles } from '@/features/profiles/queries/use-profiles';
 import { t } from '@/i18n';
 import { Separator } from '@/shared/components/ui/separator';
+import { useConfig } from '@/shared/config/use-config';
 import type { Song } from '@/types/Song';
 
 import type { SongStatusInfo } from '../song/song-status';
@@ -43,6 +44,7 @@ export const ActionsSection = ({
   const { setMode } = useDialog();
   const analysis = useAnalysis();
   const { data: profiles } = useProfiles();
+  const { data: config } = useConfig();
   const hasScores = profiles?.scores.some((score) => score.song_hash === song.file_hash) ?? false;
 
   const onExport = async (): Promise<void> => {
@@ -69,6 +71,7 @@ export const ActionsSection = ({
     status,
     analysisBusy,
     supportsAnalysisActions,
+    tjTiming: config?.tj_timing !== false,
     analysis,
     onEditLyrics: () => setMode({ mode: 'edit-lyrics', song }),
     onChangeLanguage: () => setMode({ mode: 'language', song }),

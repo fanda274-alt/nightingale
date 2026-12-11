@@ -33,8 +33,13 @@ export const reanalyzeFull = async (target: SongTarget): Promise<number> => {
   return await invoke<number>('reanalyze_full', { target });
 };
 
-export const realign = async (target: SongTarget, language?: string): Promise<number> => {
-  return await invoke<number>('realign', { target, language });
+/** Rebuild lyric timing with AI alignment, or from the TJ video with `useTj`. */
+export const realign = async (
+  target: SongTarget,
+  language?: string,
+  useTj = false,
+): Promise<number> => {
+  return await invoke<number>('realign', { target, language, useTj });
 };
 
 export const reanalyzeForceTranscribe = async (target: SongTarget): Promise<number> => {

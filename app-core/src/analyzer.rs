@@ -854,7 +854,7 @@ pub fn reanalyze_full(target: SongTarget) -> Result<usize, String> {
     )
 }
 
-fn realign_one(file_hash: &str, language: Option<String>) -> bool {
+fn realign_one(file_hash: &str, language: Option<String>, use_tj: bool) -> bool {
     if is_usdx_song(file_hash) {
         return false;
     }
@@ -873,6 +873,7 @@ fn realign_one(file_hash: &str, language: Option<String>) -> bool {
     materialize_lyrics_from_transcript(&cache, file_hash);
     let _ = std::fs::remove_file(cache.transcript_path(file_hash));
     cache.delete_transcript_variants(file_hash);
+    crate::song_finder::set_tj_allowed(&cache.path, file_hash, use_tj);
     update_song_analyzed(
         file_hash,
         false,
@@ -885,11 +886,19 @@ fn realign_one(file_hash: &str, language: Option<String>) -> bool {
     true
 }
 
-pub fn realign(target: SongTarget, language: Option<String>) -> Result<usize, String> {
+/// Rebuild the timing of the current lyrics. `use_tj` false means AI
+/// alignment: the song's TJ video stays out of this and later analyses (so a
+/// TJ-timed song can be realigned at all); true times it from the TJ video
+/// again, searching anew when none was found before.
+pub fn realign(
+    target: SongTarget,
+    language: Option<String>,
+    use_tj: bool,
+) -> Result<usize, String> {
     run_for_target(
         target,
         library_db::iter_file_hashes_filtered_realignable,
-        |hash| Ok(realign_one(hash, language.clone())),
+        |hash| Ok(realign_one(hash, language.clone(), use_tj)),
     )
 }
 
@@ -946,8 +955,9 @@ fn reanalyze(file_hash: &str, full: bool) {
         let _ = std::fs::remove_file(cache.transcript_path(file_hash));
         cache.delete_transcript_variants(file_hash);
         let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
-        // Look for a TJ video again: it may have been uploaded since.
-        let _ = std::fs::remove_file(crate::song_finder::tj_none_path(&cache.path, file_hash));
+        // New lyrics may use a TJ video again, and look for one anew: it may
+        // have been uploaded since.
+        crate::song_finder::set_tj_allowed(&cache.path, file_hash, true);
     }
     update_song_analyzed(file_hash, false, None, None, None, None);
     enqueue_one(file_hash);
@@ -1164,10 +1174,15 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     }
 
     // A song whose transcript is already there is skipped by the analyzer,
-    // so it needs no TJ lookup.
+    // so it needs no TJ lookup. Neither does one whose timing the user chose
+    // (realign with AI, align LRC). A lookup that could not run (song finder
+    // busy or offline) is not retried later on its own: re-timing a finished
+    // song is the user's call, with "realign with TJ".
     if lyrics_path.is_some()
         && config.tj_timing()
         && !cache.transcript_path(file_hash).is_file()
+        && crate::song_finder::tj_allowed(&cache.path, file_hash)
+        && crate::song_finder::tj_allowed(&cache.path, initial_hash)
         && let Some(video) = find_tj_video(&song, &local_path, cache, initial_hash, file_hash)
     {
         cmd_json["tj_video"] = serde_json::json!(video.to_string_lossy());
@@ -1230,6 +1245,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     *guard = None;
                 } else {
                     finalize_song(file_hash, cache);
+                    crate::song_finder::discard_tj_video(&cache.path, file_hash);
                 }
                 return;
             }
