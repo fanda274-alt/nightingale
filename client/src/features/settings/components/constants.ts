@@ -71,6 +71,11 @@ export const ALIGN_BACKENDS: SettingsOption[] = [
   },
 ];
 
+export const ON_OFF_OPTIONS: { value: boolean; label: TranslationKey }[] = [
+  { value: false, label: 'common.states.off' },
+  { value: true, label: 'common.states.on' },
+];
+
 export const MODELS = ['large-v3', 'large-v3-turbo', 'medium', 'small', 'base', 'tiny'];
 
 export const PLAYBACK_MODES: SettingsOption[] = [
@@ -116,6 +121,7 @@ export const DEFAULTS = {
   combine_multi_channel: true,
   multiplayer_combine_multi_channel: true,
   auto_analyze: false,
+  tj_timing: true,
   master_volume: 1,
   last_background: { kind: 'built_in_shader', id: 'plasma' },
   playback_mode: 'classic',
@@ -138,6 +144,7 @@ export const DEFAULTS = {
   | 'combine_multi_channel'
   | 'multiplayer_combine_multi_channel'
   | 'auto_analyze'
+  | 'tj_timing'
   | 'master_volume'
   | 'last_background'
   | 'playback_mode'
@@ -195,8 +202,9 @@ export function getAnalysisNav(isParakeet: boolean) {
         beamSize: -1,
         alignBackend: 3,
         autoAnalyze: 4,
-        vocalThreshold: 5,
-        batchSize: 6,
+        tjTiming: 5,
+        vocalThreshold: 6,
+        batchSize: 7,
       }
     : {
         separator: 1,
@@ -205,8 +213,9 @@ export function getAnalysisNav(isParakeet: boolean) {
         beamSize: 4,
         alignBackend: 5,
         autoAnalyze: 6,
-        vocalThreshold: 7,
-        batchSize: 8,
+        tjTiming: 7,
+        vocalThreshold: 8,
+        batchSize: 9,
       };
 }
 
@@ -228,6 +237,6 @@ export function getSettingsStops(
   }
 
   return isParakeet
-    ? [tabs, 1, 1, 1, 2, 1, NUMBER_PICKER_SIZE, 2]
-    : [tabs, 1, 1, 1, NUMBER_PICKER_SIZE, 1, 2, 1, NUMBER_PICKER_SIZE, 2];
+    ? [tabs, 1, 1, 1, 2, 2, 1, NUMBER_PICKER_SIZE, 2]
+    : [tabs, 1, 1, 1, NUMBER_PICKER_SIZE, 1, 2, 2, 1, NUMBER_PICKER_SIZE, 2];
 }

@@ -826,6 +826,8 @@ fn reanalyze(file_hash: &str, full: bool) {
         let _ = std::fs::remove_file(cache.transcript_path(file_hash));
         cache.delete_transcript_variants(file_hash);
         let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
+        // Look for a TJ video again: it may have been uploaded since.
+        let _ = std::fs::remove_file(crate::song_finder::tj_none_path(&cache.path, file_hash));
     }
     update_song_analyzed(file_hash, false, None, None, None, None);
     enqueue_one(file_hash);
@@ -1041,6 +1043,16 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         cmd_json["language"] = serde_json::json!(lang);
     }
 
+    // A song whose transcript is already there is skipped by the analyzer,
+    // so it needs no TJ lookup.
+    if lyrics_path.is_some()
+        && config.tj_timing()
+        && !cache.transcript_path(file_hash).is_file()
+        && let Some(video) = find_tj_video(&song, &local_path, cache, initial_hash, file_hash)
+    {
+        cmd_json["tj_video"] = serde_json::json!(video.to_string_lossy());
+    }
+
     if discard_cancelled_job(initial_hash, file_hash) {
         return;
     }
@@ -1149,6 +1161,35 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
             }
         }
     }
+}
+
+/// True once the job was cancelled; unlike `take_cancelled` it leaves the
+/// mark for `discard_cancelled_job` to clean up.
+fn is_cancelled(initial_hash: &str, file_hash: &str) -> bool {
+    let state = lock_unpoisoned(&ANALYZER);
+    state.cancelled.contains(initial_hash) || state.cancelled.contains(file_hash)
+}
+
+/// The song's TJ노래방 karaoke video for timing its lyrics, found (and
+/// downloaded into the cache) by the song finder. Any problem only means the
+/// song is analyzed without it; a cancel stops the search early.
+fn find_tj_video(
+    song: &Song,
+    local_path: &Path,
+    cache: &CacheDir,
+    initial_hash: &str,
+    file_hash: &str,
+) -> Option<PathBuf> {
+    let tj_song = crate::song_finder::TjSong {
+        title: &song.title,
+        artist: &song.artist,
+        album: &song.album,
+        duration_secs: song.duration_secs,
+        is_video: song.is_video,
+        media_path: local_path,
+    };
+    let should_stop = || is_cancelled(initial_hash, file_hash);
+    crate::song_finder::tj_video_for_song(&tj_song, &cache.path, file_hash, &should_stop)
 }
 
 /// Mark the request as a retry after running out of memory (or crashing), so

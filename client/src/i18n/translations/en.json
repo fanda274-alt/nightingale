@@ -519,6 +519,8 @@
   "settings.asrEngine": "ASR Engine",
   "settings.autoAnalyze": "Auto-analyze",
   "settings.automaticallyQueueEveryUnanalyzedSongDescription": "Automatically queue every unanalyzed song after scans finish",
+  "settings.tjTiming": "Time lyrics from TJ karaoke videos",
+  "settings.tjTimingHint": "For songs with lyrics, find the song's TJ karaoke video on YouTube and read the lyric timing from it. Uses AI alignment when no video is found.",
   "settings.backgroundAddForm.chooseFile": "Choose file",
   "settings.backgroundAddForm.file": "File",
   "settings.backgroundAddForm.httpsLink": "HTTPS link",

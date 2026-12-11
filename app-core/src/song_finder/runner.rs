@@ -4,9 +4,11 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Condvar, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tracing::info;
@@ -34,6 +36,23 @@ pub(crate) trait FinderRunner: Send + Sync {
         on_progress: &mut dyn FnMut(Option<f32>),
     ) -> Result<DownloadedFile, JobError>;
     fn recognize(&self, pcm16k_le: &[u8]) -> Result<String, JobError>;
+    /// Finds the TJ노래방 karaoke video of a song and saves it to `out`, for
+    /// reading the lyric timing from its picture. `should_stop` is polled
+    /// while it runs; returning `true` stops the search or download.
+    fn tj_video(
+        &self,
+        title: &str,
+        artist: &str,
+        duration_secs: Option<f64>,
+        out: &Path,
+        should_stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<DownloadedFile, JobError> {
+        let _ = (title, artist, duration_secs, out, should_stop);
+        Err(JobError::new(
+            "not_ready",
+            "this runner cannot look up TJ videos",
+        ))
+    }
 }
 
 fn normalized(text: &str) -> String {
@@ -195,6 +214,16 @@ pub(super) fn env_read() -> RwLockReadGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// `None` while the environment is being upgraded, for work that would
+/// rather be skipped than wait for it.
+pub(super) fn try_env_read() -> Option<RwLockReadGuard<'static, ()>> {
+    match ENV_LOCK.try_read() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 /// `None` while a search or download is running; the caller skips its work
 /// rather than make new searches wait behind it.
 pub(super) fn try_env_write() -> Option<RwLockWriteGuard<'static, ()>> {
@@ -255,7 +284,7 @@ fn kill_tree(pid: u32) {
 fn kill_tree(pid: u32) {
     // The child leads its own process group, so this reaches yt-dlp and
     // ffmpeg too.
-    let result = std::process::Command::new("kill")
+    let result = Command::new("kill")
         .args(["-KILL", "--", &format!("-{pid}")])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -263,6 +292,147 @@ fn kill_tree(pid: u32) {
     if let Err(error) = result {
         tracing::warn!("[song-finder] could not stop process {pid}: {error}");
     }
+}
+
+/// Limits on one run of the script; the default is none of them.
+#[derive(Default)]
+pub(crate) struct RunLimits<'a> {
+    /// The process (and everything it started) is stopped after this long,
+    /// with error code `timeout`.
+    pub(crate) deadline: Option<Duration>,
+    /// Polled while the process runs; `true` stops it with error code
+    /// `cancelled`.
+    pub(crate) should_stop: Option<&'a (dyn Fn() -> bool + Sync)>,
+    /// Fail with `env_busy` instead of waiting while the environment is
+    /// being upgraded.
+    pub(crate) skip_if_env_busy: bool,
+}
+
+const WATCHDOG_POLL: Duration = Duration::from_millis(250);
+const STOPPED_NONE: u8 = 0;
+const STOPPED_DEADLINE: u8 = 1;
+const STOPPED_ASKED: u8 = 2;
+
+/// Stops process `pid` when `limits` say so, until `reaped` turns true. The
+/// main thread sets `reaped` (under its lock) before it waits for the
+/// process, so a kill never reaches a reused process id.
+fn watchdog(pid: u32, limits: &RunLimits<'_>, reaped: &(Mutex<bool>, Condvar), stopped: &AtomicU8) {
+    let started = Instant::now();
+    let (lock, wake) = reaped;
+    let mut done = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    loop {
+        if *done {
+            return;
+        }
+        let reason = if limits
+            .deadline
+            .is_some_and(|limit| started.elapsed() >= limit)
+        {
+            STOPPED_DEADLINE
+        } else if limits.should_stop.is_some_and(|stop| stop()) {
+            STOPPED_ASKED
+        } else {
+            STOPPED_NONE
+        };
+        if reason != STOPPED_NONE {
+            stopped.store(reason, Ordering::SeqCst);
+            kill_tree(pid);
+            return;
+        }
+        done = wake
+            .wait_timeout(done, WATCHDOG_POLL)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    }
+}
+
+/// Starts `command` and reads its JSON-line events: progress goes to
+/// `on_progress`, the last result/done/error event is returned.
+fn run_command(
+    mut command: Command,
+    failure_code: &str,
+    on_progress: &mut dyn FnMut(Option<f32>),
+    limits: &RunLimits<'_>,
+) -> Result<RunnerEvent, JobError> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    // Checked under the same lock `shut_down` takes, so no process
+    // starts after the app has begun closing.
+    let mut child = {
+        let mut running = running();
+        if shutting_down() {
+            return Err(JobError::new("cancelled", "the app is closing"));
+        }
+        let child = command
+            .spawn()
+            .map_err(|e| JobError::new("not_ready", format!("failed to start Python: {e}")))?;
+        running.push((child.id(), current_job()));
+        child
+    };
+    let pid = child.id();
+
+    let stderr_logger = child.stderr.take().map(|stderr| {
+        std::thread::spawn(move || {
+            for line in read_lines(stderr) {
+                info!("[song-finder py] {line}");
+            }
+        })
+    });
+
+    let reaped = (Mutex::new(false), Condvar::new());
+    let stopped = AtomicU8::new(STOPPED_NONE);
+    let watched = limits.deadline.is_some() || limits.should_stop.is_some();
+    let mut terminal = None;
+    let status = std::thread::scope(|scope| {
+        if watched {
+            scope.spawn(|| watchdog(pid, limits, &reaped, &stopped));
+        }
+        if let Some(stdout) = child.stdout.take() {
+            for line in read_lines(stdout) {
+                match parse_event_line(&line) {
+                    Some(RunnerEvent::Progress(percent)) => on_progress(percent),
+                    Some(event) => terminal = Some(event),
+                    None => {}
+                }
+            }
+        }
+        {
+            let (lock, wake) = &reaped;
+            *lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            wake.notify_all();
+        }
+        child.wait()
+    });
+    running().retain(|(running_pid, _)| *running_pid != pid);
+    if let Some(handle) = stderr_logger {
+        let _ = handle.join();
+    }
+    match stopped.load(Ordering::SeqCst) {
+        STOPPED_DEADLINE => {
+            let limit = limits.deadline.unwrap_or_default().as_secs();
+            return Err(JobError::new(
+                "timeout",
+                format!("song finder stopped after {limit} s"),
+            ));
+        }
+        STOPPED_ASKED => return Err(JobError::new("cancelled", "the work was cancelled")),
+        _ => {}
+    }
+    terminal.ok_or_else(|| {
+        let detail = match status {
+            Ok(status) => format!("song finder exited without a result ({status})"),
+            Err(e) => format!("song finder did not finish: {e}"),
+        };
+        JobError::new(failure_code, detail)
+    })
 }
 
 impl PythonRunner {
@@ -274,64 +444,30 @@ impl PythonRunner {
         failure_code: &str,
         on_progress: &mut dyn FnMut(Option<f32>),
     ) -> Result<RunnerEvent, JobError> {
+        self.run_limited(args, failure_code, on_progress, &RunLimits::default())
+    }
+
+    fn run_limited(
+        &self,
+        args: &[OsString],
+        failure_code: &str,
+        on_progress: &mut dyn FnMut(Option<f32>),
+        limits: &RunLimits<'_>,
+    ) -> Result<RunnerEvent, JobError> {
         let script = ensure_script().map_err(|e| JobError::new("not_ready", e))?;
-        let _env = env_read();
+        let _env = if limits.skip_if_env_busy {
+            try_env_read()
+                .ok_or_else(|| JobError::new("env_busy", "the song finder is being updated"))?
+        } else {
+            env_read()
+        };
         let mut command = silent_command(song_finder_python());
         command
             .arg(script)
             .args(args)
             .env("PYTHONUTF8", "1")
-            .env("PYTHONIOENCODING", "utf-8")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        // Checked under the same lock `shut_down` takes, so no process
-        // starts after the app has begun closing.
-        let mut child = {
-            let mut running = running();
-            if shutting_down() {
-                return Err(JobError::new("cancelled", "the app is closing"));
-            }
-            let child = command
-                .spawn()
-                .map_err(|e| JobError::new("not_ready", format!("failed to start Python: {e}")))?;
-            running.push((child.id(), current_job()));
-            child
-        };
-        let pid = child.id();
-
-        let stderr_logger = child.stderr.take().map(|stderr| {
-            std::thread::spawn(move || {
-                for line in read_lines(stderr) {
-                    info!("[song-finder py] {line}");
-                }
-            })
-        });
-
-        let mut terminal = None;
-        if let Some(stdout) = child.stdout.take() {
-            for line in read_lines(stdout) {
-                match parse_event_line(&line) {
-                    Some(RunnerEvent::Progress(percent)) => on_progress(percent),
-                    Some(event) => terminal = Some(event),
-                    None => {}
-                }
-            }
-        }
-        let status = child.wait();
-        running().retain(|(running_pid, _)| *running_pid != pid);
-        if let Some(handle) = stderr_logger {
-            let _ = handle.join();
-        }
-        terminal.ok_or_else(|| {
-            let detail = match status {
-                Ok(status) => format!("song finder exited without a result ({status})"),
-                Err(e) => format!("song finder did not finish: {e}"),
-            };
-            JobError::new(failure_code, detail)
-        })
+            .env("PYTHONIOENCODING", "utf-8");
+        run_command(command, failure_code, on_progress, limits)
     }
 }
 
@@ -413,5 +549,138 @@ impl FinderRunner for PythonRunner {
             RunnerEvent::Text(text) => Ok(text),
             other => Err(unexpected(other, "voice_failed")),
         }
+    }
+
+    fn tj_video(
+        &self,
+        title: &str,
+        artist: &str,
+        duration_secs: Option<f64>,
+        out: &Path,
+        should_stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<DownloadedFile, JobError> {
+        let mut args: Vec<OsString> = vec![
+            "tj".into(),
+            option("--title", title),
+            option("--artist", artist),
+            option("--out", out),
+            option("--ffmpeg", ffmpeg_path()),
+        ];
+        if let Some(duration) = duration_secs {
+            args.push(option("--duration", format!("{duration:.1}")));
+        }
+        let limits = RunLimits {
+            deadline: Some(TJ_VIDEO_DEADLINE),
+            should_stop: Some(should_stop),
+            skip_if_env_busy: true,
+        };
+        match self.run_limited(&args, "download_failed", &mut |_| {}, &limits)? {
+            RunnerEvent::Done(file) => Ok(file),
+            other => Err(unexpected(other, "download_failed")),
+        }
+    }
+}
+
+/// Time for the TJ search (up to two queries) and the small video download
+/// over slow Wi-Fi; past it analysis goes on without the video.
+const TJ_VIDEO_DEADLINE: Duration = Duration::from_secs(180);
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use super::{DownloadedFile, RunLimits, RunnerEvent, run_command};
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    const DONE: &str = r#"{"event":"done","path":"/tmp/x_tj.mp4","videoId":"abcdefghijk","title":"좋은 날","artist":"아이유","duration":233.0,"score":91}"#;
+
+    #[test]
+    fn a_finished_run_returns_its_last_event_and_progress() {
+        let mut seen = Vec::new();
+        let script = format!(
+            "echo '{{\"event\":\"progress\",\"stage\":\"downloading\",\"percent\":42.0}}'; echo '{DONE}'"
+        );
+        let limits = RunLimits {
+            deadline: Some(Duration::from_secs(30)),
+            ..RunLimits::default()
+        };
+        let event = run_command(
+            shell(&script),
+            "download_failed",
+            &mut |p| seen.push(p),
+            &limits,
+        )
+        .expect("done event");
+        assert_eq!(seen, [Some(42.0)]);
+        assert_eq!(
+            event,
+            RunnerEvent::Done(DownloadedFile {
+                path: "/tmp/x_tj.mp4".into(),
+                artist: "아이유".to_string(),
+                title: "좋은 날".to_string(),
+                video_id: "abcdefghijk".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn the_deadline_stops_a_hanging_run_and_its_children() {
+        let started = Instant::now();
+        let limits = RunLimits {
+            deadline: Some(Duration::from_millis(300)),
+            ..RunLimits::default()
+        };
+        // The inner sleep is a grandchild holding stdout open: only killing
+        // the whole tree ends the read.
+        let error = run_command(
+            shell("sleep 30 & sleep 30"),
+            "download_failed",
+            &mut |_| {},
+            &limits,
+        )
+        .expect_err("timed out");
+        assert_eq!(error.code, "timeout");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn should_stop_cancels_a_run() {
+        let stop = AtomicBool::new(false);
+        let should_stop = || stop.load(Ordering::SeqCst);
+        let limits = RunLimits {
+            should_stop: Some(&should_stop),
+            ..RunLimits::default()
+        };
+        let started = Instant::now();
+        let error = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                stop.store(true, Ordering::SeqCst);
+            });
+            run_command(shell("sleep 30"), "download_failed", &mut |_| {}, &limits)
+        })
+        .expect_err("cancelled");
+        assert_eq!(error.code, "cancelled");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn an_error_event_is_returned_as_the_last_event() {
+        let script = r#"echo '{"event":"error","code":"tj_not_found","message":"none"}'; exit 1"#;
+        let event = run_command(
+            shell(script),
+            "download_failed",
+            &mut |_| {},
+            &RunLimits::default(),
+        )
+        .expect("error event");
+        assert!(matches!(event, RunnerEvent::Error(error) if error.code == "tj_not_found"));
     }
 }

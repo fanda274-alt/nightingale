@@ -1,0 +1,417 @@
+//! Finds the TJ노래방 karaoke video of a song before analysis, so the analyzer
+//! can read the lyric timing from the colour wipe in its picture.
+//!
+//! Nothing here may hold analysis back: every problem is logged and the song
+//! is analyzed without the video (the analyzer then aligns the lyrics with
+//! its speech model as before).
+
+use std::path::{Path, PathBuf};
+
+use tracing::{info, warn};
+
+use super::runner::{FinderRunner, PythonRunner};
+
+/// Album tag the song finder writes on TJ노래방 downloads.
+const TJ_ALBUM: &str = "TJ노래방";
+
+/// What the analyzer knows about the song it is about to analyze.
+pub(crate) struct TjSong<'a> {
+    pub(crate) title: &'a str,
+    pub(crate) artist: &'a str,
+    pub(crate) album: &'a str,
+    pub(crate) duration_secs: f64,
+    pub(crate) is_video: bool,
+    /// The song's own media file.
+    pub(crate) media_path: &'a Path,
+}
+
+/// The cached TJ video of song `hash`.
+pub(crate) fn tj_video_path(cache_dir: &Path, hash: &str) -> PathBuf {
+    cache_dir.join(format!("{hash}_tj.mp4"))
+}
+
+/// Left when TJ노래방 has no video of the song, so the search is not repeated
+/// on every analysis. It holds the title and artist that were looked up: a
+/// song whose tags changed is searched again.
+pub(crate) fn tj_none_path(cache_dir: &Path, hash: &str) -> PathBuf {
+    cache_dir.join(format!("{hash}_tj.none"))
+}
+
+/// Every TJ file kept for song `hash`, for cache cleanup.
+pub(crate) fn tj_cache_files(cache_dir: &Path, hash: &str) -> [PathBuf; 3] {
+    [
+        tj_video_path(cache_dir, hash),
+        cache_dir.join(format!("{hash}_tj.mp4.part")),
+        tj_none_path(cache_dir, hash),
+    ]
+}
+
+fn none_marker_text(song: &TjSong<'_>) -> String {
+    format!("{}\n{}\n", song.artist.trim(), song.title.trim())
+}
+
+/// A song downloaded from TJ노래방 is its own TJ video.
+fn is_tj_download(song: &TjSong<'_>) -> bool {
+    song.is_video && song.album.trim() == TJ_ALBUM
+}
+
+/// The TJ video to time the lyrics of `song` (cache key `hash`) with, or
+/// `None` to analyze without one. Downloads it into `cache_dir` when needed;
+/// `should_stop` is polled meanwhile so a cancelled analysis stops waiting.
+pub(crate) fn tj_video_for_song(
+    song: &TjSong<'_>,
+    cache_dir: &Path,
+    hash: &str,
+    should_stop: &(dyn Fn() -> bool + Sync),
+) -> Option<PathBuf> {
+    find_tj_video(
+        song,
+        cache_dir,
+        hash,
+        &PythonRunner,
+        super::env_ready(),
+        should_stop,
+    )
+}
+
+fn find_tj_video(
+    song: &TjSong<'_>,
+    cache_dir: &Path,
+    hash: &str,
+    runner: &dyn FinderRunner,
+    env_ready: bool,
+    should_stop: &(dyn Fn() -> bool + Sync),
+) -> Option<PathBuf> {
+    if is_tj_download(song) && song.media_path.is_file() {
+        info!("[tj] The song is a TJ노래방 video; timing the lyrics from its own picture");
+        return Some(song.media_path.to_path_buf());
+    }
+    let out = tj_video_path(cache_dir, hash);
+    if out.is_file() {
+        info!("[tj] Using the cached TJ video {}", out.display());
+        return Some(out);
+    }
+    let none_path = tj_none_path(cache_dir, hash);
+    if std::fs::read_to_string(&none_path).is_ok_and(|text| text == none_marker_text(song)) {
+        info!("[tj] TJ노래방 had no video of this song before; not searching again");
+        return None;
+    }
+    if song.title.trim().is_empty() {
+        return None;
+    }
+    if !env_ready {
+        info!("[tj] The song finder is not prepared; analyzing without a TJ video");
+        return None;
+    }
+    let duration =
+        (song.duration_secs.is_finite() && song.duration_secs > 0.0).then_some(song.duration_secs);
+    info!(
+        "[tj] Looking for the TJ노래방 video of \"{}\" by \"{}\"",
+        song.title, song.artist
+    );
+    match runner.tj_video(song.title, song.artist, duration, &out, should_stop) {
+        Ok(file) => {
+            // The script saves to `out`; take the path it reports only if
+            // the file is really there.
+            let found = [file.path, out].into_iter().find(|path| path.is_file());
+            match &found {
+                Some(path) => {
+                    let _ = std::fs::remove_file(&none_path);
+                    info!(
+                        "[tj] Found \"{}\" ({}) at {}",
+                        file.title,
+                        file.video_id,
+                        path.display()
+                    );
+                }
+                None => warn!("[tj] The TJ video download left no file"),
+            }
+            found
+        }
+        Err(error) if error.code == "tj_not_found" => {
+            info!("[tj] No TJ노래방 video: {}", error.message);
+            if let Err(write_error) = std::fs::write(&none_path, none_marker_text(song)) {
+                warn!("[tj] Could not remember the missing TJ video: {write_error}");
+            }
+            None
+        }
+        Err(error) => {
+            // Network trouble, a timeout or a cancel: try again next time.
+            warn!(
+                "[tj] Analyzing without a TJ video ({}): {}",
+                error.code, error.message
+            );
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use super::super::runner::{DownloadedFile, FinderRunner};
+    use super::super::types::{DownloadMode, JobError, SongFinderCandidate};
+    use super::{TjSong, find_tj_video, tj_cache_files, tj_none_path, tj_video_path};
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct Call {
+        title: String,
+        artist: String,
+        duration: Option<f64>,
+        out: PathBuf,
+    }
+
+    /// Answers `tj_video` with `answer`, writing the file first when the
+    /// answer is a download.
+    struct MockRunner {
+        answer: Result<(), JobError>,
+        write_file: bool,
+        calls: Mutex<Vec<Call>>,
+    }
+
+    impl MockRunner {
+        fn new(answer: Result<(), JobError>) -> Self {
+            Self {
+                answer,
+                write_file: true,
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<Call> {
+            self.calls.lock().expect("calls lock").clone()
+        }
+    }
+
+    impl FinderRunner for MockRunner {
+        fn search(
+            &self,
+            _query: &str,
+            _mode: DownloadMode,
+        ) -> Result<Vec<SongFinderCandidate>, JobError> {
+            Err(JobError::new("search_failed", "not in this test"))
+        }
+
+        fn download(
+            &self,
+            _url: &str,
+            _mode: DownloadMode,
+            _folder: &Path,
+            _on_progress: &mut dyn FnMut(Option<f32>),
+        ) -> Result<DownloadedFile, JobError> {
+            Err(JobError::new("download_failed", "not in this test"))
+        }
+
+        fn recognize(&self, _pcm16k_le: &[u8]) -> Result<String, JobError> {
+            Err(JobError::new("voice_failed", "not in this test"))
+        }
+
+        fn tj_video(
+            &self,
+            title: &str,
+            artist: &str,
+            duration_secs: Option<f64>,
+            out: &Path,
+            _should_stop: &(dyn Fn() -> bool + Sync),
+        ) -> Result<DownloadedFile, JobError> {
+            self.calls.lock().expect("calls lock").push(Call {
+                title: title.to_string(),
+                artist: artist.to_string(),
+                duration: duration_secs,
+                out: out.to_path_buf(),
+            });
+            self.answer.clone()?;
+            if self.write_file {
+                std::fs::write(out, b"video").expect("write video");
+            }
+            Ok(DownloadedFile {
+                path: out.to_path_buf(),
+                artist: artist.to_string(),
+                title: title.to_string(),
+                video_id: "abcdefghijk".to_string(),
+            })
+        }
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nightingale-tj-test-{name}-{}-{:08x}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const HASH: &str = "abc123";
+
+    fn song(media_path: &Path) -> TjSong<'_> {
+        TjSong {
+            title: "좋은 날",
+            artist: "아이유",
+            album: "Real",
+            duration_secs: 233.4,
+            is_video: false,
+            media_path,
+        }
+    }
+
+    fn never() -> bool {
+        false
+    }
+
+    #[test]
+    fn downloads_into_the_cache_and_passes_the_song_details() {
+        let dir = TempDir::new("download");
+        let media = dir.0.join("song.mp3");
+        let runner = MockRunner::new(Ok(()));
+        let found = find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never);
+        let out = tj_video_path(&dir.0, HASH);
+        assert_eq!(found, Some(out.clone()));
+        assert_eq!(
+            runner.calls(),
+            vec![Call {
+                title: "좋은 날".to_string(),
+                artist: "아이유".to_string(),
+                duration: Some(233.4),
+                out,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_cached_video_is_used_without_searching() {
+        let dir = TempDir::new("cached");
+        let media = dir.0.join("song.mp3");
+        let out = tj_video_path(&dir.0, HASH);
+        std::fs::write(&out, b"video").expect("write");
+        let runner = MockRunner::new(Ok(()));
+        let found = find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never);
+        assert_eq!(found, Some(out));
+        assert!(runner.calls().is_empty());
+    }
+
+    #[test]
+    fn a_tj_download_is_its_own_video() {
+        let dir = TempDir::new("own");
+        let media = dir.0.join("tj.mp4");
+        std::fs::write(&media, b"video").expect("write");
+        let mut tj_song = song(&media);
+        tj_song.album = "TJ노래방";
+        tj_song.is_video = true;
+        let runner = MockRunner::new(Ok(()));
+        let found = find_tj_video(&tj_song, &dir.0, HASH, &runner, false, &never);
+        assert_eq!(found, Some(media));
+        assert!(runner.calls().is_empty());
+    }
+
+    #[test]
+    fn not_found_is_remembered_until_the_tags_change() {
+        let dir = TempDir::new("none");
+        let media = dir.0.join("song.mp3");
+        let runner = MockRunner::new(Err(JobError::new("tj_not_found", "nothing")));
+        assert_eq!(
+            find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never),
+            None
+        );
+        assert!(tj_none_path(&dir.0, HASH).is_file());
+        assert_eq!(
+            find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never),
+            None
+        );
+        assert_eq!(runner.calls().len(), 1, "the search is not repeated");
+
+        let mut retitled = song(&media);
+        retitled.title = "좋은 날 (Good Day)";
+        let _ = find_tj_video(&retitled, &dir.0, HASH, &runner, true, &never);
+        assert_eq!(runner.calls().len(), 2, "new tags search again");
+    }
+
+    #[test]
+    fn network_trouble_is_not_remembered() {
+        for code in [
+            "network",
+            "rate_limited",
+            "timeout",
+            "cancelled",
+            "env_busy",
+        ] {
+            let dir = TempDir::new(code);
+            let media = dir.0.join("song.mp3");
+            let runner = MockRunner::new(Err(JobError::new(code, "offline")));
+            assert_eq!(
+                find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never),
+                None
+            );
+            assert!(!tj_none_path(&dir.0, HASH).exists(), "{code}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_searched_while_the_song_finder_is_not_ready() {
+        let dir = TempDir::new("notready");
+        let media = dir.0.join("song.mp3");
+        let runner = MockRunner::new(Ok(()));
+        assert_eq!(
+            find_tj_video(&song(&media), &dir.0, HASH, &runner, false, &never),
+            None
+        );
+        assert!(runner.calls().is_empty());
+    }
+
+    #[test]
+    fn a_song_without_title_or_length_is_handled() {
+        let dir = TempDir::new("blank");
+        let media = dir.0.join("song.mp3");
+        let runner = MockRunner::new(Ok(()));
+        let mut untitled = song(&media);
+        untitled.title = "  ";
+        assert_eq!(
+            find_tj_video(&untitled, &dir.0, HASH, &runner, true, &never),
+            None
+        );
+        assert!(runner.calls().is_empty());
+
+        let mut unknown_length = song(&media);
+        unknown_length.duration_secs = f64::NAN;
+        let _ = find_tj_video(&unknown_length, &dir.0, HASH, &runner, true, &never);
+        assert_eq!(runner.calls()[0].duration, None);
+    }
+
+    #[test]
+    fn a_download_without_a_file_is_not_used() {
+        let dir = TempDir::new("nofile");
+        let media = dir.0.join("song.mp3");
+        let mut runner = MockRunner::new(Ok(()));
+        runner.write_file = false;
+        assert_eq!(
+            find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never),
+            None
+        );
+    }
+
+    #[test]
+    fn cache_files_cover_video_partial_and_marker() {
+        let dir = Path::new("/cache");
+        let names: Vec<String> = tj_cache_files(dir, HASH)
+            .iter()
+            .filter_map(|path| path.file_name()?.to_str().map(str::to_string))
+            .collect();
+        assert_eq!(
+            names,
+            ["abc123_tj.mp4", "abc123_tj.mp4.part", "abc123_tj.none"]
+        );
+    }
+}

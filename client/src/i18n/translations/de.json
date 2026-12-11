@@ -519,6 +519,8 @@
   "settings.asrEngine": "ASR-Engine",
   "settings.autoAnalyze": "Automatisch analysieren",
   "settings.automaticallyQueueEveryUnanalyzedSongDescription": "Nach jedem Scan automatisch alle nicht analysierten Lieder einreihen",
+  "settings.tjTiming": "Liedtext-Timing aus TJ-Karaokevideos",
+  "settings.tjTimingHint": "Bei Liedern mit Liedtext wird das TJ-Karaokevideo auf YouTube gesucht und das Timing daraus gelesen. Ohne Video richtet die KI den Text aus.",
   "settings.backgroundAddForm.chooseFile": "Datei wählen",
   "settings.backgroundAddForm.file": "Datei",
   "settings.backgroundAddForm.httpsLink": "HTTPS-Link",

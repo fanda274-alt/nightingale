@@ -519,6 +519,8 @@
   "settings.asrEngine": "음성 인식 엔진",
   "settings.autoAnalyze": "자동 분석",
   "settings.automaticallyQueueEveryUnanalyzedSongDescription": "스캔이 끝나면 분석 안 된 곡을 모두 자동으로 분석 대기열에 넣어요",
+  "settings.tjTiming": "태진 노래방 영상으로 가사 타이밍 맞추기",
+  "settings.tjTimingHint": "가사가 있는 곡은 유튜브에서 TJ노래방 영상을 찾아 화면 가사가 바뀌는 시점으로 타이밍을 맞춰요. 영상을 못 찾으면 AI 정렬을 써요.",
   "settings.backgroundAddForm.chooseFile": "파일 선택",
   "settings.backgroundAddForm.file": "파일",
   "settings.backgroundAddForm.httpsLink": "HTTPS 링크",

@@ -53,6 +53,11 @@ export type AppConfig = {
   vocal_detection_threshold_pct: number | null;
   auto_analyze: boolean | null;
   /**
+   * When `true` (the default), analysis looks for the song's TJ노래방
+   * karaoke video and times the lyrics from it.
+   */
+  tj_timing: boolean | null;
+  /**
    * When `true`, the results screen starts the next queued song by itself
    * after a short countdown.
    */

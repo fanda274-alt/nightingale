@@ -6,6 +6,7 @@ mod env;
 mod library;
 mod runner;
 mod store;
+mod tj;
 mod types;
 mod worker;
 
@@ -17,6 +18,7 @@ use ts_rs::TS;
 
 pub use env::{EnvState, SongFinderEnv};
 pub use library::{AnalysisState, JobAnalysis, SongFinderFolder};
+pub(crate) use tj::{TjSong, tj_cache_files, tj_none_path, tj_video_for_song};
 pub use types::{
     DownloadMode, JobError, JobOrigin, JobStatus, SongFinderCandidate, SongFinderJob,
     SongFinderSettings,
