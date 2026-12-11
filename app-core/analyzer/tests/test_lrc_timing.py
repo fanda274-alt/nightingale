@@ -146,6 +146,66 @@ class FitLineWindowsTest(unittest.TestCase):
         self.assertEqual(lrc_sync.sung_units("..."), 1)
 
 
+def bar_grid_song(seed=4, bpm=124.0):
+    """A K-pop-like song: one line per bar on a strict bar grid, a repeated
+    chorus, LRC stamps tapped a little after the singer starts."""
+    rng = np.random.default_rng(seed)
+    bar = 240.0 / bpm
+    layout = [0, 8, 4, 8, 4, 0, 8, 4, 8, 4, 4, 0, 8, 4]  # 0 = 4 bars without singing
+    t = 8 * bar
+    windows, texts, sung = [], [], []
+    for n in layout:
+        if n == 0:
+            t += 4 * bar
+            continue
+        for _ in range(n):
+            text = " ".join("".join(rng.choice(list(SYLLABLES), 3)) for _ in range(2))
+            onset = t + rng.uniform(-0.15, 0.1) * bar
+            sung.append((onset, onset + min(0.9 * bar, 6 * rng.uniform(0.2, 0.35))))
+            windows.append(onset + rng.uniform(0.0, 0.4))
+            texts.append(text)
+            t += bar
+    windows = [(s, windows[i + 1] if i + 1 < len(windows) else s + 4.0) for i, s in enumerate(windows)]
+    return bar, windows, texts, sung, t + 2.0
+
+
+class BarGridAmbiguityTest(unittest.TestCase):
+    """The dangerous outcome: an LRC from another cut accepted at a wrong
+    shift (one or two bars off fits a strict bar grid almost as well)."""
+
+    def test_bar_multiple_shifts_are_fitted_or_rejected_never_misplaced(self):
+        bar, windows, texts, sung, duration = bar_grid_song()
+        for k in (-2, -1, 1, 2, 4):
+            with self.subTest(bars=k):
+                shift = k * bar
+                a = activity(sung, duration + 10, shift=shift, noise=0.05)
+                fit = lrc_sync.fit_line_windows(windows, texts, a, HOP, duration + 10)
+                if fit.windows is not None:
+                    # Tapped stamps lag the onsets by ~0.2 s, so the fit lands a bit earlier.
+                    self.assertAlmostEqual(fit.shift, shift - 0.2, delta=0.6)
+
+    @unittest.expectedFailure
+    def test_correct_lrc_on_a_strict_bar_grid_is_accepted(self):
+        # Known false reject (slow whole-song fallback): inside a run of
+        # near-continuous lines a section has no timing structure of its own,
+        # and noise makes a one-bar shift beat the true one by more than
+        # SECTION_GAIN_R. Relaxing it needs care: an extra part longer than
+        # SECTION_SEARCH_SECONDS also shows up as scattered section shifts.
+        bar, windows, texts, sung, duration = bar_grid_song()
+        a = activity(sung, duration + 10, noise=0.05)
+        fit = lrc_sync.fit_line_windows(windows, texts, a, HOP, duration + 10)
+        self.assertIsNotNone(fit.windows, fit.reason)
+
+    def test_extra_bars_in_the_middle_are_rejected(self):
+        bar, windows, texts, sung, duration = bar_grid_song()
+        mid = len(sung) // 2
+        for k in (2, 4, 8):
+            with self.subTest(bars=k):
+                moved = [(s, e) if i < mid else (s + k * bar, e + k * bar) for i, (s, e) in enumerate(sung)]
+                a = activity(moved, duration + 20, noise=0.05)
+                self.assertIsNone(lrc_sync.fit_line_windows(windows, texts, a, HOP, duration + 20).windows)
+
+
 class FitInAlignTest(unittest.TestCase):
     def test_dropped_lines_keep_lines_spans_and_windows_parallel(self):
         windows, texts, sung, duration = make_song()
