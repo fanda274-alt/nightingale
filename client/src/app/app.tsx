@@ -1,17 +1,11 @@
 import './app.css';
 
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router';
 
 import { loadInterfaceLanguage } from '@/bridge/remote-control';
-import { LibraryPage } from '@/features/library/library-page';
-import { MenuLayout } from '@/features/menu/menu';
 import { MenuFocusProvider } from '@/features/menu/providers/menu-focus-context';
-import { Playback } from '@/features/playback/playback';
-import { RemoteQueuePage } from '@/features/remote/remote-queue';
-import { SettingsPage } from '@/features/settings/settings';
-import { SongFinderPage } from '@/features/song-finder/song-finder-page';
 import { syncLanguagePreference, useTranslation } from '@/i18n';
 import { Toaster } from '@/shared/components/ui/sonner';
 import { TooltipProvider } from '@/shared/components/ui/tooltip';
@@ -23,6 +17,33 @@ import { NavInputProvider } from './providers/nav-input-context';
 import { ThemeProvider } from './providers/theme-context';
 
 const queryClient = new QueryClient();
+
+// Screens load on first visit. The playback window then never parses the
+// library, settings or song finder, and the main window never parses the
+// playback screen with three.js and the pitch scoring until a song starts.
+const MenuLayout = lazy(async () => ({
+  default: (await import('@/features/menu/menu')).MenuLayout,
+}));
+const LibraryPage = lazy(async () => ({
+  default: (await import('@/features/library/library-page')).LibraryPage,
+}));
+const Playback = lazy(async () => ({
+  default: (await import('@/features/playback/playback')).Playback,
+}));
+const RemoteQueuePage = lazy(async () => ({
+  default: (await import('@/features/remote/remote-queue')).RemoteQueuePage,
+}));
+const SettingsPage = lazy(async () => ({
+  default: (await import('@/features/settings/settings')).SettingsPage,
+}));
+const SongFinderPage = lazy(async () => ({
+  default: (await import('@/features/song-finder/song-finder-page')).SongFinderPage,
+}));
+
+/** Each lazy screen suspends on its own, so the menu around a screen stays drawn. */
+const Screen = ({ children }: { children: ReactNode }) => (
+  <Suspense fallback={null}>{children}</Suspense>
+);
 
 /**
  * The phone page skips the desktop shell: it has no host config, no window
@@ -36,12 +57,47 @@ const InnerWrapper = () => (
       <BrowserRouter>
         <TauriAppShell>
           <Routes>
-            <Route path="/" element={<MenuLayout />}>
-              <Route index element={<LibraryPage />} />
-              <Route path="settings" element={<SettingsPage />} />
-              <Route path="song-finder" element={<SongFinderPage />} />
+            <Route
+              path="/"
+              element={
+                <Screen>
+                  <MenuLayout />
+                </Screen>
+              }
+            >
+              <Route
+                index
+                element={
+                  <Screen>
+                    <LibraryPage />
+                  </Screen>
+                }
+              />
+              <Route
+                path="settings"
+                element={
+                  <Screen>
+                    <SettingsPage />
+                  </Screen>
+                }
+              />
+              <Route
+                path="song-finder"
+                element={
+                  <Screen>
+                    <SongFinderPage />
+                  </Screen>
+                }
+              />
             </Route>
-            <Route path="/playback" element={<Playback />} />
+            <Route
+              path="/playback"
+              element={
+                <Screen>
+                  <Playback />
+                </Screen>
+              }
+            />
           </Routes>
         </TauriAppShell>
       </BrowserRouter>
@@ -77,7 +133,14 @@ const RemoteShell = () => (
     <TooltipProvider>
       <BrowserRouter>
         <Routes>
-          <Route path="/q" element={<RemoteQueuePage />} />
+          <Route
+            path="/q"
+            element={
+              <Screen>
+                <RemoteQueuePage />
+              </Screen>
+            }
+          />
         </Routes>
       </BrowserRouter>
       <Toaster />
