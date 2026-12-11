@@ -61,6 +61,7 @@ See [Getting Started](https://nightingale.cafe/docs/getting-started.html) for se
 - [Backgrounds](https://nightingale.cafe/docs/backgrounds.html)
 - [Self-hosted web mode](https://nightingale.cafe/docs/self-hosted.html) and [Docker](https://nightingale.cafe/docs/docker.html)
 - [Building from source](https://nightingale.cafe/docs/building.html)
+- [차량 PC(8GB, CPU 전용) 설치·사용 안내 (한국어)](docs/korean-car-pc-guide.md)
 
 ## Architecture
 

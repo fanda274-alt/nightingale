@@ -92,6 +92,23 @@ jobs:
         with:
           tag_name: windows-build-${{ github.run_number }}
           name: Windows build ${{ github.run_number }}
-          body: Korean karaoke build (rhythm scoring, karaoke-style lyrics, Korean menus) from ${{ github.sha }}.
+          body: |
+            Korean karaoke build (rhythm scoring, karaoke-style lyrics, Korean menus) from ${{ github.sha }}.
+
+            차량 PC(8GB·그래픽카드 없음) 설치·사용 안내: docs/korean-car-pc-guide.md
+
+            ## 이번 변경 사항
+            - 태진 영상으로 가사 타이밍: 유튜브에서 TJ노래방 영상을 찾아 화면 가사가 칠해지는 순간으로 단어 타이밍을 맞춰요. 안 맞으면 자동으로 LRC 싱크나 AI 정렬로 넘어가요. 설정에서 끌 수 있어요.
+            - 곡 정보에 타이밍 출처 표시: "가사 타이밍: 태진 영상 / LRC 싱크 / AI 정렬".
+            - 다시 맞추기 두 가지: "타이밍 다시 맞추기"는 AI로, "태진 영상으로 다시 맞추기"는 TJ 영상을 다시 찾아서 맞춰요.
+            - LRC 싱크: 인터넷 가사의 줄 시간을 실제 보컬과 비교해 확인·보정한 뒤 그 범위 안에서만 맞춰 더 정확하고 빨라요.
+            - 8GB·CPU 전용 PC 최적화: 그래픽카드가 없으면 가벼운 분석 설정을 자동으로 넣고, 곡마다 남은 메모리에 맞춰 설정을 골라요(보통 large-v3-turbo 모델 사용).
+            - 메모리 부족 시 자동 재시도: 가장 가벼운 설정으로 한 번 더 시도하고, 그래도 안 되면 알기 쉬운 한국어 메시지를 보여 줘요.
+            - 설치 파일에 WebView2와 Visual C++ 런타임 포함: Windows 10 LTSC에서도 따로 설치할 필요가 없어요.
+            - 첫 실행 준비 개선: 끊겨도 다시 시도하면 이어서 설치하고, 디스크 공간을 미리 확인하며, 실패 원인별로 안내해요. 한글 경로면 C:\Nightingale를 권해요.
+            - 차 안 Wi-Fi 대응: 노래 받기가 끊겨도 알아서 다시 이어 받고, 나중에 다시 눌러도 받던 곳부터 이어 받아요. 영상은 최대 720p로 받아 데이터를 아껴요.
+            - 분석 멈춤 방지: 분석기가 멈추거나 시작하지 못하면 알아서 정리하고, 앱을 닫으면 분석 프로그램도 함께 꺼져요.
+            - 노래 화면 개선: 가사·영상이 실제로 들리는 소리를 따라가고, 짧은 전주 뒤에도 첫 줄 카운트다운이 나오며, 긴 줄은 고르게 나누고 제목·크레딧 줄은 가사에서 빼요. 게임패드·리모컨 좌우로 이전·다음 가사 줄로 이동해요.
+            - 가벼워진 화면: 배경 효과를 낮은 해상도로 그리고 멈춤 중에는 다시 그리지 않아, 내장 그래픽에서 덜 버벅여요.
           files: target/release/bundle/nsis/*-setup.exe
           make_latest: true
