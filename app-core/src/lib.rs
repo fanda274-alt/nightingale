@@ -221,6 +221,14 @@ pub fn startup() -> Result<(), String> {
 
     let cache = CacheDir::new();
 
+    let cache_path = cache.path.clone();
+    std::thread::spawn(move || {
+        let removed = cache::sweep_stale_partial_files(&cache_path, cache::STALE_PARTIAL_AGE);
+        if removed > 0 {
+            tracing::info!("Removed {removed} partial file(s) left by interrupted writes");
+        }
+    });
+
     if let Err(e) = library_db::rewrite_legacy_jellyfin_paths(&cache.path) {
         tracing::warn!("Failed to migrate legacy Jellyfin paths: {e}");
     }
