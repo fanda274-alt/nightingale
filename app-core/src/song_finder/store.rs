@@ -96,6 +96,9 @@ impl SongFinderStore {
         }
     }
 
+    /// Adds a job for a picked result. The same video picked again for the
+    /// same mode while its first job has not finished gives that job's id
+    /// instead of a second job, which would download it again as "(2)".
     pub(crate) fn add_single(
         &mut self,
         query: &str,
@@ -103,6 +106,12 @@ impl SongFinderStore {
         candidate: SongFinderCandidate,
         now_ms: u64,
     ) -> String {
+        if let Some(job) = self
+            .unfinished(mode)
+            .find(|job| job.chosen.as_ref().is_some_and(|c| c.id == candidate.id))
+        {
+            return job.id.clone();
+        }
         let job = new_job(
             query.trim(),
             mode,
@@ -129,6 +138,27 @@ impl SongFinderStore {
             ids.push(job.id.clone());
             self.jobs.push(job);
         }
+        ids
+    }
+
+    /// Jobs of `mode` that are still waiting or running.
+    fn unfinished(&self, mode: DownloadMode) -> impl Iterator<Item = &SongFinderJob> {
+        self.jobs.iter().filter(move |job| {
+            job.mode == mode && (job.status == JobStatus::Pending || is_running(job.status))
+        })
+    }
+
+    /// Videos the library already has, and those another unfinished job of
+    /// `mode` is about to download: a song searched for while its own pick
+    /// still waits in the list counts as one we have, so it is not
+    /// downloaded twice.
+    pub(crate) fn taken_ids(&self, except: &str, mode: DownloadMode) -> Vec<String> {
+        let mut ids = self.downloaded_ids.clone();
+        ids.extend(
+            self.unfinished(mode)
+                .filter(|job| job.id != except)
+                .filter_map(|job| job.chosen.as_ref().map(|chosen| chosen.id.clone())),
+        );
         ids
     }
 
@@ -207,5 +237,64 @@ impl SongFinderStore {
             JobStatus::Done => !job.file_hash.as_deref().is_some_and(is_playable),
             _ => true,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::types::{DownloadMode, JobStatus, SongFinderCandidate, SongFinderStore};
+
+    fn candidate(id: &str) -> SongFinderCandidate {
+        SongFinderCandidate {
+            id: id.to_string(),
+            url: format!("https://www.youtube.com/watch?v={id}"),
+            title: "아이유 - 좋은 날".to_string(),
+            channel: "아이유".to_string(),
+            duration: Some(233.0),
+            views: None,
+            score: 90.0,
+            notes: Vec::new(),
+            artist: "아이유".to_string(),
+            song_title: "좋은 날".to_string(),
+            already_have: false,
+        }
+    }
+
+    #[test]
+    fn the_same_pick_added_twice_gives_one_job() {
+        let mut store = SongFinderStore::default();
+        let first = store.add_single("좋은 날", DownloadMode::Video, candidate("abcdefghijk"), 1);
+        let again = store.add_single("좋은날", DownloadMode::Video, candidate("abcdefghijk"), 2);
+        assert_eq!(first, again);
+        assert_eq!(store.jobs.len(), 1);
+
+        // Another mode is another file; a finished or failed job may be
+        // downloaded again on purpose.
+        store.add_single("좋은 날", DownloadMode::Audio, candidate("abcdefghijk"), 3);
+        assert_eq!(store.jobs.len(), 2);
+        store.jobs[0].status = JobStatus::Failed;
+        let retry = store.add_single("좋은 날", DownloadMode::Video, candidate("abcdefghijk"), 4);
+        assert_ne!(retry, first);
+        assert_eq!(store.jobs.len(), 3);
+    }
+
+    #[test]
+    fn a_video_another_job_will_download_counts_as_taken() {
+        let mut store = SongFinderStore::default();
+        store.downloaded_ids.push("downloaded1".to_string());
+        let batch = store.add_batch("좋은 날", DownloadMode::Video, 1)[0].clone();
+        let single = store.add_single("좋은 날", DownloadMode::Video, candidate("abcdefghijk"), 2);
+        store.add_single("좋은 날", DownloadMode::Audio, candidate("audioonly11"), 3);
+
+        let taken = store.taken_ids(&batch, DownloadMode::Video);
+        assert_eq!(taken, ["downloaded1", "abcdefghijk"]);
+        // A job's own pick is not taken from itself.
+        assert_eq!(
+            store.taken_ids(&single, DownloadMode::Video),
+            ["downloaded1"]
+        );
+        // A pick whose job failed is free again.
+        store.job_mut(&single).expect("job").status = JobStatus::Failed;
+        assert_eq!(store.taken_ids(&batch, DownloadMode::Video), ["downloaded1"]);
     }
 }

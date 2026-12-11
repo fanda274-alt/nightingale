@@ -200,6 +200,12 @@ static RUNNING: Mutex<Vec<(u32, Option<String>)>> = Mutex::new(Vec::new());
 /// Set once the app is closing: no new process starts after that.
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
+/// Jobs removed while the worker was running them. No new process starts
+/// for them: a removal that lands just before the download's process starts
+/// (while it waits for a yt-dlp upgrade, say) found nothing to stop, and the
+/// whole song was downloaded only to be deleted.
+static CANCELLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 thread_local! {
     /// The job the worker thread is running, recorded with each process it starts.
     static CURRENT_JOB: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -210,7 +216,14 @@ pub(super) fn for_job<R>(id: &str, work: impl FnOnce() -> R) -> R {
     CURRENT_JOB.with(|job| *job.borrow_mut() = Some(id.to_string()));
     let result = work();
     CURRENT_JOB.with(|job| *job.borrow_mut() = None);
+    cancelled_jobs().retain(|job| job != id);
     result
+}
+
+fn cancelled_jobs() -> std::sync::MutexGuard<'static, Vec<String>> {
+    CANCELLED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn current_job() -> Option<String> {
@@ -259,11 +272,17 @@ pub(crate) fn shutting_down() -> bool {
 
 /// Stops the processes started for job `id`.
 pub(crate) fn stop_job(id: &str) {
-    let pids: Vec<u32> = running()
-        .iter()
-        .filter(|(_, job)| job.as_deref() == Some(id))
-        .map(|(pid, _)| *pid)
-        .collect();
+    // Under the lock a process is started with, so it either is listed
+    // here or sees the job cancelled and does not start.
+    let pids: Vec<u32> = {
+        let running = running();
+        cancelled_jobs().push(id.to_string());
+        running
+            .iter()
+            .filter(|(_, job)| job.as_deref() == Some(id))
+            .map(|(pid, _)| *pid)
+            .collect()
+    };
     for pid in pids {
         kill_tree(pid);
     }
@@ -407,6 +426,9 @@ fn run_command(
         let mut running = running();
         if shutting_down() {
             return Err(JobError::new("cancelled", "the app is closing"));
+        }
+        if current_job().is_some_and(|job| cancelled_jobs().contains(&job)) {
+            return Err(JobError::new("cancelled", "the job was removed"));
         }
         let child = command
             .spawn()
@@ -866,6 +888,40 @@ mod tests {
         .expect_err("cancelled");
         assert_eq!(error.code, "cancelled");
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_job_removed_before_its_process_starts_starts_none() {
+        let id = format!("removed-{:08x}", rand::random::<u32>());
+        let marker = std::env::temp_dir().join(format!("{id}.started"));
+        let script = format!("touch '{}'; echo '{DONE}'", marker.display());
+        let error = super::for_job(&id, || {
+            // The removal lands while the worker is between marking the job
+            // downloading and starting the download.
+            super::stop_job(&id);
+            run_command(
+                shell(&script),
+                "download_failed",
+                &mut |_| {},
+                &RunLimits::default(),
+            )
+        })
+        .expect_err("cancelled");
+        assert_eq!(error.code, "cancelled");
+        assert!(!marker.exists(), "the download started anyway");
+
+        // The mark ends with the job's run.
+        let event = super::for_job(&id, || {
+            run_command(
+                shell(&script),
+                "download_failed",
+                &mut |_| {},
+                &RunLimits::default(),
+            )
+        })
+        .expect("a later run of the id starts");
+        assert!(matches!(event, RunnerEvent::Done(_)));
+        let _ = std::fs::remove_file(&marker);
     }
 
     #[test]

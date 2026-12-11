@@ -50,15 +50,16 @@ pub(crate) fn persist(store: &SongFinderStore) {
 
 /// Changes one job under the lock; `save` writes the list to disk. A job
 /// that was removed meanwhile is left alone.
-fn update_job(save: bool, id: &str, change: impl FnOnce(&mut SongFinderJob)) {
+fn update_job(save: bool, id: &str, change: impl FnOnce(&mut SongFinderJob)) -> bool {
     let mut store = lock_store();
     let Some(job) = store.job_mut(id) else {
-        return;
+        return false;
     };
     change(job);
     if save {
         persist(&store);
     }
+    true
 }
 
 fn set_status(id: &str, status: JobStatus) {
@@ -126,15 +127,17 @@ fn download(
     runner: &dyn FinderRunner,
     folder: &Path,
 ) -> Result<DownloadedFile, JobError> {
-    if !job_exists(id) {
-        return Err(cancelled());
-    }
-    update_job(true, id, |job| {
+    // Checked and marked under one lock: a removal either comes first or
+    // sees the job downloading and stops it.
+    let started = update_job(true, id, |job| {
         job.chosen = Some(candidate.clone());
         job.status = JobStatus::Downloading;
         job.progress = None;
         job.music_video_missing = download_mode != requested;
     });
+    if !started {
+        return Err(cancelled());
+    }
     runner.download(&candidate.url, download_mode, folder, &mut |percent| {
         update_job(false, id, |job| job.progress = percent);
     })
@@ -143,14 +146,16 @@ fn download(
 /// The best audio upload of the song other than `failed`, for when its music
 /// video cannot be downloaded.
 fn audio_fallback(
+    id: &str,
     query: &str,
+    mode: DownloadMode,
     failed: &SongFinderCandidate,
     runner: &dyn FinderRunner,
     lib: &dyn LibraryOps,
 ) -> Result<Option<SongFinderCandidate>, JobError> {
     let length = super::song_length::typed_song_length(query);
     let mut candidates = runner.search(query, DownloadMode::Audio, length)?;
-    let downloaded_ids = lock_store().downloaded_ids.clone();
+    let downloaded_ids = lock_store().taken_ids(id, mode);
     mark_already_have(&mut candidates, &lib.keys(false), &downloaded_ids);
     Ok(candidates
         .into_iter()
@@ -200,7 +205,7 @@ fn run_job(
             set_status(id, JobStatus::Searching);
             let song_length = || super::song_length::typed_song_length(&query);
             let (mut candidates, _) = search_for_mode(runner, &query, mode, &song_length)?;
-            let downloaded_ids = lock_store().downloaded_ids.clone();
+            let downloaded_ids = lock_store().taken_ids(id, mode);
             let keys = lib.keys(mode == DownloadMode::Karaoke);
             mark_already_have(&mut candidates, &keys, &downloaded_ids);
             let top = candidates
@@ -229,7 +234,7 @@ fn run_job(
                 && download_mode == DownloadMode::Video
                 && UNDOWNLOADABLE_VIDEO.contains(&error.code.as_str()) =>
         {
-            let Some(fallback) = audio_fallback(&query, &chosen, runner, lib)? else {
+            let Some(fallback) = audio_fallback(id, &query, mode, &chosen, runner, lib)? else {
                 return Err(error);
             };
             if !force && fallback.already_have {
@@ -343,10 +348,12 @@ pub(crate) fn ensure_worker() {
             while let Some((id, folder)) = next_job() {
                 match folder {
                     Ok(folder) => process_job_guarded(&id, &folder),
-                    Err(message) => update_job(true, &id, |job| {
-                        job.status = JobStatus::Failed;
-                        job.error = Some(JobError::new("folder", message));
-                    }),
+                    Err(message) => {
+                        update_job(true, &id, |job| {
+                            job.status = JobStatus::Failed;
+                            job.error = Some(JobError::new("folder", message));
+                        });
+                    }
                 }
             }
             WORKER_RUNNING.store(false, Ordering::SeqCst);
