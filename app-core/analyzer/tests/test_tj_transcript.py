@@ -1,0 +1,294 @@
+"""Tests for using TJ karaoke video timing in the analysis pipeline.
+
+``tj_timing.time_lyrics`` is mocked; the speech/GPU modules are stubbed so
+only numpy is needed.
+"""
+
+import json
+import math
+import os
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+
+def _noop(*_a, **_kw):
+    return None
+
+
+# Heavy modules the pipeline imports: stub them (or fill in names another
+# test's stub left as None).
+for _name, _attrs in {
+    "gpu": {"gpu_model": _noop, "hard_free_gpu": _noop, "log_vram": _noop},
+    "language": {"detect_language_multiwindow": _noop},
+    "whisper_compat": {
+        n: _noop for n in (
+            "progress", "align_device_for", "compute_type_for", "align_with_fallback",
+            "get_align_backend", "load_whisper_model",
+        )
+    },
+    "key_detect": {"detect_key": _noop},
+    "stems": {"separate_stems": _noop, "separate_stems_uvr": _noop},
+    "transcribe": {"transcribe_vocals": _noop},
+}.items():
+    _module = sys.modules.get(_name)
+    if _module is None:
+        _module = types.ModuleType(_name)
+        sys.modules[_name] = _module
+    for _attr, _value in _attrs.items():
+        if getattr(_module, _attr, None) is None:
+            setattr(_module, _attr, _value)
+
+import pipeline  # noqa: E402
+import tj_timing  # noqa: E402
+import tj_transcript as tt  # noqa: E402
+
+LINES = [f"가사 {i}번 줄 노래" for i in range(10)]
+
+
+def tj_segments(lines, skip=(), t0=10.0, estimated=()):
+    """What time_lyrics returns: one segment per shown line, words 0.5 s apart."""
+    segs = []
+    t = t0
+    for li, line in enumerate(lines):
+        words = []
+        for wi, tok in enumerate(line.split()):
+            w = {"word": tok, "start": round(t, 3), "end": round(t + 0.4, 3),
+                 "_syl": [(t, 0.0), (t + 0.2, 0.5)]}
+            if (li, wi) in estimated:
+                w["estimated"] = True
+                del w["_syl"]
+            words.append(w)
+            t += 0.5
+        t += 1.0
+        if li in skip:
+            continue
+        segs.append({"text": line, "start": words[0]["start"], "end": words[-1]["end"], "words": words})
+    return segs
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.video = self.path("h_tj.mp4", b"video")
+        self.audio = self.path("song.mp3", b"audio")
+        self.lyrics = self.write_lyrics(LINES)
+        for target in (tt, pipeline):
+            p = mock.patch.object(target, "progress")
+            p.start()
+            self.addCleanup(p.stop)
+
+    def path(self, name, data=None):
+        p = os.path.join(self.tmp.name, name)
+        if data is not None:
+            with open(p, "wb") as f:
+                f.write(data)
+        return p
+
+    def write_lyrics(self, lines):
+        p = self.path("lyrics.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"lines": lines}, f, ensure_ascii=False)
+        return p
+
+    def run_tj(self, segments=None, side_effect=None, language=None, sync=None, lines=LINES):
+        stats = {"coverage": 0.95, "tempo": 1.02, "offset": 3.0}
+        kwargs = {"side_effect": side_effect} if side_effect else {
+            "return_value": (segments if segments is not None else tj_segments(lines), stats)}
+        with mock.patch.object(tj_timing, "time_lyrics", **kwargs) as tl:
+            out = tt.try_tj_transcript(self.video, self.audio, self.lyrics,
+                                       language_override=language, sync_audio_path=sync)
+        return out, tl
+
+
+class TranscriptShapeTest(Base):
+    def test_full_timing_becomes_lyrics_transcript(self):
+        out, tl = self.run_tj()
+        self.assertEqual(out["source"], "lyrics")
+        self.assertEqual(out["timing"], "tj")
+        self.assertEqual(out["language"], "ko")
+        self.assertEqual([s["text"] for s in out["segments"]], LINES)
+        self.assertEqual(tl.call_args.args, (self.video, self.audio, LINES))
+        self.assertIsNone(tl.call_args.kwargs["sync_audio"])
+        for seg in out["segments"]:
+            for w in seg["words"]:
+                self.assertEqual(w["lead"], 0.0)
+                self.assertNotIn("_syl", w)
+                self.assertIn("fill", w)
+        json.dumps(out)  # serialisable as written to the cache
+        self.assertEqual(out["timing_stats"]["lines_filled"], 0)
+
+    def test_markup_is_removed_before_timing_and_notes_kept(self):
+        self.lyrics = self.write_lyrics(["{사랑|love} 해요", "두번째 줄"])
+        segs = tj_segments(["사랑 해요", "두번째 줄"])
+        out, tl = self.run_tj(segs, lines=["사랑 해요", "두번째 줄"])
+        self.assertEqual(tl.call_args.args[2], ["사랑 해요", "두번째 줄"])
+        self.assertEqual(out["segments"][0]["words"][0].get("reading"), "love")
+
+    def test_language_override_wins_and_latin_needs_one(self):
+        lines = ["hello my love", "good night"]
+        self.lyrics = self.write_lyrics(lines)
+        out, _ = self.run_tj(tj_segments(lines), lines=lines)
+        self.assertIsNone(out)  # language unknown without a model -> AI path
+        out, _ = self.run_tj(tj_segments(lines), language="en", lines=lines)
+        self.assertEqual(out["language"], "en")
+        self.assertEqual(out["segments"][0]["text"], "hello my love")
+
+    def test_long_lines_are_split(self):
+        line = " ".join(f"말{i}" for i in range(14))
+        self.lyrics = self.write_lyrics([line])
+        out, _ = self.run_tj(tj_segments([line]), lines=[line])
+        self.assertEqual([len(s["words"]) for s in out["segments"]], [10, 4])
+        self.assertTrue(all(w["lead"] == 0.0 for s in out["segments"] for w in s["words"]))
+
+    def test_instrumental_stem_is_the_sync_reference(self):
+        stem = self.path("h_instrumental_C_1.0.mp3", b"mp3")
+        fake = mock.sentinel.audio
+        with mock.patch.object(tj_timing, "load_audio", return_value=fake) as load:
+            _, tl = self.run_tj(sync=stem)
+        load.assert_called_once_with(stem, tj_timing.SYNC_SR)
+        self.assertIs(tl.call_args.kwargs["sync_audio"], fake)
+
+    def test_unreadable_stem_falls_back_to_the_mix(self):
+        stem = self.path("h_instrumental_C_1.0.mp3", b"mp3")
+        with mock.patch.object(tj_timing, "load_audio", side_effect=tj_timing.TjTimingError("x")):
+            out, tl = self.run_tj(sync=stem)
+        self.assertIsNotNone(out)
+        self.assertIsNone(tl.call_args.kwargs["sync_audio"])
+
+
+class CoverageTest(Base):
+    def test_one_missing_line_is_spread_over_its_gap(self):
+        out, _ = self.run_tj(tj_segments(LINES, skip={4}))
+        self.assertEqual([s["text"] for s in out["segments"]], LINES)
+        seg3, seg4, seg5 = out["segments"][3:6]
+        self.assertTrue(all(w.get("estimated") for w in seg4["words"]))
+        self.assertGreaterEqual(seg4["start"], seg3["end"])
+        self.assertLessEqual(seg4["end"], seg5["start"])
+        self.assertEqual(out["timing_stats"]["lines_filled"], 1)
+
+    def test_missing_last_line_goes_after_the_last_timed_line(self):
+        out, _ = self.run_tj(tj_segments(LINES, skip={9}))
+        last, prev = out["segments"][-1], out["segments"][-2]
+        self.assertEqual(last["text"], LINES[9])
+        self.assertGreaterEqual(last["start"], prev["end"])
+
+    def test_missing_first_line_goes_before_never_below_zero(self):
+        out, _ = self.run_tj(tj_segments(LINES, skip={0}, t0=1.0))
+        first = out["segments"][0]
+        self.assertEqual(first["text"], LINES[0])
+        self.assertGreaterEqual(first["start"], 0.0)
+        self.assertLessEqual(first["end"], out["segments"][1]["start"])
+
+    def test_too_few_lines_falls_back(self):
+        out, _ = self.run_tj(tj_segments(LINES, skip={2, 7}))
+        self.assertIsNone(out)
+
+    def test_too_many_estimated_words_falls_back(self):
+        est = {(li, wi) for li in range(10) for wi in range(4) if wi < 2}
+        out, _ = self.run_tj(tj_segments(LINES, estimated=est))
+        self.assertIsNone(out)
+
+
+class FailureTest(Base):
+    def test_timing_error_falls_back(self):
+        out, _ = self.run_tj(side_effect=tj_timing.TjTimingError("no wipe"))
+        self.assertIsNone(out)
+
+    def test_any_exception_falls_back(self):
+        out, _ = self.run_tj(side_effect=MemoryError())
+        self.assertIsNone(out)
+
+    def test_bad_times_fall_back(self):
+        segs = tj_segments(LINES)
+        segs[3]["words"][1]["end"] = math.nan
+        self.assertIsNone(self.run_tj(segs)[0])
+        segs = tj_segments(LINES)
+        segs[3]["words"][1]["end"] = segs[3]["words"][1]["start"] - 1
+        self.assertIsNone(self.run_tj(segs)[0])
+        segs = tj_segments(LINES, t0=-3.0)
+        self.assertIsNone(self.run_tj(segs)[0])
+
+    def test_slightly_negative_start_is_clamped(self):
+        segs = tj_segments(LINES, t0=-0.2)
+        out, _ = self.run_tj(segs)
+        self.assertEqual(out["segments"][0]["start"], 0.0)
+
+    def test_unknown_segment_text_falls_back(self):
+        segs = tj_segments(LINES)
+        segs[2]["text"] = "엉뚱한 줄"
+        self.assertIsNone(self.run_tj(segs)[0])
+
+    def test_missing_video_skips_without_calling(self):
+        os.remove(self.video)
+        out, tl = self.run_tj()
+        self.assertIsNone(out)
+        tl.assert_not_called()
+
+
+class PipelineTest(Base):
+    def run_pipeline(self, tj_result, tj_video="video"):
+        calls = {}
+        out_dir = self.path("cache")
+
+        def fake_align(*a, **kw):
+            calls["align"] = kw
+            return {"language": "ko", "segments": [], "source": "lyrics"}
+
+        model_factory = mock.Mock(return_value="model")
+        with mock.patch.object(pipeline, "detect_key", return_value="C"), \
+                mock.patch.object(pipeline, "separate_and_cache", return_value="vocals.mp3"), \
+                mock.patch.object(pipeline, "hard_free_gpu"), mock.patch.object(pipeline, "log_vram"), \
+                mock.patch.object(pipeline, "try_tj_transcript", return_value=tj_result) as tj, \
+                mock.patch.object(pipeline, "transcribe_or_align", side_effect=fake_align):
+            pipeline.run_pipeline(
+                self.audio, out_dir, "h", "cpu",
+                lyrics_path=self.lyrics, language_override="ko",
+                whisper_model=model_factory,
+                tj_video=self.video if tj_video == "video" else tj_video,
+            )
+        with open(os.path.join(out_dir, "h_transcript.json"), encoding="utf-8") as f:
+            written = json.load(f)
+        return written, calls, tj, model_factory
+
+    def test_tj_transcript_is_used_and_ai_skipped(self):
+        result = {"language": "ko", "segments": [{"text": "x"}], "source": "lyrics", "timing": "tj"}
+        written, calls, tj, model_factory = self.run_pipeline(result)
+        self.assertNotIn("align", calls)
+        model_factory.assert_not_called()  # no speech model loaded at all
+        self.assertEqual(written["timing"], "tj")
+        self.assertEqual(written["key"], "C")
+        self.assertEqual(written["tempo"], 1.0)
+        args, kwargs = tj.call_args
+        self.assertEqual(args, (self.video, self.audio, self.lyrics))
+        self.assertEqual(kwargs["language_override"], "ko")
+        self.assertEqual(kwargs["sync_audio_path"],
+                         os.path.join(self.path("cache"), "h_instrumental_C_1.0.mp3"))
+
+    def test_fallback_runs_the_usual_alignment(self):
+        written, calls, tj, model_factory = self.run_pipeline(None)
+        self.assertIn("align", calls)
+        self.assertEqual(calls["align"]["lyrics_path"], self.lyrics)
+        self.assertEqual(calls["align"]["whisper_model"], "model")
+        self.assertNotIn("timing", written)
+
+    def test_without_video_tj_is_not_tried(self):
+        _, calls, tj, _ = self.run_pipeline(None, tj_video=None)
+        tj.assert_not_called()
+        self.assertIn("align", calls)
+
+    def test_instrumental_path_matches_separation_cache(self):
+        self.assertEqual(
+            pipeline.instrumental_stem_path("/c", "h", "F#", 1.0),
+            os.path.join("/c", "h_instrumental_F#_1.0.mp3"),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

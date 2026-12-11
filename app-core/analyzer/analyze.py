@@ -57,6 +57,9 @@ def main():
                              "detection. Lower keeps more edge audio; default 0.15")
     parser.add_argument("--lyrics", help="Path to pre-fetched lyrics JSON (align-only mode)")
     parser.add_argument("--language", default=None, help="Override automatic language detection")
+    parser.add_argument("--tj-video", dest="tj_video", default=None,
+                        help="TJ karaoke video of the song: with --lyrics, time the words from its "
+                             "lyric wipe (falls back to alignment when unusable)")
     args = parser.parse_args()
 
     audio_path = os.path.abspath(args.audio_path)
@@ -82,6 +85,7 @@ def main():
         engine=args.engine,
         lyrics_path=args.lyrics,
         language_override=args.language,
+        tj_video=args.tj_video,
     )
 
     progress(100, "DONE")

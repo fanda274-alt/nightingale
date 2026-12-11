@@ -11,6 +11,7 @@ from key_detect import detect_key
 from stems import separate_stems, separate_stems_uvr
 from transcribe import transcribe_vocals
 from align import align_lyrics
+from tj_transcript import try_tj_transcript
 
 
 def convert_to_mp3(src, dest_mp3):
@@ -49,6 +50,13 @@ def sanitize_key(key):
 
 def copy_stem(src, dest):
     run_ffmpeg(["-y", "-i", src, "-c:a", "copy", dest], "Stem copy")
+
+
+def instrumental_stem_path(output_dir, file_hash, key, tempo):
+    """Where :func:`separate_and_cache` keeps the instrumental stem."""
+    return os.path.join(
+        output_dir, f"{file_hash}_instrumental_{sanitize_key(key)}_{format_tempo(tempo)}.mp3"
+    )
 
 
 def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key, tempo, free_gpu_fn=None):
@@ -136,8 +144,13 @@ def run_pipeline(
     whisper_model=None, pre_align_cleanup=None, free_gpu_fn=None,
     skip_transcription=False,
     skip_separation=False,
+    tj_video=None,
 ):
     """Full analysis pipeline: stem separation -> transcription -> save.
+
+    With lyrics and a ``tj_video`` (a TJ karaoke video of the same song), the
+    lyric timing is first read from the video's colour wipe; when that is not
+    usable for any reason the usual lyrics alignment runs unchanged.
 
     When ``skip_transcription`` is set, an existing (LRC-provided) transcript is
     kept as-is: only key detection and stem separation run, and the detected key
@@ -186,20 +199,32 @@ def run_pipeline(
                 json.dump(transcript, f, ensure_ascii=False, indent=2)
             return
 
-        if callable(whisper_model):
-            whisper_model = whisper_model()
+        transcript = None
+        if tj_video and lyrics_path:
+            instrumental = None
+            if not skip_separation:
+                instrumental = instrumental_stem_path(output_dir, file_hash, detected_key, tempo)
+            transcript = try_tj_transcript(
+                tj_video, audio_path, lyrics_path,
+                language_override=language_override,
+                sync_audio_path=instrumental,
+            )
 
-        transcript = transcribe_or_align(
-            vocals_path, audio_path, device,
-            model_name=model_name,
-            beam_size=beam_size,
-            batch_size=batch_size,
-            engine=engine,
-            lyrics_path=lyrics_path,
-            language_override=language_override,
-            whisper_model=whisper_model,
-            pre_align_cleanup=pre_align_cleanup,
-        )
+        if transcript is None:
+            if callable(whisper_model):
+                whisper_model = whisper_model()
+
+            transcript = transcribe_or_align(
+                vocals_path, audio_path, device,
+                model_name=model_name,
+                beam_size=beam_size,
+                batch_size=batch_size,
+                engine=engine,
+                lyrics_path=lyrics_path,
+                language_override=language_override,
+                whisper_model=whisper_model,
+                pre_align_cleanup=pre_align_cleanup,
+            )
         log_vram("phase:after_transcribe_or_align")
 
         transcript["key"] = detected_key
