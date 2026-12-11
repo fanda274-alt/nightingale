@@ -79,6 +79,62 @@ impl AnalysisQueue {
     pub fn clear() {
         let _ = library_db::analysis_queue_clear();
     }
+
+    /// Empties the persisted queue the last run left and returns the songs it
+    /// was still going to analyze (queued, or cut off mid-analysis by a power
+    /// cut or an update), for [`resume_interrupted_analysis`].
+    pub(crate) fn take_interrupted() -> Vec<String> {
+        let queue = Self::load();
+        Self::clear();
+        queue.interrupted_hashes(|hash| {
+            library_db::load_song_by_hash(hash)
+                .ok()
+                .flatten()
+                .map(|song| song.is_analyzed)
+        })
+    }
+
+    /// Queued and analyzing entries whose song is still in the library and not
+    /// analyzed (`is_analyzed` gives `None` for a song that is gone), sorted.
+    /// Failed entries are dropped, as a restart always did.
+    fn interrupted_hashes(&self, is_analyzed: impl Fn(&str) -> Option<bool>) -> Vec<String> {
+        let mut hashes: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, status)| !matches!(status, QueuedStatus::Failed(_)))
+            .filter(|(hash, _)| is_analyzed(hash) == Some(false))
+            .map(|(hash, _)| hash.clone())
+            .collect();
+        hashes.sort();
+        hashes
+    }
+}
+
+/// Queues again the songs [`AnalysisQueue::take_interrupted`] returned. The
+/// startup used to empty the queue, so a song the song finder had just
+/// downloaded (queued whatever the auto-analyze setting says) stayed
+/// "downloaded" and unanalyzed for good once the car PC lost power.
+///
+/// A song with a transcript but no analysis was queued by "provide LRC" to
+/// separate stems only (every other path deletes the transcript before it
+/// queues the song), which an in-memory mark said; a full analysis would
+/// overwrite the provided timing, so the mark is set again.
+pub(crate) fn resume_interrupted_analysis(hashes: Vec<String>) -> usize {
+    // Without a finished setup every song would only fail to start.
+    if hashes.is_empty() || !crate::vendor::is_ready() {
+        return 0;
+    }
+    let cache = CacheDir::new();
+    for hash in &hashes {
+        if cache.transcript_path(hash).is_file() {
+            mark_stems_only(hash);
+        }
+    }
+    let queued = enqueue_hashes(hashes, false);
+    if queued > 0 {
+        info!("[analyzer] Resumed {queued} song(s) left in the analysis queue");
+    }
+    queued
 }
 use crate::vendor::{analyzer_dir, ffmpeg_path, python_path, silent_command};
 
@@ -2094,6 +2150,33 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    #[test]
+    fn a_restart_resumes_the_songs_left_in_the_queue() {
+        // What the last run left behind when the power was cut.
+        let queue = AnalysisQueue {
+            entries: [
+                ("queued", QueuedStatus::Queued),
+                ("cut_off", QueuedStatus::Analyzing(40)),
+                ("failed", QueuedStatus::Failed("boom".to_string())),
+                ("gone", QueuedStatus::Queued),
+                ("done_since", QueuedStatus::Queued),
+            ]
+            .into_iter()
+            .map(|(hash, status)| (hash.to_string(), status))
+            .collect(),
+        };
+        let is_analyzed = |hash: &str| match hash {
+            "gone" => None,
+            "done_since" => Some(true),
+            _ => Some(false),
+        };
+        assert_eq!(
+            queue.interrupted_hashes(is_analyzed),
+            ["cut_off", "queued"],
+            "failed, removed and analyzed songs are not queued again"
+        );
+    }
 
     #[test]
     fn a_request_for_the_song_being_analyzed_waits_for_its_analysis() {

@@ -240,7 +240,7 @@ pub fn analysis_defaults() -> AnalysisDefaults {
 pub fn startup() -> Result<(), String> {
     init_library().map_err(|e| e.to_string())?;
 
-    AnalysisQueue::clear();
+    let interrupted_analysis = AnalysisQueue::take_interrupted();
 
     let mut config = AppConfig::load();
     if config.analysis_settings_unset() && !vendor::has_gpu_acceleration() {
@@ -276,6 +276,9 @@ pub fn startup() -> Result<(), String> {
     if let Err(e) = refresh_analyzer_scripts_if_ready() {
         tracing::warn!("Failed to refresh analyzer scripts: {e}");
     }
+
+    // After the scripts are refreshed: this may start the analyzer.
+    analyzer::resume_interrupted_analysis(interrupted_analysis);
 
     if config.auto_analyze() {
         let _ = enqueue(SongTarget::Filter {
