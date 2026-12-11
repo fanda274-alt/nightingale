@@ -1133,7 +1133,7 @@ fn reanalyze_now(file_hash: &str, full: bool) {
 pub(crate) fn set_transcript_aside(cache: &CacheDir, file_hash: &str) {
     let current = cache.transcript_path(file_hash);
     if cache.transcript_exists(file_hash)
-        && crate::song::try_read_transcript_meta(cache, file_hash).is_some()
+        && try_read_transcript_meta(cache, file_hash).is_some()
         && std::fs::rename(&current, cache.previous_transcript_path(file_hash)).is_ok()
     {
         return;
