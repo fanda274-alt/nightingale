@@ -15,7 +15,7 @@ Wire protocol (NDJSON over TCP, one JSON object per line):
     {"type":"quit"}
   Server -> client:
     {"type":"hello_ack"}
-    {"type":"progress","pct":N,"msg":"..."}
+    {"type":"progress","pct":N,"msg":"..."}   (msg "" = heartbeat during a long step)
     {"type":"done","hash":"..."}
     {"type":"error","kind":"oom"|"generic","msg":"..."}
 
@@ -92,13 +92,50 @@ def _clip_error(msg):
     return "… (truncated)\n" + msg[-MAX_ERROR_MSG_CHARS:]
 
 
+_send_lock = threading.Lock()
+
+
 def _send(wfile, payload):
+    with _send_lock:
+        try:
+            wfile.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            wfile.flush()
+        except (BrokenPipeError, OSError) as e:
+            print(f"[nightingale:LOG] Failed to send message: {e}", file=sys.stderr, flush=True)
+            os._exit(1)
+
+
+HEARTBEAT_SECS = 120.0
+"""How often a running job repeats its last progress. The app gives up on the
+server after an hour without a message, and on a CPU-only PC one step (stem
+separation, Whisper transcription of a long song) can run that long without
+reporting progress."""
+
+_last_pct = [0]
+
+
+def _send_progress(wfile, pct, msg):
+    _last_pct[0] = int(pct)
+    _send(wfile, {"type": "progress", "pct": int(pct), "msg": str(msg)})
+
+
+def _run_with_heartbeat(wfile, job):
+    """Run ``job()``; meanwhile resend the last progress (with an empty, unlogged
+    message) every ``HEARTBEAT_SECS`` so the client knows the server is alive."""
+    _last_pct[0] = 0
+    stop = threading.Event()
+
+    def beat():
+        while not stop.wait(HEARTBEAT_SECS):
+            _send(wfile, {"type": "progress", "pct": _last_pct[0], "msg": ""})
+
+    thread = threading.Thread(target=beat, name="heartbeat", daemon=True)
+    thread.start()
     try:
-        wfile.write(json.dumps(payload, ensure_ascii=False) + "\n")
-        wfile.flush()
-    except (BrokenPipeError, OSError) as e:
-        print(f"[nightingale:LOG] Failed to send message: {e}", file=sys.stderr, flush=True)
-        os._exit(1)
+        return job()
+    finally:
+        stop.set()
+        thread.join()
 
 
 SYNCHRONIZE = 0x00100000
@@ -173,7 +210,7 @@ def main():
         return
     _send(wfile, {"type": "hello_ack"})
 
-    set_progress_sink(lambda pct, msg: _send(wfile, {"type": "progress", "pct": int(pct), "msg": str(msg)}))
+    set_progress_sink(lambda pct, msg: _send_progress(wfile, pct, msg))
 
     try:
         for line in rfile:
@@ -191,7 +228,7 @@ def main():
                 break
             if ctype == "analyze":
                 try:
-                    process_song(cmd, device)
+                    _run_with_heartbeat(wfile, lambda: process_song(cmd, device))
                     _send(wfile, {"type": "done", "hash": cmd.get("hash", "")})
                 except Exception as e:
                     traceback.print_exc(file=sys.stderr)

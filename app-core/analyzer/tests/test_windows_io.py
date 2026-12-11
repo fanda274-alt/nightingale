@@ -213,6 +213,63 @@ class EnsureWavTest(unittest.TestCase):
                 self.assertEqual((w.getnchannels(), w.getframerate()), (2, 44100))
 
 
+def _load_server():
+    import importlib.util
+
+    stubs = {}
+    for name, attrs in {
+        "gpu": ("end_of_song_cleanup", "hard_free_gpu", "log_vram", "reset_peak_stats", "vram_snapshot"),
+        "whisper_compat": ("detect_device", "is_oom", "set_align_backend", "set_progress_sink"),
+        "pipeline": ("run_pipeline",),
+        "huggingface_hub": (),
+        "huggingface_hub.file_download": (),
+    }.items():
+        stubs[name] = types.ModuleType(name)
+        for attr in attrs:
+            setattr(stubs[name], attr, None)
+    spec = importlib.util.spec_from_file_location("server_real", os.path.join(ANALYZER, "server.py"))
+    server = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, stubs):
+        spec.loader.exec_module(server)
+    return server
+
+
+class HeartbeatTest(unittest.TestCase):
+    def test_long_silent_step_still_sends_messages(self):
+        import io
+        import time
+
+        server = _load_server()
+        out = io.StringIO()
+        with mock.patch.object(server, "HEARTBEAT_SECS", 0.05):
+            def job():
+                server._send_progress(out, 20, "Separating vocals from instrumentals...")
+                time.sleep(0.4)
+                return "ok"
+
+            self.assertEqual(server._run_with_heartbeat(out, job), "ok")
+            sent_at_end = out.getvalue()
+            time.sleep(0.2)
+        self.assertEqual(out.getvalue(), sent_at_end, "heartbeat must stop with the job")
+        events = [json.loads(line) for line in sent_at_end.splitlines()]
+        self.assertEqual(events[0], {"type": "progress", "pct": 20,
+                                     "msg": "Separating vocals from instrumentals..."})
+        beats = events[1:]
+        self.assertGreaterEqual(len(beats), 3)
+        self.assertTrue(all(e == {"type": "progress", "pct": 20, "msg": ""} for e in beats))
+
+    def test_heartbeat_stops_when_the_job_fails(self):
+        import io
+        import threading
+
+        server = _load_server()
+        before = threading.active_count()
+        with mock.patch.object(server, "HEARTBEAT_SECS", 0.05):
+            with self.assertRaises(RuntimeError):
+                server._run_with_heartbeat(io.StringIO(), lambda: (_ for _ in ()).throw(RuntimeError("x")))
+        self.assertEqual(threading.active_count(), before)
+
+
 def _load_real_whisper_compat():
     """whisper_compat itself, with torch and gpu stood in (neither is installed here)."""
     import importlib.util
