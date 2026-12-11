@@ -969,7 +969,7 @@ fn total_memory_bytes() -> Option<u64> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
     let mut status = MEMORYSTATUSEX {
-        dwLength: u32::try_from(std::mem::size_of::<MEMORYSTATUSEX>()).ok()?,
+        dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>()).ok()?,
         ..MEMORYSTATUSEX::default()
     };
     // SAFETY: `status` is a writable MEMORYSTATUSEX with dwLength set, as the
