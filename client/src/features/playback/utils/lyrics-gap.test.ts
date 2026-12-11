@@ -5,7 +5,14 @@ import { test } from 'node:test';
 
 import type { Segment } from '@/types/Transcript';
 
-import { findCurrentSegment, lineJumpTarget, segmentVisibility } from './lyrics-gap';
+import {
+  findCurrentSegment,
+  lineJumpTarget,
+  LYRICS_LEAD,
+  segmentVisibility,
+  WORD_HIGHLIGHT_LEAD,
+} from './lyrics-gap';
+import { wordFill } from './word-fill';
 
 const seg = (start: number, end: number): Segment => ({ text: '', start, end, words: [] });
 
@@ -56,4 +63,17 @@ void test('a line after a short gap gets no countdown', () => {
   const visibility = segmentVisibility(lines, 1, 14.9);
   assert.equal(visibility.showCountdown, false);
   assert.equal(visibility.showCurrent, true);
+});
+
+void test('a line counted down in place starts its colour at the word lead, not later', () => {
+  const word = { word: 'a', start: 10, end: 10.4 };
+  const counted: Segment[] = [{ text: 'a', start: 10, end: 10.4, words: [word] }];
+  const fill = (time: number) =>
+    wordFill(word, time, segmentVisibility(counted, 0, time).showCurrent);
+  // Before the lead nothing is coloured; inside it the wipe has begun.
+  assert.equal(fill(10 - WORD_HIGHLIGHT_LEAD - 0.01), 0);
+  const justBeforeActive = fill(10 - LYRICS_LEAD - 0.001);
+  assert.ok(justBeforeActive > 0);
+  // Turning active does not make the wipe jump.
+  assert.ok(fill(10 - LYRICS_LEAD) - justBeforeActive < 0.01);
 });
