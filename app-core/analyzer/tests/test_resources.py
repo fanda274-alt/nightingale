@@ -121,6 +121,13 @@ class SelectProfileTest(unittest.TestCase):
         p = resources.select_profile("cpu", model_name="large-v3", batch_size=8, machine=I3_8GB)
         self.assertEqual((p.tier, p.threads, p.batch_size), ("full", 6, 8))
 
+    def test_memory_retry_beats_env_override_on_cpu(self):
+        # Retrying an OOM with the overridden tier would repeat the same settings.
+        os.environ["NIGHTINGALE_RESOURCE_TIER"] = "low"
+        self.assertEqual(resources.choose_tier(I3_8GB, "cpu"), "low")
+        self.assertEqual(resources.choose_tier(I3_8GB, "cpu", memory_retry=True), "minimal")
+        self.assertEqual(resources.choose_tier(I3_8GB, "cuda", memory_retry=True), "low")
+
     def test_module_knobs_follow_active_profile(self):
         self.assertEqual(resources.demucs_shifts(), 1)
         self.assertIsNone(resources.mdxc_params())

@@ -17,7 +17,8 @@ GPU machines (``cuda``/``mps``) and CPU machines with >= 15 GB RAM get the
 ``full`` tier, which keeps every requested setting exactly as before.
 
 Overrides (environment variables, read on every song):
-  NIGHTINGALE_RESOURCE_TIER  full | low | minimal
+  NIGHTINGALE_RESOURCE_TIER  full | low | minimal (on CPU an out-of-memory
+                             retry still drops to minimal)
   NIGHTINGALE_THREADS        compute threads (default: physical cores)
 
 This module must stay free of heavy imports (torch, whisperx...): server.py
@@ -260,14 +261,16 @@ def _env_threads(physical: int) -> int:
 
 def choose_tier(machine: MachineInfo, device: str, memory_retry: bool = False) -> str:
     override = os.environ.get("NIGHTINGALE_RESOURCE_TIER", "").strip().lower()
+    if memory_retry and device not in ("cuda", "mps"):
+        # The override picks where a song starts; after running out of memory
+        # the retry must still get lighter, or it repeats the same settings.
+        return "minimal"
     if override in TIERS:
         return override
     if device in ("cuda", "mps"):
         # GPU machines keep their settings; a CUDA OOM is retried by the app
         # in a fresh process, as before.
         return "full"
-    if memory_retry:
-        return "minimal"
     total = machine.total_gb
     if total is None:
         # Unknown memory: be careful rather than crash.

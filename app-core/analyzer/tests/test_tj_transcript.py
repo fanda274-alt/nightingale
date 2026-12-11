@@ -107,6 +107,17 @@ class TranscriptShapeTest(Base):
         self.assertEqual(tl.call_args.args[2], ["사랑 해요", "두번째 줄"])
         self.assertEqual(out["segments"][0]["words"][0].get("reading"), "love")
 
+    def test_credit_and_section_lines_are_not_lyric_lines(self):
+        # LRCLIB copies credits into Korean lyrics; TJ never shows them, and
+        # counted as missing lines they made a short song fall back to AI.
+        lines = LINES[:4]
+        self.lyrics = self.write_lyrics(["작사 : 김작사", "작곡 : 이작곡", "[Chorus]"] + lines)
+        out, tl = self.run_tj(tj_segments(lines), lines=lines)
+        self.assertEqual(tl.call_args.args[2], lines)
+        self.assertIsNotNone(out)
+        self.assertEqual([s["text"] for s in out["segments"]], lines)
+        self.assertEqual(out["timing_stats"]["lines_on_screen"], 1.0)
+
     def test_language_override_wins_and_latin_needs_one(self):
         lines = ["hello my love", "good night"]
         self.lyrics = self.write_lyrics(lines)
