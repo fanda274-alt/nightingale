@@ -9,6 +9,7 @@ use lofty::{
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+use unicode_normalization::UnicodeNormalization;
 
 use blake3::Hasher;
 use std::{fs::File, io::Read};
@@ -171,11 +172,7 @@ fn try_read_file_derived_fields(
     let genre = if genre.is_empty() { None } else { Some(genre) };
 
     if title.is_empty() {
-        title = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Unknown")
-            .to_string();
+        title = title_from_file_name(path);
     }
     if artist.is_empty() {
         artist = "Unknown Artist".to_string();
@@ -209,13 +206,21 @@ fn try_read_file_derived_fields(
     })
 }
 
+/// The file name without its extension, composed (NFC). Files copied from a
+/// Mac keep decomposed Hangul names (NFD); used as a title as-is they sorted
+/// before every other Korean title, split into loose jamo in some fonts and
+/// never equalled the same title typed or tagged in NFC.
+fn title_from_file_name(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Unknown")
+        .nfc()
+        .collect()
+}
+
 fn read_file_derived_fields(path: &Path, is_video: bool, cache: &CacheDir) -> FileDerivedFields {
     try_read_file_derived_fields(path, is_video, cache).unwrap_or_else(|_| FileDerivedFields {
-        title: path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Unknown")
-            .to_string(),
+        title: title_from_file_name(path),
         artist: "Unknown Artist".to_string(),
         album: "Unknown Album".to_string(),
         genre: None,
@@ -758,5 +763,19 @@ mod legacy_korean_tests {
         assert_eq!(repair_legacy_korean("Café".into(), cp949), "Café");
         // Valid in the code page but no Hangul: not Korean mojibake.
         assert_eq!(repair_legacy_korean("Ü".into(), |_| Some("?".into())), "Ü");
+    }
+}
+
+#[cfg(test)]
+mod file_name_title_tests {
+    use super::title_from_file_name;
+    use std::path::Path;
+
+    #[test]
+    fn a_decomposed_file_name_gives_a_composed_title() {
+        let nfd = "\u{110C}\u{1169}\u{11C2}\u{110B}\u{1173}\u{11AB}\u{1102}\u{1161}\u{11AF}";
+        let path = format!("/usb/{nfd}.mp3");
+        assert_eq!(title_from_file_name(Path::new(&path)), "좋은날");
+        assert_eq!(title_from_file_name(Path::new("/usb/좋은날.mp3")), "좋은날");
     }
 }
