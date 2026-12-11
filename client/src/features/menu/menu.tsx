@@ -6,7 +6,6 @@ import { EditLyricsDialog } from '@/features/lyrics/components';
 import { SelectLanguageDialog } from '@/features/lyrics/components/language';
 import { ViewLyricsDialog } from '@/features/lyrics/components/view-lyrics';
 import { ClearCacheDialog } from '@/features/menu/components/clear-cache';
-import { DonateDialog } from '@/features/menu/components/donate';
 import { ExitDialog } from '@/features/menu/components/exit';
 import { InfoDialog } from '@/features/menu/components/info';
 import { Sidebar } from '@/features/menu/components/sidebar/sidebar';
@@ -22,7 +21,6 @@ import { FolderConnectDialog } from '@/features/sources/components/folder-connec
 import { JellyfinConnectDialog } from '@/features/sources/components/jellyfin-connect';
 import { NavidromeConnectDialog } from '@/features/sources/components/navidrome-connect';
 import { PlexConnectDialog } from '@/features/sources/components/plex-connect';
-import { UpdateDialog } from '@/features/updates/components';
 import { SidebarInset } from '@/shared/components/ui/sidebar';
 
 const SourceDialogs = ({ mode }: { mode: DialogMode }) => (
@@ -67,8 +65,6 @@ export const MenuLayout = () => {
       <SelectProfileDialog />
       <InfoDialog />
       <LeaderboardsDialog />
-      <UpdateDialog />
-      <DonateDialog />
       <SelectLanguageDialog />
       <EditLyricsDialog />
       <ViewLyricsDialog />

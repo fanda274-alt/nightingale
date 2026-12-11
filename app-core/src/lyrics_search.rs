@@ -1,0 +1,585 @@
+//! Picking a song's lyrics on LRCLIB from the title and artist its file carries.
+//!
+//! Tags taken from music video titles rarely match LRCLIB's entry word for
+//! word: "Good Day(좋은 날)" by "IU(아이유)" is filed as "좋은 날" by "IU", and
+//! one strict search for the tag finds nothing. This module builds the name
+//! variants to search with, plans a short list of searches, and decides which
+//! result really is the same song. Lyrics found this way are registered before
+//! alignment, so speech recognition is only the fallback.
+
+use std::collections::HashSet;
+
+use unicode_normalization::UnicodeNormalization;
+
+/// Words that mark a bracketed part of a name as a video or release tag rather
+/// than part of the song's name.
+const TAG_WORDS: [&str; 30] = [
+    "mv",
+    "m/v",
+    "official",
+    "audio",
+    "video",
+    "lyric",
+    "lyrics",
+    "가사",
+    "뮤직비디오",
+    "4k",
+    "hd",
+    "hq",
+    "color coded",
+    "eng",
+    "sub",
+    "subs",
+    "자막",
+    "teaser",
+    "visualizer",
+    "performance",
+    "clip",
+    "음원",
+    "공식",
+    "remaster",
+    "remastered",
+    "prod",
+    "feat",
+    "ft",
+    "with",
+    "live",
+];
+
+/// Trailing words that mark a featured artist; everything from them on is
+/// dropped when searching.
+const FEATURE_MARKERS: [&str; 5] = [" feat.", " feat ", " ft.", " ft ", " featuring "];
+
+const OPENERS: [char; 10] = ['(', '[', '{', '【', '「', '『', '<', '〈', '《', '（'];
+const CLOSERS: [char; 10] = [')', ']', '}', '】', '」', '』', '>', '〉', '》', '）'];
+
+/// Most searches one lookup sends to LRCLIB.
+pub(crate) const MAX_SEARCHES: usize = 10;
+
+/// A score at or below this is the same title, the same artist and nearly the
+/// same length; no further search can find a better match.
+pub(crate) const GOOD_ENOUGH: i64 = 60;
+
+/// LRCLIB's line timings are used as alignment windows only when the entry is
+/// this close in length to the file, so an intro the file adds (a music video
+/// skit, say) cannot push every line out of its window.
+const WINDOW_DURATION_TOLERANCE_SECS: f64 = 2.0;
+
+/// How far a match by the same artist may differ in length. Music videos often
+/// run longer than the track itself.
+const SAME_ARTIST_MAX_DELTA_SECS: f64 = 90.0;
+
+/// How far a match by another (or an unknown) artist may differ in length.
+const OTHER_ARTIST_MAX_DELTA_SECS: f64 = 15.0;
+
+/// What one song is searched by.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SongQuery {
+    pub titles: Vec<String>,
+    pub artists: Vec<String>,
+    pub album: String,
+    pub duration_secs: f64,
+}
+
+impl SongQuery {
+    pub(crate) fn new(title: &str, artist: &str, album: &str, duration_secs: f64) -> Self {
+        let artists = if is_unknown_artist(artist) {
+            Vec::new()
+        } else {
+            artist_variants(artist)
+        };
+        Self {
+            titles: name_variants(title),
+            artists,
+            album: album.to_string(),
+            duration_secs,
+        }
+    }
+
+    pub(crate) fn is_searchable(&self) -> bool {
+        !self.titles.is_empty()
+    }
+}
+
+/// One result as far as matching is concerned.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Found<'a> {
+    pub track: &'a str,
+    pub artist: &'a str,
+    pub album: &'a str,
+    pub duration_secs: f64,
+    pub has_synced: bool,
+}
+
+fn is_unknown_artist(artist: &str) -> bool {
+    let key = normalize_key(artist);
+    key.is_empty() || key == "unknownartist" || key == "unknown" || key == "알수없음"
+}
+
+/// NFKC-folded, lower-cased letters and digits only: the form names are
+/// compared in.
+pub(crate) fn normalize_key(text: &str) -> String {
+    text.nfkc()
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn has_tag_word(inner: &str) -> bool {
+    let lower = inner.to_lowercase();
+    TAG_WORDS.iter().any(|word| {
+        if word.is_ascii() {
+            lower.match_indices(word).any(|(at, _)| {
+                let before = lower[..at].chars().next_back();
+                let after = lower[at + word.len()..].chars().next();
+                !before.is_some_and(|c| c.is_ascii_alphanumeric())
+                    && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+            })
+        } else {
+            lower.contains(word)
+        }
+    })
+}
+
+/// Byte ranges of bracketed groups (`(…)`, `[…]`, `【…】` …), outermost
+/// only, in order.
+fn bracket_groups(text: &str) -> Vec<(usize, usize)> {
+    let mut groups = Vec::new();
+    let mut open: Option<usize> = None;
+    for (at, c) in text.char_indices() {
+        if OPENERS.contains(&c) {
+            if open.is_none() {
+                open = Some(at);
+            }
+        } else if CLOSERS.contains(&c)
+            && let Some(start) = open.take()
+        {
+            groups.push((start, at + c.len_utf8()));
+        }
+    }
+    groups
+}
+
+fn remove_ranges(text: &str, ranges: &[(usize, usize)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for &(start, end) in ranges {
+        out.push_str(&text[from..start]);
+        out.push(' ');
+        from = end;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+fn tidy(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c: char| " -_|·/:~".contains(c))
+        .to_string()
+}
+
+/// The name with video tags, featured artists and stray separators removed.
+pub(crate) fn clean_name(name: &str) -> String {
+    let text: String = name.nfkc().collect();
+    let tags: Vec<_> = bracket_groups(&text)
+        .into_iter()
+        .filter(|&(start, end)| has_tag_word(&text[start..end]))
+        .collect();
+    let mut text = remove_ranges(&text, &tags);
+
+    let lower = text.to_lowercase();
+    if let Some(cut) = FEATURE_MARKERS
+        .iter()
+        .filter_map(|marker| lower.find(marker))
+        .min()
+        && text.is_char_boundary(cut)
+    {
+        text.truncate(cut);
+    }
+    tidy(&text)
+}
+
+fn push_unique(out: &mut Vec<String>, seen: &mut HashSet<String>, name: String) {
+    let key = normalize_key(&name);
+    if !key.is_empty() && seen.insert(key) {
+        out.push(name);
+    }
+}
+
+/// Names to search a title by, best first: the cleaned name, then for a
+/// two-language name such as "Good Day(좋은 날)" each language on its own, then
+/// the name with every bracketed part removed.
+pub(crate) fn name_variants(name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let clean = clean_name(name);
+    if clean.is_empty() {
+        return out;
+    }
+    push_unique(&mut out, &mut seen, clean.clone());
+
+    let groups = bracket_groups(&clean);
+    if let Some(&(start, end)) = groups.last() {
+        let open_len = clean[start..].chars().next().map_or(1, char::len_utf8);
+        let close_len = clean[..end].chars().next_back().map_or(1, char::len_utf8);
+        let inner = tidy(&clean[start + open_len..end - close_len]);
+        let outside = tidy(&remove_ranges(&clean, &[(start, end)]));
+        if !inner.is_empty() && !outside.is_empty() {
+            push_unique(&mut out, &mut seen, outside);
+            push_unique(&mut out, &mut seen, inner);
+        }
+    }
+    if !groups.is_empty() {
+        push_unique(&mut out, &mut seen, tidy(&remove_ranges(&clean, &groups)));
+    }
+    out
+}
+
+/// Names to search an artist by: like [`name_variants`], plus the first of
+/// several credited artists ("A, B", "A & B", "A x B").
+pub(crate) fn artist_variants(artist: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for name in name_variants(artist) {
+        push_unique(&mut out, &mut seen, name);
+    }
+    let clean = clean_name(artist);
+    let lower = clean.to_lowercase();
+    let first_cut = [",", " & ", " x ", " × ", " and ", "/"]
+        .iter()
+        .filter_map(|sep| lower.find(sep))
+        .min();
+    if let Some(cut) = first_cut.filter(|&cut| clean.is_char_boundary(cut)) {
+        for name in name_variants(&clean[..cut]) {
+            push_unique(&mut out, &mut seen, name);
+        }
+    }
+    out
+}
+
+/// 0 when one of our names equals one of theirs, 1 when one contains the other
+/// (at least two letters), `None` when they share nothing.
+fn name_rank(ours: &[String], theirs: &[String]) -> Option<u8> {
+    let ours: Vec<String> = ours.iter().map(|n| normalize_key(n)).collect();
+    let theirs: Vec<String> = theirs.iter().map(|n| normalize_key(n)).collect();
+    if ours.iter().any(|a| theirs.iter().any(|b| a == b)) {
+        return Some(0);
+    }
+    let contains = ours.iter().any(|a| {
+        theirs.iter().any(|b| {
+            let (short, long) = if a.chars().count() <= b.chars().count() {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            short.chars().count() >= 2 && long.contains(short.as_str())
+        })
+    });
+    contains.then_some(1)
+}
+
+/// Lower is better; `None` means the result is not this song.
+pub(crate) fn score(query: &SongQuery, found: &Found<'_>) -> Option<i64> {
+    let title = name_rank(&query.titles, &name_variants(found.track))?;
+    let delta = (query.duration_secs > 0.0 && found.duration_secs > 0.0)
+        .then(|| (query.duration_secs - found.duration_secs).abs());
+
+    let artist = if query.artists.is_empty() {
+        None
+    } else {
+        name_rank(&query.artists, &artist_variants(found.artist))
+    };
+
+    let artist_cost = match artist {
+        Some(rank) => {
+            if delta.is_some_and(|d| d > SAME_ARTIST_MAX_DELTA_SECS) {
+                return None;
+            }
+            i64::from(rank) * 150
+        }
+        // Another or an unknown artist: only the very same title at the very
+        // same length counts, so a different song with a common title is not
+        // taken.
+        None => {
+            if title != 0 || !delta.is_some_and(|d| d <= OTHER_ARTIST_MAX_DELTA_SECS) {
+                return None;
+            }
+            1000
+        }
+    };
+
+    let duration_cost = delta.map_or(200, |d| (d * 10.0).round() as i64);
+    let synced_bonus = if found.has_synced { -20 } else { 0 };
+    let album_bonus =
+        if !query.album.is_empty() && normalize_key(&query.album) == normalize_key(found.album) {
+            -30
+        } else {
+            0
+        };
+
+    Some(i64::from(title) * 300 + artist_cost + duration_cost + synced_bonus + album_bonus)
+}
+
+/// The searches to send, best first, at most [`MAX_SEARCHES`]. Each is a list
+/// of query parameters for LRCLIB's `/api/search`:
+///
+/// 1. each title name with the artist as tagged,
+/// 2. the single-language names of title and artist together ("좋은 날" +
+///    "IU"), since a two-language tag rarely matches as a whole,
+/// 3. one free-text search of artist and title,
+/// 4. the title alone, which only counts when the length also matches.
+pub(crate) fn search_plan(query: &SongQuery) -> Vec<Vec<(&'static str, String)>> {
+    let mut plan: Vec<Vec<(&'static str, String)>> = Vec::new();
+    let push = |plan: &mut Vec<Vec<(&'static str, String)>>, params| {
+        if !plan.contains(&params) {
+            plan.push(params);
+        }
+    };
+    let fields = |title: &String, artist: &String| {
+        vec![
+            ("track_name", title.clone()),
+            ("artist_name", artist.clone()),
+        ]
+    };
+
+    let titles: Vec<&String> = query.titles.iter().take(3).collect();
+    // The split names, or the only name when there is nothing to split.
+    let short_titles: Vec<&String> = if titles.len() > 1 {
+        titles[1..].to_vec()
+    } else {
+        titles.clone()
+    };
+
+    if let Some(artist) = query.artists.first() {
+        for title in &titles {
+            push(&mut plan, fields(title, artist));
+        }
+        let mut pairs = 0;
+        for artist in query.artists.iter().skip(1).take(2) {
+            for title in &short_titles {
+                if pairs < 4 {
+                    push(&mut plan, fields(title, artist));
+                    pairs += 1;
+                }
+            }
+        }
+        if let Some(title) = titles.first() {
+            push(&mut plan, vec![("q", format!("{artist} {title}"))]);
+        }
+    }
+    for title in titles.iter().rev().take(2) {
+        push(&mut plan, vec![("track_name", (*title).clone())]);
+    }
+
+    plan.truncate(MAX_SEARCHES);
+    plan
+}
+
+/// Whether LRCLIB's line timings can be trusted for this file: only when the
+/// entry is as long as the file.
+pub(crate) fn windows_fit(found_duration_secs: f64, song_duration_secs: f64) -> bool {
+    found_duration_secs > 0.0
+        && song_duration_secs > 0.0
+        && (found_duration_secs - song_duration_secs).abs() <= WINDOW_DURATION_TOLERANCE_SECS
+}
+
+/// The language the lyrics are written in, when their script says so plainly:
+/// "ko" for mostly Hangul, "ja" for text with kana. Alignment then uses the
+/// right model even when the singing opens in English.
+pub(crate) fn script_language<S: AsRef<str>>(lines: &[S]) -> Option<&'static str> {
+    let (mut letters, mut hangul, mut kana) = (0usize, 0usize, 0usize);
+    for c in lines.iter().flat_map(|l| l.as_ref().chars()) {
+        if !c.is_alphabetic() {
+            continue;
+        }
+        letters += 1;
+        match c {
+            '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' => {
+                hangul += 1;
+            }
+            '\u{3040}'..='\u{30FF}' => kana += 1,
+            _ => {}
+        }
+    }
+    if letters == 0 {
+        None
+    } else if hangul * 4 >= letters && hangul >= kana {
+        Some("ko")
+    } else if kana * 10 >= letters {
+        Some("ja")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Found, GOOD_ENOUGH, MAX_SEARCHES, SongQuery, artist_variants, clean_name, name_variants,
+        normalize_key, score, script_language, search_plan, windows_fit,
+    };
+
+    fn found<'a>(track: &'a str, artist: &'a str, duration_secs: f64) -> Found<'a> {
+        Found {
+            track,
+            artist,
+            album: "",
+            duration_secs,
+            has_synced: false,
+        }
+    }
+
+    #[test]
+    fn clean_name_drops_video_tags_and_features() {
+        assert_eq!(
+            clean_name("Good Day(좋은 날) (Official Video)"),
+            "Good Day(좋은 날)"
+        );
+        assert_eq!(clean_name("[MV] 밤편지"), "밤편지");
+        assert_eq!(clean_name("Love wins all [가사]"), "Love wins all");
+        assert_eq!(clean_name("Celebrity feat. Somebody"), "Celebrity");
+        assert_eq!(clean_name("Hype Boy (Prod. 250)"), "Hype Boy");
+        // "Lovelive" is a word of its own, not the tag "live".
+        assert_eq!(clean_name("Song (Lovelive)"), "Song (Lovelive)");
+    }
+
+    #[test]
+    fn two_language_titles_search_each_language() {
+        assert_eq!(
+            name_variants("Good Day(좋은 날)"),
+            vec!["Good Day(좋은 날)", "Good Day", "좋은 날"]
+        );
+        assert_eq!(name_variants("밤편지"), vec!["밤편지"]);
+        assert!(name_variants("  (Official MV) ").is_empty());
+    }
+
+    #[test]
+    fn artist_variants_split_languages_and_credits() {
+        assert_eq!(
+            artist_variants("IU(아이유)"),
+            vec!["IU(아이유)", "IU", "아이유"]
+        );
+        assert_eq!(
+            artist_variants("BTS (방탄소년단), Halsey"),
+            vec![
+                "BTS (방탄소년단), Halsey",
+                "BTS , Halsey",
+                "방탄소년단",
+                "BTS (방탄소년단)",
+                "BTS"
+            ]
+        );
+    }
+
+    #[test]
+    fn music_video_tags_find_the_plain_entry() {
+        let query = SongQuery::new("Good Day(좋은 날)", "IU(아이유)", "", 233.0);
+        let exact = score(&query, &found("좋은 날", "IU", 233.0));
+        assert!(exact.is_some_and(|s| s <= GOOD_ENOUGH));
+        let english = score(&query, &found("Good Day", "IU", 233.0));
+        assert!(english.is_some_and(|s| s <= GOOD_ENOUGH));
+    }
+
+    #[test]
+    fn longer_music_video_still_matches_the_same_artist() {
+        let query = SongQuery::new("밤편지", "아이유", "", 300.0);
+        assert!(score(&query, &found("밤편지", "IU (아이유)", 253.0)).is_some());
+        // But not a whole different length.
+        assert!(score(&query, &found("밤편지", "아이유", 120.0)).is_none());
+    }
+
+    #[test]
+    fn other_artists_need_the_same_title_and_length() {
+        let query = SongQuery::new("Spring Day", "BTS", "", 274.0);
+        assert!(score(&query, &found("Spring Day", "Someone Else", 300.0)).is_none());
+        assert!(score(&query, &found("Spring Day", "Someone Else", 276.0)).is_some());
+        assert!(score(&query, &found("Spring Day Remix", "Someone Else", 274.0)).is_none());
+    }
+
+    #[test]
+    fn different_title_is_never_taken() {
+        let query = SongQuery::new("좋은 날", "IU", "", 233.0);
+        assert!(score(&query, &found("너의 의미", "IU", 233.0)).is_none());
+    }
+
+    #[test]
+    fn unknown_artist_searches_by_title_but_checks_length() {
+        let query = SongQuery::new("좋은 날", "Unknown Artist", "", 233.0);
+        assert!(query.artists.is_empty());
+        assert!(score(&query, &found("좋은 날", "IU", 234.0)).is_some());
+        assert!(score(&query, &found("좋은 날", "IU", 180.0)).is_none());
+    }
+
+    #[test]
+    fn closer_length_and_synced_lyrics_rank_first() {
+        let query = SongQuery::new("좋은 날", "IU", "", 233.0);
+        let near = score(&query, &found("좋은 날", "IU", 234.0));
+        let far = score(&query, &found("좋은 날", "IU", 250.0));
+        assert!(near < far);
+        let synced = Found {
+            has_synced: true,
+            ..found("좋은 날", "IU", 234.0)
+        };
+        assert!(score(&query, &synced) < near);
+    }
+
+    #[test]
+    fn plan_tries_each_language_then_free_text_then_title_alone() {
+        let query = SongQuery::new("Good Day(좋은 날)", "IU(아이유)", "", 233.0);
+        let plan = search_plan(&query);
+        assert!(plan.len() <= MAX_SEARCHES);
+        assert_eq!(
+            plan[0],
+            vec![
+                ("track_name", "Good Day(좋은 날)".to_string()),
+                ("artist_name", "IU(아이유)".to_string())
+            ]
+        );
+        assert!(plan.contains(&vec![
+            ("track_name", "좋은 날".to_string()),
+            ("artist_name", "IU".to_string())
+        ]));
+        assert!(plan.contains(&vec![("q", "IU(아이유) Good Day(좋은 날)".to_string())]));
+        assert!(plan.contains(&vec![("track_name", "좋은 날".to_string())]));
+        let unique: std::collections::HashSet<_> = plan.iter().collect();
+        assert_eq!(unique.len(), plan.len());
+    }
+
+    #[test]
+    fn plan_without_artist_searches_titles_only() {
+        let query = SongQuery::new("좋은 날", "Unknown Artist", "", 0.0);
+        assert_eq!(
+            search_plan(&query),
+            vec![vec![("track_name", "좋은 날".to_string())]]
+        );
+        assert!(!SongQuery::new("(MV)", "IU", "", 0.0).is_searchable());
+    }
+
+    #[test]
+    fn line_timings_only_for_the_same_length() {
+        assert!(windows_fit(233.0, 234.5));
+        assert!(!windows_fit(233.0, 260.0));
+        assert!(!windows_fit(0.0, 233.0));
+    }
+
+    #[test]
+    fn lyrics_script_sets_the_language() {
+        assert_eq!(
+            script_language(&["Hey you", "오늘 같은 밤이면 좋겠어"]),
+            Some("ko")
+        );
+        assert_eq!(
+            script_language(&["夜に駆ける", "沈むように溶けてゆくように"]),
+            Some("ja")
+        );
+        assert_eq!(script_language(&["Hello darkness my old friend"]), None);
+        assert_eq!(script_language::<&str>(&[]), None);
+    }
+
+    #[test]
+    fn keys_ignore_width_case_and_punctuation() {
+        assert_eq!(normalize_key("ＩＵ (아이유)!"), "iu아이유");
+    }
+}

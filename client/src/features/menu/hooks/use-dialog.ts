@@ -10,8 +10,6 @@ export type DialogMode =
   | 'select-profile'
   | 'leaderboards'
   | 'about'
-  | 'update'
-  | 'donate'
   | 'clear-playback-queue'
   | 'folder-connect'
   | 'jellyfin-connect'

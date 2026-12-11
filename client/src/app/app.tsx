@@ -4,7 +4,6 @@ import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-quer
 import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router';
 
-import { UPDATES_SUPPORTED } from '@/bridge/platform';
 import { loadInterfaceLanguage } from '@/bridge/remote-control';
 import { LibraryPage } from '@/features/library/library-page';
 import { MenuLayout } from '@/features/menu/menu';
@@ -13,7 +12,6 @@ import { Playback } from '@/features/playback/playback';
 import { RemoteQueuePage } from '@/features/remote/remote-queue';
 import { SettingsPage } from '@/features/settings/settings';
 import { SongFinderPage } from '@/features/song-finder/song-finder-page';
-import { useUpdate } from '@/features/updates/queries/use-update';
 import { syncLanguagePreference, useTranslation } from '@/i18n';
 import { Toaster } from '@/shared/components/ui/sonner';
 import { TooltipProvider } from '@/shared/components/ui/tooltip';
@@ -32,12 +30,6 @@ const queryClient = new QueryClient();
  */
 const isRemoteQueue = (): boolean => window.location.pathname.replace(/\/+$/, '') === '/q';
 
-const UpdateAutoCheck = () => {
-  useUpdate();
-
-  return null;
-};
-
 const InnerWrapper = () => (
   <>
     <MenuFocusProvider>
@@ -55,7 +47,6 @@ const InnerWrapper = () => (
       </BrowserRouter>
     </MenuFocusProvider>
     <Toaster />
-    {UPDATES_SUPPORTED && <UpdateAutoCheck />}
   </>
 );
 

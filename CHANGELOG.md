@@ -15,6 +15,8 @@ below.
 
 ### Features
 
+- Lyrics are now looked up by song title first and only timed against the singing, instead of being recognized from the audio. Music video titles such as "Good Day(좋은 날)" by "IU(아이유)" are searched under each of their names, the result must be the same song at about the same length, and when its line timings fit the file they guide the timing. Korean or Japanese lyrics pick the matching timing model even when a song opens in English. Speech recognition is used only when no lyrics are found.
+- The Update and Donate items were removed from the profile menu, and the app no longer checks for or installs updates on its own.
 - Added support for multiple song sources: combine a local folder with Plex, Jellyfin, and Navidrome, with per-source status and filtering while duplicate tracks stay separate.
 - Added French as an interface language.
 - Added Korean as an interface language.

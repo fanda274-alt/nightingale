@@ -20,7 +20,6 @@
     "core:window:allow-set-simple-fullscreen",
     "core:window:allow-is-fullscreen",
     "process:default",
-    "dialog:default",
-    "updater:default"
+    "dialog:default"
   ]
 }

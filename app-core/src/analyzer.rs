@@ -15,7 +15,7 @@ use crate::config::AppConfig;
 use crate::error::NightingaleError;
 use crate::library_db;
 use crate::library_model::{LibraryMenuFilters, SongTarget};
-use crate::lyrics::{fetch_lrclib_lyrics, write_lyrics_file};
+use crate::lyrics::{fetch_lrclib_lyrics, lyrics_file_language, write_lyrics_file};
 use crate::song::{Song, SongOrigin, TranscriptSource, compute_file_hash, read_transcript_meta};
 use crate::source::{remote_media_path, source_for_song};
 
@@ -954,6 +954,14 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     let language_hint = config
         .language_override(file_hash)
         .map(str::to_string)
+        // Lyrics written in Hangul or kana name their own language, so a song
+        // that opens in English still aligns with the Korean/Japanese model.
+        .or_else(|| {
+            lyrics_path
+                .as_deref()
+                .and_then(lyrics_file_language)
+                .map(str::to_string)
+        })
         .or_else(|| lyrics_path.as_ref().and_then(|_| song.language.clone()))
         .filter(|lang| {
             // "unknown"/empty is not a real language: passing it as a forced

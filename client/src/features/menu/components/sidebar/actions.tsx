@@ -3,8 +3,6 @@ import {
   ChevronsUpDownIcon,
   CogIcon,
   DoorOpenIcon,
-  DownloadIcon,
-  HeartIcon,
   InfoIcon,
   RefreshCcwDotIcon,
   TrophyIcon,
@@ -16,12 +14,10 @@ import { useNavigate } from 'react-router';
 import { analyzerSetupRefreshNeeded } from '@/bridge/config';
 import { EXIT_SUPPORTED } from '@/bridge/exit';
 import { useDialog } from '@/features/menu/hooks/use-dialog';
-import { useDonationSeen } from '@/features/menu/hooks/use-donation-seen';
 import { useNavInput } from '@/features/menu/hooks/use-nav-input';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
 import { useCurrentProfile } from '@/features/profiles/hooks/use-current-profile';
 import { useShouldRunSetup } from '@/features/setup/hooks/use-should-run-setup';
-import { useUpdate } from '@/features/updates/queries/use-update';
 import { t } from '@/i18n';
 import { Avatar, AvatarFallback } from '@/shared/components/ui/avatar';
 import {
@@ -58,39 +54,17 @@ const profileDialog = (profile: string | null | undefined): 'select-profile' | '
 const menuPlacement = (mobile: boolean): { side: 'top' | 'right'; align: 'start' | 'end' } =>
   mobile ? { side: 'top', align: 'start' } : { side: 'right', align: 'end' };
 
-const AvatarBadges = ({
-  update,
-  donation,
-  setup,
-}: {
-  update: boolean;
-  donation: boolean;
-  setup: boolean;
-}) => {
-  if (!update && !donation && !setup) {
+const AvatarBadges = ({ setup }: { setup: boolean }) => {
+  if (!setup) {
     return null;
   }
 
   return (
     <span className="absolute -right-1 -top-1 flex -space-x-0.5">
-      {update && (
-        <span
-          aria-label={t('menu.sidebar.updateAvailable')}
-          className="size-2 rounded-full ring-2 ring-sidebar bg-chart-3"
-        />
-      )}
-      {setup && (
-        <span
-          aria-label={t('menu.sidebar.actions.setupOptimizationsHint')}
-          className="size-2 rounded-full ring-2 ring-sidebar bg-blue-500"
-        />
-      )}
-      {donation && (
-        <span
-          aria-label={t('menu.sidebar.supportNightingale')}
-          className="size-2 rounded-full ring-2 ring-sidebar bg-pink-500"
-        />
-      )}
+      <span
+        aria-label={t('menu.sidebar.actions.setupOptimizationsHint')}
+        className="size-2 rounded-full ring-2 ring-sidebar bg-blue-500"
+      />
     </span>
   );
 };
@@ -103,16 +77,10 @@ export const Actions = ({ registerCallback, focusedSidebarIndex }: ActionsProps)
   const { focus, actionsRef } = useMenuFocus();
   const { setShouldRunSetup } = useShouldRunSetup();
 
-  const update = useUpdate();
-  const updateAvailable = update.status === 'available';
-
   const { data: setupRefreshNeeded } = useQuery({
     queryKey: ANALYZER_SETUP_REFRESH,
     queryFn: analyzerSetupRefreshNeeded,
   });
-
-  const { seen: donationSeen } = useDonationSeen();
-  const showDonationBadge = !donationSeen;
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const isMobile = useIsMobile();
@@ -201,11 +169,7 @@ export const Actions = ({ registerCallback, focusedSidebarIndex }: ActionsProps)
                 <Avatar>
                   <AvatarFallback>{profileInitials(profile)}</AvatarFallback>
                 </Avatar>
-                <AvatarBadges
-                  update={updateAvailable}
-                  donation={showDonationBadge}
-                  setup={setupRefreshNeeded === true}
-                />
+                <AvatarBadges setup={setupRefreshNeeded === true} />
               </div>
               <span className="truncate font-medium">
                 {profile ?? t('menu.sidebar.noSelectedProfile')}
@@ -267,26 +231,6 @@ export const Actions = ({ registerCallback, focusedSidebarIndex }: ActionsProps)
               >
                 <CogIcon />
                 {t('common.settings')}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setMode('update')}>
-                <DownloadIcon />
-                <span>{t('menu.sidebar.actions.update')}</span>
-                {updateAvailable && (
-                  <span
-                    aria-label={t('menu.sidebar.actions.updateAvailable')}
-                    className="ml-auto size-2 rounded-full bg-chart-3"
-                  />
-                )}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setMode('donate')}>
-                <HeartIcon />
-                <span>{t('menu.sidebar.actions.donate')}</span>
-                {showDonationBadge && (
-                  <span
-                    aria-label={t('menu.sidebar.actions.supportNightingale')}
-                    className="ml-auto size-2 rounded-full bg-pink-500"
-                  />
-                )}
               </DropdownMenuItem>
               <DropdownMenuItem onClick={() => setMode('about')}>
                 <InfoIcon />

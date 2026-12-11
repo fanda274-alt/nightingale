@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -10,12 +11,17 @@ use crate::analyzer::{
 use crate::cache::CacheDir;
 use crate::library_db;
 use crate::lrc::{self, ParsedLrc};
+use crate::lyrics_search::{self, Found, GOOD_ENOUGH, SongQuery};
 use crate::song::{Song, SongOrigin, TranscriptSource, read_transcript_meta};
 use crate::usdx::decode_text;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct LrclibCandidate {
+    /// LRCLIB's own id, used to drop a result that several searches return.
+    #[serde(default, skip_serializing)]
+    #[ts(skip)]
+    id: Option<i64>,
     #[serde(default, alias = "trackName")]
     pub track_name: String,
     #[serde(default, alias = "artistName")]
@@ -93,26 +99,19 @@ pub struct SidecarLrc {
 
 const SIDECAR_LRC_MAX_BYTES: u64 = 1024 * 1024;
 
-pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
-    let title = &song.title;
-    let artist = &song.artist;
+/// Results that are this song, best first, followed by the other results
+/// with lyrics (closest in length first) so the editor can still offer them.
+struct LrclibResults {
+    matches: Vec<LrclibCandidate>,
+    others: Vec<LrclibCandidate>,
+}
 
-    if title.is_empty() || artist == "Unknown Artist" {
-        return Vec::new();
-    }
-
-    let agent = ureq::Agent::new_with_defaults();
-
-    info!(
-        "[lrclib] Searching: \"{title}\" by \"{artist}\" ({:.0}s, album=\"{}\")",
-        song.duration_secs, song.album
-    );
-
-    let url = format!(
-        "https://lrclib.net/api/search?track_name={}&artist_name={}",
-        urlencoding::encode(title),
-        urlencoding::encode(artist),
-    );
+fn lrclib_search(agent: &ureq::Agent, params: &[(&'static str, String)]) -> Vec<LrclibCandidate> {
+    let query: Vec<String> = params
+        .iter()
+        .map(|(key, value)| format!("{key}={}", urlencoding::encode(value)))
+        .collect();
+    let url = format!("https://lrclib.net/api/search?{}", query.join("&"));
     let resp = match agent
         .get(&url)
         .header("User-Agent", "Nightingale/1.0")
@@ -124,64 +123,123 @@ pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
             return Vec::new();
         }
     };
-    let results: Vec<LrclibCandidate> = match resp.into_body().read_json() {
+    match resp.into_body().read_json() {
         Ok(r) => r,
         Err(e) => {
             warn!("[lrclib] Failed to parse search results: {e}");
-            return Vec::new();
+            Vec::new()
         }
-    };
+    }
+}
 
-    let mut with_lyrics: Vec<_> = results
-        .into_iter()
-        .filter(|r| {
-            !r.plain_lyrics.is_empty()
-                || r.synced_lyrics
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty())
-        })
+/// Fill `lines` (from the plain lyrics, or else from the synced ones) and drop
+/// empty synced payloads; `None` when the result has no lyrics at all.
+fn with_lines(mut r: LrclibCandidate) -> Option<LrclibCandidate> {
+    if r.synced_lyrics
+        .as_deref()
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        r.synced_lyrics = None;
+    }
+    r.lines = r
+        .plain_lyrics
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
         .collect();
+    if r.lines.is_empty()
+        && let Some(parsed) = r
+            .synced_lyrics
+            .as_deref()
+            .and_then(|s| lrc::parse_lrc(s).ok())
+    {
+        r.lines = parsed
+            .segments
+            .into_iter()
+            .map(|segment| segment.text.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+    }
+    (!r.lines.is_empty()).then_some(r)
+}
+
+fn lrclib_results(song: &Song) -> LrclibResults {
+    let query = SongQuery::new(&song.title, &song.artist, &song.album, song.duration_secs);
+    let mut results = LrclibResults {
+        matches: Vec::new(),
+        others: Vec::new(),
+    };
+    if !query.is_searchable() {
+        return results;
+    }
 
     info!(
-        "[lrclib] Search returned {} results with lyrics",
-        with_lyrics.len()
+        "[lrclib] Looking up \"{}\" by \"{}\" ({:.0}s, album=\"{}\"); titles {:?}, artists {:?}",
+        song.title, song.artist, song.duration_secs, song.album, query.titles, query.artists
     );
 
-    let album_lower = song.album.to_lowercase();
-    with_lyrics.sort_by_key(|r| {
-        let album_bonus: i64 = if r.album_name.to_lowercase() == album_lower {
-            0
-        } else {
-            5_000
-        };
-        let duration_penalty = ((r.duration_secs - song.duration_secs).abs() * 10.0) as i64;
-        album_bonus + duration_penalty
-    });
+    let agent = ureq::Agent::new_with_defaults();
+    let mut seen = HashSet::new();
+    let mut scored: Vec<(i64, LrclibCandidate)> = Vec::new();
 
-    with_lyrics
-        .into_iter()
-        .filter_map(|mut r| {
-            r.lines = r
-                .plain_lyrics
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect();
-            // Normalize empty synced payloads to `None` so the frontend can
-            // treat "has LRC" as a simple presence check.
-            if r.synced_lyrics
-                .as_deref()
-                .is_some_and(|s| s.trim().is_empty())
-            {
-                r.synced_lyrics = None;
+    for params in lyrics_search::search_plan(&query) {
+        let found = lrclib_search(&agent, &params);
+        info!(
+            "[lrclib] Search {params:?} returned {} results",
+            found.len()
+        );
+        for candidate in found.into_iter().filter_map(with_lines) {
+            let key = candidate.id.map_or_else(
+                || {
+                    format!(
+                        "{}|{}|{}",
+                        candidate.track_name, candidate.artist_name, candidate.duration_secs
+                    )
+                },
+                |id| id.to_string(),
+            );
+            if !seen.insert(key) {
+                continue;
             }
-            if r.lines.is_empty() && r.synced_lyrics.is_none() {
-                None
-            } else {
-                Some(r)
+            let found = Found {
+                track: &candidate.track_name,
+                artist: &candidate.artist_name,
+                album: &candidate.album_name,
+                duration_secs: candidate.duration_secs,
+                has_synced: candidate.synced_lyrics.is_some(),
+            };
+            match lyrics_search::score(&query, &found) {
+                Some(score) => scored.push((score, candidate)),
+                None => results.others.push(candidate),
             }
-        })
-        .collect()
+        }
+        if scored.iter().any(|(score, _)| *score <= GOOD_ENOUGH) {
+            break;
+        }
+    }
+
+    scored.sort_by_key(|(score, _)| *score);
+    results.matches = scored.into_iter().map(|(_, c)| c).collect();
+    results
+        .others
+        .sort_by_key(|c| ((c.duration_secs - song.duration_secs).abs() * 10.0).round() as i64);
+    info!(
+        "[lrclib] {} matching results, {} others",
+        results.matches.len(),
+        results.others.len()
+    );
+    results
+}
+
+/// Every LRCLIB result with lyrics for the song, the ones that are this song
+/// first. The lyrics editor lists them all; the analyzer only takes a match.
+pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
+    let LrclibResults {
+        mut matches,
+        others,
+    } = lrclib_results(song);
+    matches.extend(others);
+    matches
 }
 
 pub fn search_lrclib_for_hash(file_hash: &str) -> Vec<LrclibCandidate> {
@@ -528,6 +586,54 @@ fn write_lyrics_json(
     Ok(out)
 }
 
+/// Lyrics to register for a fetched result: its line timings become alignment
+/// windows only when the entry is as long as the file.
+fn lyrics_from_candidate(candidate: &LrclibCandidate, song_duration_secs: f64) -> LyricsFile {
+    let timed = candidate
+        .synced_lyrics
+        .as_deref()
+        .filter(|_| lyrics_search::windows_fit(candidate.duration_secs, song_duration_secs))
+        .and_then(|text| lrc::parse_lrc(text).ok())
+        .map(|parsed| {
+            parsed
+                .segments
+                .into_iter()
+                .filter(|segment| !segment.text.trim().is_empty() && segment.end > segment.start)
+                .map(|segment| {
+                    (
+                        segment.text.trim().to_string(),
+                        LineWindow {
+                            start: segment.start,
+                            end: segment.end,
+                        },
+                    )
+                })
+                .unzip::<_, _, Vec<_>, Vec<_>>()
+        })
+        .filter(|(lines, _)| !lines.is_empty());
+
+    match timed {
+        Some((lines, windows)) => LyricsFile {
+            lines,
+            windows: Some(windows),
+        },
+        None => LyricsFile {
+            lines: candidate.lines.clone(),
+            windows: None,
+        },
+    }
+}
+
+/// The language a lyrics file is written in, judged from its script.
+pub(crate) fn lyrics_file_language(path: &Path) -> Option<&'static str> {
+    let bytes = std::fs::read(path).ok()?;
+    let file = serde_json::from_slice::<LyricsFile>(&bytes).ok()?;
+    lyrics_search::script_language(&file.lines)
+}
+
+/// Register the song's lyrics before alignment: an existing lyrics file (typed
+/// or pasted in the editor) wins, otherwise the best LRCLIB match is saved.
+/// `None` sends the song to speech recognition instead.
 pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathBuf> {
     let existing = cache.lyrics_path(&song.file_hash);
     if existing.is_file() {
@@ -538,19 +644,27 @@ pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathB
         return Some(existing);
     }
 
-    let candidates = lrclib_candidates(song);
-    let pick = candidates.into_iter().next()?;
+    let Some(pick) = lrclib_results(song).matches.into_iter().next() else {
+        info!("[lrclib] No matching lyrics found; the vocals will be transcribed instead");
+        return None;
+    };
 
+    let lyrics = lyrics_from_candidate(&pick, song.duration_secs);
     info!(
-        "[lrclib] Picked \"{}\" from \"{}\" (duration {:.0}s, delta {:.1}s)",
+        "[lrclib] Picked \"{}\" by \"{}\" (duration {:.0}s, delta {:.1}s): {} lines{}",
         pick.track_name,
-        pick.album_name,
+        pick.artist_name,
         pick.duration_secs,
-        (pick.duration_secs - song.duration_secs).abs()
+        (pick.duration_secs - song.duration_secs).abs(),
+        lyrics.lines.len(),
+        if lyrics.windows.is_some() {
+            ", with line timings"
+        } else {
+            ""
+        }
     );
-    info!("[lrclib] Extracted {} lines", pick.lines.len());
 
-    match write_lyrics_file(cache, &song.file_hash, &pick.lines) {
+    match write_lyrics_json(cache, &song.file_hash, &lyrics) {
         Ok(out) => {
             info!("[lrclib] Lyrics saved to {}", out.display());
             Some(out)
@@ -559,5 +673,70 @@ pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathB
             warn!("[lrclib] Failed to write lyrics: {e}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LrclibCandidate, lyrics_from_candidate, with_lines};
+
+    const SYNCED: &str = "[00:10.00]첫 줄\n[00:14.50]둘째 줄\n[00:19.00]\n[00:21.00]셋째 줄\n";
+
+    fn candidate(duration_secs: f64, plain: &str, synced: Option<&str>) -> LrclibCandidate {
+        LrclibCandidate {
+            id: Some(1),
+            track_name: "좋은 날".to_string(),
+            artist_name: "IU".to_string(),
+            album_name: String::new(),
+            duration_secs,
+            lines: Vec::new(),
+            synced_lyrics: synced.map(str::to_string),
+            plain_lyrics: plain.to_string(),
+        }
+    }
+
+    #[test]
+    fn same_length_keeps_line_timings_as_windows() {
+        let found = with_lines(candidate(233.0, "첫 줄\n둘째 줄\n셋째 줄", Some(SYNCED)));
+        let lyrics = found.map(|c| lyrics_from_candidate(&c, 234.0));
+        let lyrics = lyrics.as_ref();
+        assert_eq!(
+            lyrics.map(|l| l.lines.clone()),
+            Some(vec![
+                "첫 줄".to_string(),
+                "둘째 줄".to_string(),
+                "셋째 줄".to_string()
+            ])
+        );
+        let windows = lyrics.and_then(|l| l.windows.clone()).unwrap_or_default();
+        assert_eq!(windows.len(), 3);
+        assert!((windows[0].start - 10.0).abs() < 1e-6);
+        assert!((windows[1].end - 19.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn different_length_uses_text_only() {
+        let found = with_lines(candidate(233.0, "첫 줄\n둘째 줄\n셋째 줄", Some(SYNCED)));
+        let lyrics = found.map(|c| lyrics_from_candidate(&c, 290.0));
+        assert!(lyrics.as_ref().is_some_and(|l| l.windows.is_none()));
+        assert_eq!(lyrics.map(|l| l.lines.len()), Some(3));
+    }
+
+    #[test]
+    fn synced_only_results_still_give_lines() {
+        let found = with_lines(candidate(233.0, "", Some(SYNCED)));
+        assert_eq!(
+            found.map(|c| c.lines),
+            Some(vec![
+                "첫 줄".to_string(),
+                "둘째 줄".to_string(),
+                "셋째 줄".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn results_without_lyrics_are_dropped() {
+        assert!(with_lines(candidate(233.0, "  \n", Some(" "))).is_none());
     }
 }
