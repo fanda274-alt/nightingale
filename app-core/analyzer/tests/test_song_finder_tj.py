@@ -243,7 +243,10 @@ class DownloadTest(unittest.TestCase):
             self.assertEqual(out.read_bytes(), b"x" * 100)
             self.assertEqual(sorted(p.name for p in out.parent.iterdir()), ["h_tj.mp4"])
         opts = FakeYoutubeDL.last_opts
-        self.assertIn("height<=480", opts["format"])
+        self.assertTrue(opts["format"].startswith("bv*[height<=480]+ba"))
+        # A video with no small rendition still downloads, capped at 720p.
+        self.assertIn("height<=720", opts["format"])
+        self.assertNotIn("height<=1080", opts["format"])
         self.assertNotIn("/b/", opts["format"] + "/")
         self.assertEqual(opts["format_sort"][0], "res:360")
         self.assertEqual(opts["ffmpeg_location"], "/x/ffmpeg")

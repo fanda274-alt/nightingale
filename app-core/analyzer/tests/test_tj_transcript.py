@@ -177,6 +177,18 @@ class CoverageTest(Base):
         out, _ = self.run_tj(tj_segments(LINES, skip={2, 7}))
         self.assertIsNone(out)
 
+    def test_lines_estimated_by_time_lyrics_do_not_count_as_on_screen(self):
+        # time_lyrics itself spreads the words of unseen lines over their gap
+        # (all marked estimated) instead of leaving the line out.
+        est = {(li, wi) for li in (2, 7) for wi in range(4)}
+        out, _ = self.run_tj(tj_segments(LINES, estimated=est))
+        self.assertIsNone(out)
+        # One such line is still fine.
+        est = {(4, wi) for wi in range(4)}
+        out, _ = self.run_tj(tj_segments(LINES, estimated=est))
+        self.assertIsNotNone(out)
+        self.assertEqual(out["timing_stats"]["lines_on_screen"], 0.9)
+
     def test_too_many_estimated_words_falls_back(self):
         est = {(li, wi) for li in range(10) for wi in range(4) if wi < 2}
         out, _ = self.run_tj(tj_segments(LINES, estimated=est))

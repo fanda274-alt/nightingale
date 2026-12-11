@@ -214,14 +214,17 @@ def build_tj_transcript(
     by_line = _assign_lines(list(segments or []), lines)
     _check_times(by_line)
 
-    line_coverage = len(by_line) / len(lines)
+    # time_lyrics already spreads the words of lines it did not see over their
+    # gap (marked estimated): such a line was not on screen.
+    on_screen = sum(1 for seg in by_line.values() if any(not w.get("estimated") for w in seg["words"]))
+    line_coverage = on_screen / len(lines)
     total_words = max(1, len(tj_timing.split_lyric_words(lines)))
     timed_words = sum(
         1 for seg in by_line.values() for w in seg["words"] if not w.get("estimated")
     )
     timed_share = timed_words / total_words
     _log(
-        f"{len(by_line)}/{len(lines)} lines, {timed_words}/{total_words} words read from the video "
+        f"{on_screen}/{len(lines)} lines, {timed_words}/{total_words} words read from the video "
         f"(stats: {_clean_stats(stats)})"
     )
     if line_coverage < MIN_LINE_COVERAGE:

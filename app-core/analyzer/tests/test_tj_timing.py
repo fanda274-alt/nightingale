@@ -162,6 +162,17 @@ class TjVideoTest(unittest.TestCase):
             T.time_lyrics(path, self.orig_path, other)
         self.assertIn("lyrics", str(ctx.exception))
 
+    def test_lyrics_with_an_extra_repeat_are_rejected(self):
+        # The lyrics repeat two lines the singer does not sing again (a chorus
+        # written out once more than in this version): there is no room for
+        # them between the lines on screen, so none of it can be trusted.
+        lines = self.LINES
+        fetched = lines[:3] + lines[1:3] + lines[3:]
+        path, _ = self._video("plain")
+        with _Quiet(), self.assertRaises(T.TjTimingError) as ctx:
+            T.time_lyrics(path, self.orig_path, fetched)
+        self.assertIn("not on screen", str(ctx.exception))
+
     def test_unrelated_soundtrack_is_rejected(self):
         path, _ = self._video("plain")
         other = self.S.make_score(9, self.LINES[::-1])
@@ -182,6 +193,31 @@ class TjVideoTest(unittest.TestCase):
 
 
 @unittest.skipUnless(E2E, "needs ffmpeg and Pillow")
+class EnglishTest(unittest.TestCase):
+    LINES = ["Hold me close tonight", "Under the city lights", "We were young and free", "Dancing in the rain",
+             "Never let me go", "Sing it one more time", "All the stars above", "Shining down on you"]
+
+    def test_english_lyrics(self):
+        # Latin letters differ in width (i, l vs m, w): a flat width per
+        # letter made English lines fit too loosely to be trusted.
+        import tj_synth as S
+
+        tmp = tempfile.mkdtemp(prefix="tj_en_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        score = S.make_score(6, self.LINES)
+        orig_path, video = os.path.join(tmp, "orig.wav"), os.path.join(tmp, "en.mp4")
+        S.write_wav(orig_path, S.render_audio(score, karaoke=False))
+        layouts = S.render_video(score, video, S.render_audio(score, karaoke=True), S.find_font())
+        with _Quiet():
+            segments, stats = T.time_lyrics(video, orig_path, self.LINES)
+        self.assertGreaterEqual(stats["coverage"], 0.85)
+        starts, ends = _errors(S, score, layouts, self.LINES, segments)
+        self.assertGreaterEqual(len(starts), 30)
+        self.assertLess(float(np.median(starts)), 0.08)
+        self.assertLess(float(np.percentile(starts, 95)), 0.3)
+
+
+@unittest.skipUnless(E2E, "needs ffmpeg and Pillow")
 class SyncTest(unittest.TestCase):
     def test_key_shift_and_tempo(self):
         import tj_synth as S
@@ -197,7 +233,94 @@ class SyncTest(unittest.TestCase):
             self.assertAlmostEqual(smap(t), S.orig_time(t), delta=0.12)
 
 
+    def test_cut_section_keeps_the_map_sharp(self):
+        # TJ's arrangement drops (or adds) a few seconds: the map must jump
+        # there, not smear the jump over the words around it.
+        import tj_synth as S
+
+        score = S.make_score(5, S.LYRICS)
+        orig = S.render_audio(score, karaoke=False)
+        tj = S.render_audio(score, karaoke=True)
+        sr, c0, cut = S.SR, 60.0, 6.0
+        orig_cut = np.concatenate([orig[:int(c0 * sr)], orig[int((c0 + cut) * sr):]])
+        a = S.tj_time(c0)
+        tj_cut = np.concatenate([tj[:int(a * sr)], tj[int((a + cut * S.TJ_RATE) * sr):]])
+        for name, t_audio, o_audio in (("song shorter", tj, orig_cut), ("video shorter", tj_cut, orig)):
+            with _Quiet():
+                smap = T.sync_map(t_audio, o_audio, sr, (S.TJ_OFFSET + 5, len(t_audio) / sr - 5))
+            errs = []
+            for to in np.arange(15.0, 105.0, 1.0):
+                if c0 - 1 <= to < c0 + cut + 1:
+                    continue
+                if name == "song shorter":
+                    tt, want = S.tj_time(to), (to if to < c0 else to - cut)
+                else:
+                    tt, want = (S.tj_time(to) if to < c0 else S.tj_time(to) - cut * S.TJ_RATE), to
+                errs.append(abs(smap(tt) - want))
+            self.assertLess(max(errs), 0.12, f"{name}: map errors {np.round(errs, 2)}")
+
+
+class _Map:
+    tempo = 1.0
+
+    def __init__(self, fn):
+        self.fn = fn
+
+    def __call__(self, t):
+        return self.fn(t)
+
+
 class HelperTest(unittest.TestCase):
+    def test_lines_squeezed_by_the_sync_are_rejected(self):
+        ln = T.TjLine(0, 20.0, 24.0, 0, 200, np.arange(0, 201.0), np.linspace(20, 24, 201))
+        reading = T.WipeReading([ln], 30.0, 640)
+        match = [T.LineMatch(0, 0, 3, 1.0)]
+        T._check_line_spans(reading, match, _Map(lambda t: t - 2.0))
+        # The video has a part the song lacks: the sync holds still across it.
+        with self.assertRaises(T.TjTimingError):
+            T._check_line_spans(reading, match, _Map(lambda t: min(t, 21.0)))
+
+    def test_line_wiped_in_one_jump_is_not_timed(self):
+        def band(front):  # front column per frame; text in columns 50..250
+            n, w = len(front), 300
+            U = np.zeros((n, w), dtype=np.uint16)
+            S = np.zeros((n, w), dtype=np.uint16)
+            for t, f in enumerate(front):
+                U[t, max(50, f):250] = 6
+                S[t, 50:max(50, f)] = 6
+            return T._band_lines(0, U, S, 30.0, 20.0)
+
+        steady = [50] * 10 + list(range(50, 250, 5)) + [250] * 10
+        lines = band(steady)
+        self.assertEqual(len(lines), 1)
+        self.assertAlmostEqual(lines[0].end - lines[0].start, 40 / 30.0, delta=0.1)
+        # The same line shown, then all of it sung from one frame to the next
+        # (the video skips a part): not a wipe anyone sang.
+        self.assertEqual(band([50] * 30 + [250] * 30), [])
+
+    def test_latin_letters_are_proportional(self):
+        self.assertLess(T.char_units("ill"), 0.8 * T.char_units("mow"))
+        self.assertLess(T.char_units("I"), 0.6 * T.char_units("W"))
+        # On average still about half a syllable.
+        self.assertAlmostEqual(T.char_units("the quick brown fox") / 18, 0.46, delta=0.06)
+        self.assertEqual(T.char_units("하늘"), 2.0)
+
+    def test_estimated_words_need_room(self):
+        words = T.split_lyric_words(["하나 둘", "셋 넷 다섯 여섯", "일곱 여덟"])
+        timed = {"start": 0.0, "end": 0.5, "_syl": []}
+
+        def timings(gap):
+            t = [None] * len(words)
+            t[0] = dict(timed)
+            t[1] = dict(timed, start=1.0, end=1.5)
+            t[6] = dict(timed, start=1.5 + gap, end=2.0 + gap)
+            t[7] = dict(timed, start=2.5 + gap, end=3.0 + gap)
+            return t
+
+        segs = T._segments(["하나 둘", "셋 넷 다섯 여섯", "일곱 여덟"], words, timings(2.0))
+        self.assertTrue(all(w["estimated"] for w in segs[1]["words"]))
+        with self.assertRaises(T.TjTimingError):
+            T._segments(["하나 둘", "셋 넷 다섯 여섯", "일곱 여덟"], words, timings(0.2))
     def test_packed_classes_match_rgb(self):
         rng = np.random.default_rng(0)
         rgb = rng.integers(0, 32, (40, 50, 3)).astype(np.uint8) * 8

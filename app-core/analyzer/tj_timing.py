@@ -483,6 +483,7 @@ def read_wipes(path: str, info: VideoInfo, palette: Palette) -> WipeReading:
     return WipeReading(lines, fps, width)
 
 
+MAX_FRAME_JUMP = 3.5  # text heights (about syllables) the front may move from one frame to the next
 TEXT_SEEN = 0.1  # share of a line's frames a column must show unsung text to count as text
 SPLIT_CHANGE = 0.3  # share of text columns that must change at once for a new line
 
@@ -559,6 +560,11 @@ def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: flo
         span = x1 - x0
         if fx[-1] - x0 < 0.6 * span or fx[0] - x0 > 0.3 * span:
             continue  # not a sung line (title card, preview that never got wiped)
+        if text_h > 0 and fx.size >= 2 and np.diff(fx).max() > MAX_FRAME_JUMP * text_h:
+            # Many syllables turned sung from one frame to the next: no one
+            # sings that fast. A cut or a page change, not a wipe; leave the
+            # line for the lyrics to fill in rather than time it wrong.
+            continue
         xs = np.arange(x0, x1 + 1, dtype=np.float64)
         ts = _crossing_times(fx, ft, xs)
         profile = seen[x0:x1] >= max(3, TEXT_SEEN * (r1 - r0))
@@ -640,6 +646,21 @@ def _text_profile(ln: TjLine) -> np.ndarray:
 SPACE_UNITS = 0.3
 
 
+# Latin letters and digits are proportional: widths in em of a common sans
+# (Arial/Helvetica metrics); a Hangul syllable is about one em.
+_LATIN_EM = dict(zip(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    [0.556, 0.556, 0.5, 0.556, 0.556, 0.278, 0.556, 0.556, 0.222, 0.222, 0.5, 0.222, 0.833,
+     0.556, 0.556, 0.556, 0.556, 0.333, 0.5, 0.278, 0.556, 0.5, 0.722, 0.5, 0.5, 0.5,
+     0.667, 0.667, 0.722, 0.722, 0.667, 0.611, 0.778, 0.722, 0.278, 0.5, 0.667, 0.556, 0.833,
+     0.722, 0.778, 0.667, 0.778, 0.722, 0.667, 0.611, 0.722, 0.667, 0.944, 0.667, 0.667, 0.611]
+    + [0.556] * 10,
+))
+# Bold karaoke fonts and their outline narrow the gap between thin and wide
+# letters: blend the proportional width with the average one.
+_LATIN_BLEND = 0.8
+
+
 def char_units(text: str) -> float:
     """Rough on-screen width of ``text`` in Hangul-syllable widths."""
     total = 0.0
@@ -647,6 +668,9 @@ def char_units(text: str) -> float:
         o = ord(ch)
         if 0xAC00 <= o <= 0xD7A3 or 0x3040 <= o <= 0x30FF or 0x4E00 <= o <= 0x9FFF or 0x3130 <= o <= 0x318F:
             total += 1.0
+        elif ch in _LATIN_EM:
+            avg = 0.68 if ch.isupper() else (0.55 if ch.isdigit() else 0.52)
+            total += _LATIN_BLEND * _LATIN_EM[ch] * (avg / (0.68 if ch.isupper() else (0.556 if ch.isdigit() else 0.5))) + (1 - _LATIN_BLEND) * avg
         elif ch.isupper():
             total += 0.68
         elif ch.isalpha():
@@ -1050,8 +1074,8 @@ def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
     typical = float(np.median(cost[np.ix_(sound_x[::5], np.nonzero(~silent_y)[0][::5])])) if sound_x.size else 1.0
     contrast = mean_cost / max(1e-6, typical)
 
-    # Local straight-line fits over +-8 s turn the 0.1 s path steps into a
-    # smooth, sub-step map.
+    # Local straight-line fits over +-8 s give the overall tempo (and a
+    # first, smooth map).
     grid = np.arange(0.0, len(X) * SYNC_HOP + 1e-9, 0.5)
     vals = np.empty_like(grid)
     slopes = np.empty_like(grid)
@@ -1062,10 +1086,15 @@ def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
         A = np.stack([tt[sel] - t, np.ones(np.size(tt[sel]))], axis=1)
         coef, *_ = np.linalg.lstsq(A, to[sel], rcond=None)
         slopes[g], vals[g] = coef
-    vals = np.maximum.accumulate(vals)
     reg = (grid >= lo) & (grid <= hi)
     tempo = float(np.median(slopes[reg])) if reg.any() else 1.0
     offset = float(np.median(vals[reg] - grid[reg] * tempo)) if reg.any() else 0.0
+    # A smooth fit smears a jump in the path (TJ's arrangement cut or added
+    # a few bars) over +-8 s, which puts the words next to it seconds off.
+    # Refit, each time only from the path points on the same piece of the
+    # path: those whose offset at the overall tempo matches the running
+    # median offset there (a median keeps steps sharp).
+    vals = _piecewise_map(tt, to, grid, tempo, vals)
     _log(f"soundtrack sync: key shift {shift}, tempo x{tempo:.3f}, offset {offset:+.2f}s, "
          f"mean distance {mean_cost:.3f} ({contrast:.2f} of typical)")
     if mean_cost > MAX_SYNC_COST or contrast > MAX_SYNC_CONTRAST:
@@ -1076,6 +1105,53 @@ def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
         if np.percentile(s, 10) < 0.75 or np.percentile(s, 90) > 1.33:
             raise TjTimingError("the karaoke soundtrack runs at a very different speed")
     return SyncMap(grid, vals, shift, mean_cost, offset, tempo, contrast)
+
+
+SYNC_PIECE_TOL = 0.3  # s: path points this close to the running median offset are on the same piece
+SYNC_MEDIAN_S = 2.0  # half-width of the running median along the path
+
+
+def _running_median(x: np.ndarray, half: int) -> np.ndarray:
+    if x.size == 0:
+        return x.copy()
+    pad = np.pad(x, half, mode="edge")
+    win = np.lib.stride_tricks.sliding_window_view(pad, 2 * half + 1)
+    return np.median(win, axis=1)
+
+
+def _piecewise_map(tt: np.ndarray, to: np.ndarray, grid: np.ndarray, tempo: float,
+                   smooth: np.ndarray) -> np.ndarray:
+    """Video time -> original time at ``grid``, following steps in the DTW path.
+
+    ``smooth`` is the +-8 s straight-line map, used where too few path points
+    agree with the local offset."""
+    off = to - tempo * tt
+    med = _running_median(off, max(1, int(round(SYNC_MEDIAN_S / SYNC_HOP))))
+    vals = np.empty_like(grid)
+    for g, t in enumerate(grid):
+        k = int(np.clip(np.searchsorted(tt, t), 0, len(tt) - 1))
+        ref = med[k]
+        sel = (np.abs(tt - t) <= 8.0) & (np.abs(off - ref) <= SYNC_PIECE_TOL)
+        # Only the points of the stretch around t: a later piece at the same
+        # offset (after a cut and a matching insert) is a different stretch.
+        idx = np.nonzero(sel)[0]
+        if idx.size >= 10:
+            # keep the run of selected indices that contains (or is nearest) k
+            breaks = np.nonzero(np.diff(idx) > int(round(1.0 / SYNC_HOP)))[0]
+            starts = np.concatenate(([0], breaks + 1))
+            ends = np.concatenate((breaks + 1, [idx.size]))
+            best = min(range(len(starts)), key=lambda r: 0 if idx[starts[r]] <= k < idx[ends[r] - 1] + 1
+                       else min(abs(idx[starts[r]] - k), abs(idx[ends[r] - 1] - k)))
+            idx = idx[starts[best]:ends[best]]
+        if idx.size >= 10 and np.ptp(tt[idx]) >= 1.0:
+            A = np.stack([tt[idx] - t, np.ones(idx.size)], axis=1)
+            coef, *_ = np.linalg.lstsq(A, to[idx], rcond=None)
+            vals[g] = coef[1]
+        elif idx.size:
+            vals[g] = ref + tempo * t
+        else:
+            vals[g] = smooth[g]
+    return np.maximum.accumulate(vals)
 
 
 # ---------------------------------------------------------------------------
@@ -1271,6 +1347,7 @@ def time_lyrics(video_path: str, audio_path: str, lines: list[str], *,
     stats.update(tempo=smap.tempo, offset=smap.offset, key_shift=smap.key_shift, sync_cost=smap.mean_cost,
                  sync_contrast=smap.contrast)
 
+    _check_line_spans(reading, matches, smap)
     timings = word_timings(reading, lyric_words, matches, unit_px, smap)
     segments = _segments(lines, lyric_words, timings)
     stats["total_s"] = time.perf_counter() - t0
@@ -1278,11 +1355,50 @@ def time_lyrics(video_path: str, audio_path: str, lines: list[str], *,
     return segments, stats
 
 
+LINE_SPAN_RATIO = (0.6, 1.6)  # a sung line's length in the song / its length on screen (at the tempo)
+
+
+def _check_line_spans(reading: WipeReading, matches: list[LineMatch], smap) -> None:
+    """Every line wiped on screen must last about as long in the song.
+
+    When TJ's arrangement has a part the song does not (an extra chorus, a
+    longer bridge), the sync squeezes that part into a moment of the song and
+    the lines shown in it would all be timed on top of each other.
+    """
+    tempo = float(getattr(smap, "tempo", 1.0)) or 1.0
+    for m in matches:
+        ln = reading.lines[m.tj_line]
+        d_tj = ln.end - ln.start
+        if d_tj < 1.0:
+            continue
+        ratio = (smap(ln.end) - smap(ln.start)) / (d_tj * tempo)
+        if not LINE_SPAN_RATIO[0] <= ratio <= LINE_SPAN_RATIO[1]:
+            raise TjTimingError(
+                f"the karaoke arrangement differs from the song around {ln.start:.0f}s of the video "
+                f"(a line lasting {d_tj:.1f}s there maps to {ratio * d_tj * tempo:.1f}s of the song)")
+
+
+MIN_EST_UNITS = 4.0  # estimated words wider than this (in syllables)...
+MIN_EST_S_PER_UNIT = 0.08  # ...need at least this much time per syllable in their gap
+
+
 def _segments(lines: list[str], lyric_words: list[LyricWord], timings: list[dict | None]) -> list[dict]:
     # Words the screen did not show get times between their timed neighbours.
     timed = [i for i, t in enumerate(timings) if t is not None]
     if not timed:
         raise TjTimingError("no lyric word got a time")
+    # Unless there is no room for them: then the lyrics have words that are
+    # not sung there (a chorus repeated once more than in the song, a verse
+    # of another version), and the ones around them may be matched wrong too.
+    for p, q in zip(timed, timed[1:]):
+        if q - p < 2:
+            continue
+        units = sum(w.units for w in lyric_words[p + 1:q])
+        gap = timings[q]["start"] - timings[p]["end"]  # type: ignore[index]
+        if units >= MIN_EST_UNITS and gap < MIN_EST_S_PER_UNIT * units:
+            raise TjTimingError(
+                f"{q - p - 1} lyric words ({lyric_words[p + 1].text!r}...) were not on screen and have "
+                f"only {max(0.0, gap):.1f}s between their neighbours")
     entries: list[dict | None] = []
     for i, w in enumerate(lyric_words):
         t = timings[i]
