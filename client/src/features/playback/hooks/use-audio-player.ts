@@ -16,6 +16,7 @@ import { playbackAdapter } from '@/bridge/playback';
 import {
   AudioClock,
   OUTPUT_DELAY_REFRESH_MS,
+  type ClockPhase,
   outputDelaySec,
 } from '@/features/playback/lib/audio-clock';
 import { mixToMono } from '@/features/playback/lib/mono-mix';
@@ -25,9 +26,11 @@ import { t } from '@/i18n';
  * `time` is the audible song position (render position minus the device's
  * output delay) for lyrics, video and HUD. `renderTime` is the raw render
  * position, for mic scoring whose latency calibration already includes the
- * output delay.
+ * output delay. `phase` is what the clock is doing (see `ClockPhase`): only it
+ * tells a real hold (start, seek, pause) from a position that merely did not
+ * move between two late or coarse frames.
  */
-export type TimeSubscriber = (time: number, renderTime: number) => void;
+export type TimeSubscriber = (time: number, renderTime: number, phase: ClockPhase) => void;
 
 type InitialVolumes = {
   guide: number;
@@ -136,11 +139,14 @@ export function useAudioPlayer(
     };
   }, []);
 
-  const notifySubscribers = useCallback((currentTime: number) => {
+  const notifySubscribers = useCallback(() => {
+    const ctx = ctxRef.current;
+    const time = clock.startOffset();
+    const phase = ctx ? clock.phase(ctx.currentTime, outputDelayRef.current) : 'stopped';
     for (const fn of subscribersRef.current) {
-      fn(currentTime, currentTime);
+      fn(time, time, phase);
     }
-  }, []);
+  }, [clock]);
 
   const stopSources = useCallback(() => {
     playingRef.current = false;
@@ -336,13 +342,14 @@ export function useAudioPlayer(
         }
         const renderTime = clock.renderTime(tickCtx.currentTime);
         const currentTime = clock.audibleTime(tickCtx.currentTime, outputDelayRef.current);
+        const phase = clock.phase(tickCtx.currentTime, outputDelayRef.current);
         // Always deliver the last drained position, whatever the throttle says.
         const drained = !clock.isRunning() && !clock.isDraining();
 
         if (drained || now - lastNotify >= NOTIFY_INTERVAL) {
           lastNotify = now;
           for (const fn of subscribersRef.current) {
-            fn(currentTime, renderTime);
+            fn(currentTime, renderTime, phase);
           }
         }
       }
@@ -397,7 +404,8 @@ export function useAudioPlayer(
         setIsPlaying(true);
       }
 
-      notifySubscribers(time);
+      // The clock's own start offset: a seek past the end is clamped to it.
+      notifySubscribers();
       setIsFinished(false);
     },
     [clock, stopSources, startSources, notifySubscribers],

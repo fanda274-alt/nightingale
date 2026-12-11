@@ -41,6 +41,18 @@ export function audibleTime(renderTime: number, startOffset: number, delaySec: n
   return Math.max(startOffset, renderTime - delaySec);
 }
 
+/**
+ * What the audible clock is doing, as the clock itself knows it (not guessed
+ * from whether the position moved since the last frame):
+ * - `holding`: sources started (start, resume, seek) but their first samples
+ *   are not heard yet; the position deliberately stands still;
+ * - `playing`: the running sources are being heard;
+ * - `draining`: stopped (pause, song end) while the samples already sent to
+ *   the device play out;
+ * - `stopped`: nothing is being heard.
+ */
+export type ClockPhase = 'stopped' | 'holding' | 'playing' | 'draining';
+
 /** Render position `pos` was reached at context time `ctxTime`. */
 type Anchor = {
   readonly pos: number;
@@ -141,6 +153,17 @@ export class AudioClock {
 
     this.floor = Math.max(this.floor, time);
     return this.floor;
+  }
+
+  /** See {@link ClockPhase}. */
+  phase(ctxNow: number, delaySec: number): ClockPhase {
+    const heardAt = ctxNow - delaySec;
+    const running = this.running;
+    if (running !== null) {
+      return heardAt >= running.ctxTime ? 'playing' : 'holding';
+    }
+    const tail = this.tail;
+    return tail !== null && heardAt < tail.ctxTime ? 'draining' : 'stopped';
   }
 
   /** Stopped, but samples rendered before the stop are still being heard. */
