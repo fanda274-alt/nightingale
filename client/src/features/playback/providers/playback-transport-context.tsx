@@ -142,24 +142,28 @@ export function PlaybackTransportProvider({
     return () => setWakeLockDesired(false);
   }, [audio.isPlaying]);
 
+  // The audio object is rebuilt on every volume or play-state change; depend on
+  // its stable callbacks only so these handlers keep their identity.
+  const { pause: pauseAudio, resume: resumeAudio, cleanup: cleanupAudio } = audio;
+
   const handlePause = useCallback(() => {
-    audio.pause();
+    pauseAudio();
     setPaused(true);
-  }, [audio]);
+  }, [pauseAudio]);
 
   const handleContinue = useCallback(() => {
     setPaused(false);
-    audio.resume();
-  }, [audio]);
+    resumeAudio();
+  }, [resumeAudio]);
 
   const handleExit = useCallback(() => {
-    audio.cleanup();
+    cleanupAudio();
     if (isSessionPlayback()) {
       void closePlaybackWindow();
       return;
     }
     void navigate('/', { replace: true });
-  }, [audio, navigate]);
+  }, [cleanupAudio, navigate]);
 
   const stateValue = useMemo<PlaybackTransportState>(
     () => ({
