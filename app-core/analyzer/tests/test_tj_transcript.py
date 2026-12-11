@@ -252,6 +252,16 @@ class FailureTest(Base):
         self.assertIsNone(out)
         self.assertEqual(unused, ["RuntimeError: no wipe found"])
 
+    def test_out_of_memory_is_not_reported_unreadable(self):
+        for err in (MemoryError(), RuntimeError("[enforce fail at alloc_cpu.cpp:117] "
+                                                "DefaultCPUAllocator: not enough memory")):
+            unused = []
+            with mock.patch.object(tj_timing, "time_lyrics", side_effect=err):
+                out = tt.try_tj_transcript(self.video, self.audio, self.lyrics,
+                                           language_override="ko", unused=unused)
+            self.assertIsNone(out)
+            self.assertEqual(unused, [], repr(err))
+
     def test_missing_video_is_not_reported_unreadable(self):
         os.remove(self.video)
         unused = []
