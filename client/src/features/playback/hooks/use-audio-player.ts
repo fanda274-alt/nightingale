@@ -367,7 +367,11 @@ export function useAudioPlayer(
       vocalsBufRef.current = null;
       vocalsGainRef.current = null;
       masterGainRef.current = null;
-      void ctx.close();
+      // `cleanup()` (exit) already closed it, and closing a closed context
+      // rejects (an unhandled InvalidStateError on every exit).
+      if (ctxRef.current === ctx) {
+        void ctx.close();
+      }
       ctxRef.current = null;
     };
   }, [adapter, clock, enabled, fileHash, initialGuideVolume, initialMasterVolume, stopSources]);
