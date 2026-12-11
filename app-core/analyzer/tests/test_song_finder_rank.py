@@ -329,6 +329,27 @@ class RankDetails(unittest.TestCase):
                          {"id", "url", "title", "channel", "duration", "views", "score", "notes", "artist",
                           "songTitle"})
 
+    def test_a_title_cut_inside_an_emoji_does_not_lose_the_results(self):
+        # YouTube sometimes cuts a long title in the middle of an emoji's surrogate pair.
+        import io
+        import json
+        from unittest import mock
+        entries = [e("cut", "아이유 좋은 날 \ud83c", "팬 채널", m(3, 53), 10),
+                   e("topic", "좋은 날", "아이유 - Topic", m(3, 53), 1_000)]
+        buf = io.BytesIO()
+        out = io.TextIOWrapper(buf, encoding="utf-8")
+        ranked = sf.rank_candidates(entries, "아이유 좋은 날", False)
+        with mock.patch.object(sf, "find_deno", return_value=None), \
+                mock.patch.object(sf, "search_youtube", return_value=ranked), \
+                mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", io.StringIO()):
+            code = sf.main(["search", "--query", "아이유 좋은 날"])
+            out.flush()
+        events = [json.loads(line) for line in buf.getvalue().decode("utf-8").splitlines()]
+        self.assertEqual(code, 0)
+        self.assertEqual(events[-1]["event"], "result")
+        self.assertEqual(len(events[-1]["candidates"]), 2)
+        self.assertEqual(sf.safe_filename("아이유 - 좋은 날 \ud83c"), "아이유 - 좋은 날")
+
     def test_search_cli_accepts_a_duration(self):
         args = sf.build_parser().parse_args(["search", "--query", "q", "--duration", "233"])
         self.assertEqual(args.duration, 233.0)

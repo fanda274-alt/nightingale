@@ -207,7 +207,8 @@ def derive_meta(info: dict) -> tuple[str, str, str]:
 
 
 def safe_filename(name: str, limit: int = 120) -> str:
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", name)
+    # 짝 잃은 서로게이트(유튜브가 이모지 중간에서 자른 제목)는 파일 이름으로 쓸 수 없어요.
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f\ud800-\udfff]', " ", name)
     name = re.sub(r"\s{2,}", " ", name).strip().rstrip(". ")
     name = name[:limit].rstrip(". ") or "노래"
     if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name):
@@ -1229,7 +1230,8 @@ def emit(obj: dict, stream: TextIO | None = None) -> None:
     """JSON 한 줄을 UTF-8로 씁니다. 콘솔 인코딩(cp949 등)과 상관없이 항상 UTF-8입니다."""
     target = stream if stream is not None else sys.stdout
     target.flush()
-    data = json.dumps(obj, ensure_ascii=False).encode("utf-8") + b"\n"
+    # 유튜브 제목에 짝 잃은 서로게이트(이모지 반쪽)가 있으면 UTF-8로 못 바꿔 결과 전체를 잃어요: '?'로.
+    data = json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace") + b"\n"
     target.buffer.write(data)
     target.buffer.flush()
 
