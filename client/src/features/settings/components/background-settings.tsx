@@ -42,7 +42,7 @@ export function BackgroundSettings({
         </FieldDescription>
         <div className="flex flex-col gap-2 sm:flex-row">
           <SettingsSelect
-            id="settings.backgroundSettings.defaultBackground2"
+            id="default-background"
             label={t('settings.backgroundSettings.defaultBackground')}
             placeholder={t('settings.backgroundSettings.selectBackground')}
             value={selected}

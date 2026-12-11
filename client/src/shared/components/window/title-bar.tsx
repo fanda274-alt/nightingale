@@ -42,7 +42,12 @@ export function TauriAppShell({ children }: { children: React.ReactNode }) {
 
     const toggleFullscreen = async (): Promise<void> => {
       const next = !(await tauriIsFullScreen());
-      await Promise.all([setFullScreen(next), saveConfig({ fullscreen: next })]);
+      // The saved flag is the main window's start-up state: the separate
+      // playback window's F11 must not make the menu start fullscreen.
+      await Promise.all([
+        setFullScreen(next),
+        isSessionPlayback() ? undefined : saveConfig({ fullscreen: next }),
+      ]);
     };
 
     const onKeyDown = (event: KeyboardEvent): void => {

@@ -95,10 +95,7 @@ export const ActionsSection = ({
 
   return (
     <section className="px-2 py-4" aria-labelledby="song-actions-heading">
-      <h3
-        id="library.songDetails.actionsSection.songActionsHeading"
-        className="mb-2 px-2 text-xs font-semibold"
-      >
+      <h3 id="song-actions-heading" className="mb-2 px-2 text-xs font-semibold">
         {t('common.actions.label')}
       </h3>
       <div className="flex flex-col gap-1">
