@@ -233,6 +233,20 @@ class SyncTest(unittest.TestCase):
             self.assertAlmostEqual(smap(t), S.orig_time(t), delta=0.12)
 
 
+    def test_key_shift_whose_chroma_profile_looks_unshifted(self):
+        # This song's overall chroma profile looks alike two semitones apart:
+        # the shift is settled by which one aligns best, not by the profile.
+        import tj_synth as S
+
+        score = S.make_score(2, S.LYRICS[:10])
+        tj = S.render_audio(score, karaoke=True, key_shift=2)
+        with _Quiet():
+            smap = T.sync_map(tj, S.render_audio(score, karaoke=False), S.SR, (S.TJ_OFFSET, len(tj) / S.SR))
+        self.assertEqual(smap.key_shift, 10)
+        self.assertLess(smap.contrast, 0.3)
+        self.assertAlmostEqual(smap.tempo, 1 / S.TJ_RATE, delta=0.01)
+
+
     def test_cut_section_keeps_the_map_sharp(self):
         # TJ's arrangement drops (or adds) a few seconds: the map must jump
         # there, not smear the jump over the words around it.
@@ -302,6 +316,46 @@ class SyncPathTest(unittest.TestCase):
         self.assertLess(float(np.max(np.abs(got - (30 + 1.02 * i)))), 3.0)
 
 
+@unittest.skipUnless(E2E, "needs ffmpeg and Pillow")
+class RepeatedChorusTest(unittest.TestCase):
+    """The song repeats its chorus (same music, same words) once more than
+    TJ's arrangement. The screen lines can be matched to either copy of the
+    chorus in the lyrics and the sync can keep either repetition of the song;
+    the result must be right or rejected, never a chorus timed one repetition
+    off."""
+
+    def test_one_chorus_repetition_fewer_on_screen(self):
+        import tj_synth as S
+
+        song = S.make_form_score(list("ABCCABCCDCCC"), seed=3)
+        tj = S.make_form_score(list("ABCCABCCDCC"), seed=3)
+        # Choruses repeat exactly in the made-up song.
+        c = [i for i, name in enumerate("ABCCABCCDCCC") if name == "C"]
+        self.assertEqual(song.lines[2 * c[0]], song.lines[2 * c[-1]])
+        tmp = tempfile.mkdtemp(prefix="tj_rep_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        orig_path, video = os.path.join(tmp, "orig.wav"), os.path.join(tmp, "tj.mp4")
+        S.write_wav(orig_path, S.render_audio(song, karaoke=False))
+        S.render_video(tj, video, S.render_audio(tj, karaoke=True), S.find_font())
+        # Short made-up songs trip the overall speed check at the jump; real
+        # songs are long enough not to, so look past it to the checks behind.
+        speed = T.SYNC_SPEED_RANGE
+        T.SYNC_SPEED_RANGE = (0.0, float("inf"))
+        self.addCleanup(setattr, T, "SYNC_SPEED_RANGE", speed)
+        try:
+            with _Quiet():
+                segments, _ = T.time_lyrics(video, orig_path, song.lines)
+        except T.TjTimingError:
+            return
+        for li, seg in enumerate(segments):
+            for w in seg["words"]:
+                if w.get("estimated"):
+                    continue
+                truth = song.syllables[li][0].start
+                if w is seg["words"][0]:
+                    self.assertLess(abs(w["start"] - truth), 0.5, f"line {li} ({song.lines[li]})")
+
+
 class _Map:
     tempo = 1.0
 
@@ -321,6 +375,36 @@ class HelperTest(unittest.TestCase):
         # The video has a part the song lacks: the sync holds still across it.
         with self.assertRaises(T.TjTimingError):
             T._check_line_spans(reading, match, _Map(lambda t: min(t, 21.0)))
+
+    def test_repeat_left_out_with_a_skip_is_rejected(self):
+        # Lyrics: verse, chorus, chorus, chorus. The screen shows the verse and
+        # two choruses (matched to the first two copies).
+        lines = ["하나 둘 셋 넷", "다섯 여섯 일곱", "괜찮아 천천히 가도 돼", "괜찮아 천천히 가도 돼",
+                 "괜찮아 천천히 가도 돼"]
+        words = T.split_lyric_words(lines)
+        starts = [0, 4, 7, 11]
+        screen = [T.TjLine(0, 10.0 + 6 * k, 14.0 + 6 * k, 0, 200, np.arange(0, 201.0),
+                           np.linspace(10.0 + 6 * k, 14.0 + 6 * k, 201)) for k in range(4)]
+        reading = T.WipeReading(screen, 30.0, 640)
+        ends = starts[1:] + [15]
+        matches = [T.LineMatch(k, starts[k], ends[k], 1.0) for k in range(4)]
+        grid = np.arange(0.0, 50.0, 0.5)
+
+        def smap(jump_at, jump):
+            return T.SyncMap(grid, grid + np.where(grid >= jump_at, jump, 0.0), 0, 0.05, 0.0, 1.0)
+
+        # The sync keeps the song as it is: whichever copy is matched, it is the same.
+        T._check_repeat_choice(reading, words, matches, smap(30.0, 0.0))
+        # The sync jumps over 12 s of the song between the two choruses.
+        with self.assertRaises(T.TjTimingError) as ctx:
+            T._check_repeat_choice(reading, words, matches, smap(27.0, 12.0))
+        self.assertIn("repetition", str(ctx.exception))
+        # Every copy on screen: nothing to choose between.
+        all_shown = matches + [T.LineMatch(3, 15, 19, 1.0)]
+        T._check_repeat_choice(reading, words, all_shown, smap(27.0, 12.0))
+        # A left-out line that is not a repeat: the words go in the skipped part.
+        other = lines[:4] + ["전혀 다른 마지막 줄"]
+        T._check_repeat_choice(reading, T.split_lyric_words(other), matches, smap(27.0, 12.0))
 
     def test_line_wiped_in_one_jump_is_not_timed(self):
         def band(front):  # front column per frame; text in columns 50..250

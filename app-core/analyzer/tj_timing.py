@@ -956,7 +956,8 @@ SYNC_SR = 22050
 SYNC_HOP = 0.1
 SYNC_WIN = 4096
 MAX_SYNC_COST = 0.4  # mean chroma distance along the sync path
-MAX_SYNC_CONTRAST = 0.8  # ... relative to the typical distance (unrelated music sits near 0.5-1)
+MAX_SYNC_CONTRAST = 0.5  # ... relative to the typical distance (made-up TJ tracks 0.08-0.2, unrelated 0.52-0.6)
+SYNC_SPEED_RANGE = (0.75, 1.33)  # local tempo (10th, 90th percentile) the sync must stay within
 
 
 def chroma(audio: np.ndarray, sr: int = SYNC_SR, hop_s: float = SYNC_HOP) -> np.ndarray:
@@ -1165,16 +1166,37 @@ class SyncMap:
                                right=self.knots_orig[-1] + (t - self.knots_tj[-1]) * self.tempo))
 
 
+def _key_shift(X: np.ndarray, Y: np.ndarray) -> int:
+    """Semitones to roll the karaoke chroma by so it lines up with the song.
+
+    The overall chroma profiles alone can look alike two semitones apart, so
+    the few best-looking shifts are each aligned coarsely (1 s frames, cheap)
+    and the one with the closest path wins; no shift is kept unless another
+    is clearly closer.
+    """
+    mx, my = X.mean(axis=0), Y.mean(axis=0)
+    scores = np.array([float(np.dot(np.roll(mx, r), my)) for r in range(12)])
+    cands = [int(r) for r in np.argsort(-scores)[:4]]
+    if 0 not in cands:
+        cands.append(0)
+    n, m = len(X), len(Y)
+    f = max(SYNC_COARSE, int(math.ceil(math.sqrt(n * m / MAX_COARSE_CELLS))))
+    Yc = _pool_chroma(Y, f)
+    costs = {}
+    for r in cands:
+        cost = _chroma_cost(_pool_chroma(np.roll(X, r, axis=1), f), Yc)
+        path = dtw_path(cost.astype(np.float64))
+        costs[r] = float(cost[path[:, 0], path[:, 1]].mean())
+    best = min(costs, key=lambda r: costs[r])
+    return 0 if costs[0] <= costs[best] + 0.01 else best
+
+
 def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
              region: tuple[float, float] | None = None) -> SyncMap:
     """Map times in the karaoke video's soundtrack onto the original recording."""
     X = chroma(tj_audio, sr)
     Y = chroma(orig_audio, sr)
-    mx, my = X.mean(axis=0), Y.mean(axis=0)
-    scores = [float(np.dot(np.roll(mx, r), my)) for r in range(12)]
-    shift = int(np.argmax(scores))
-    if scores[0] >= 0.97 * scores[shift]:
-        shift = 0
+    shift = _key_shift(X, Y)
     if shift:
         X = np.roll(X, shift, axis=1)
     silent_x = ~X.any(axis=1)
@@ -1224,7 +1246,7 @@ def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
                             f"{contrast:.2f} of typical)")
     if reg.any():
         s = slopes[reg]
-        if np.percentile(s, 10) < 0.75 or np.percentile(s, 90) > 1.33:
+        if np.percentile(s, 10) < SYNC_SPEED_RANGE[0] or np.percentile(s, 90) > SYNC_SPEED_RANGE[1]:
             raise TjTimingError("the karaoke soundtrack runs at a very different speed")
     return SyncMap(grid, vals, shift, mean_cost, offset, tempo, contrast)
 
@@ -1470,6 +1492,7 @@ def time_lyrics(video_path: str, audio_path: str, lines: list[str], *,
                  sync_contrast=smap.contrast)
 
     _check_line_spans(reading, matches, smap)
+    _check_repeat_choice(reading, lyric_words, matches, smap)
     timings = word_timings(reading, lyric_words, matches, unit_px, smap)
     segments = _segments(lines, lyric_words, timings)
     stats["total_s"] = time.perf_counter() - t0
@@ -1498,6 +1521,58 @@ def _check_line_spans(reading: WipeReading, matches: list[LineMatch], smap) -> N
             raise TjTimingError(
                 f"the karaoke arrangement differs from the song around {ln.start:.0f}s of the video "
                 f"(a line lasting {d_tj:.1f}s there maps to {ratio * d_tj * tempo:.1f}s of the song)")
+
+
+SKIP_MIN_S = 3.0  # the sync skipping this much of the song (within a few seconds of video)...
+SKIP_WINDOW_S = 3.0  # ...counts as a part of the song the karaoke arrangement leaves out
+
+
+def _skipped_song(reading: WipeReading, smap) -> float:
+    """Longest stretch of the song (s) the karaoke video jumps over while its lyrics run."""
+    kt = np.asarray(getattr(smap, "knots_tj", []), dtype=float)
+    ko = np.asarray(getattr(smap, "knots_orig", []), dtype=float)
+    if kt.size < 2 or not reading.lines:
+        return 0.0
+    tempo = float(getattr(smap, "tempo", 1.0)) or 1.0
+    sel = (kt >= reading.lines[0].start - 1.0) & (kt <= reading.lines[-1].end + 1.0)
+    kt, off = kt[sel], ko[sel] - tempo * kt[sel]
+    if kt.size < 2:
+        return 0.0
+    step = max(1, int(round(SKIP_WINDOW_S / max(1e-6, float(np.median(np.diff(kt)))))))
+    if kt.size <= step:
+        return float(off[-1] - off[0])
+    return float(np.max(off[step:] - off[:-step]))
+
+
+def _check_repeat_choice(reading: WipeReading, lyric_words: list[LyricWord], matches: list[LineMatch],
+                         smap) -> None:
+    """Reject when a repeated part may have been matched to the wrong repetition.
+
+    When the karaoke arrangement plays a repeated part (a chorus sung again
+    with the same music and words) fewer times than the song, the lyrics have
+    a copy that is not on screen, and the sync jumps over one repetition of
+    the song. Nothing ties the copy the screen lines were matched to to the
+    repetition the sync kept: the copies are the same text and the same music.
+    If they disagree, a whole chorus is timed one repetition off and its own
+    words are squeezed in elsewhere, so this combination is not trusted.
+    """
+    shown = np.zeros(len(lyric_words), dtype=bool)
+    for m in matches:
+        shown[m.w0:m.w1] = True
+    texts: dict[int, list[str]] = {}
+    line_shown: dict[int, bool] = {}
+    for w, on in zip(lyric_words, shown):
+        texts.setdefault(w.line, []).append(w.text)
+        line_shown[w.line] = line_shown.get(w.line, False) or bool(on)
+    key = {li: re.sub(r"[\W_]+", "", " ".join(ws).lower()) for li, ws in texts.items()}
+    on_screen = {key[li] for li, on in line_shown.items() if on and key[li]}
+    if not any(key[li] in on_screen for li, on in line_shown.items() if not on and key[li]):
+        return
+    skipped = _skipped_song(reading, smap)
+    if skipped >= SKIP_MIN_S:
+        raise TjTimingError(
+            f"the karaoke video leaves out {skipped:.0f}s of the song while the lyrics repeat lines it does "
+            "not show: cannot tell which repetition it plays")
 
 
 MIN_EST_UNITS = 4.0  # estimated words wider than this (in syllables)...

@@ -111,6 +111,65 @@ def make_score(seed: int = 1, lines: list[str] | None = None, held: bool = False
     return Score(lines, syllables, chords, end, syllables[0][0].start, char_index)
 
 
+SECTIONS = {
+    "A": ["오늘도 나는 창가에 앉아", "멀리 지나가는 구름을 봐"],
+    "B": ["우리 함께 걷던 그 길 위에", "아직 남아 있는 발자국"],
+    "C": ["괜찮아 천천히 가도 돼", "내일은 또 다른 하루니까"],
+    "D": ["기억 속의 작은 정원에", "꽃이 피고 또 지는 동안"],
+}
+
+
+def make_form_score(form: list[str], sections: dict[str, list[str]] | None = None, seed: int = 1) -> Score:
+    """A song built from sections (``form`` like ``["A", "C", "B", "C", "C"]``).
+
+    Every repetition of a section is the same music: the same chords, rhythm
+    and melody, and the same words, as a real chorus. Sections start on a bar
+    line; a 4-bar intro of other chords comes first (10 s, as ``make_score``).
+    """
+    rng = np.random.default_rng(seed)
+    sections = sections or SECTIONS
+    roots = [60, 57, 53, 55, 62, 64, 59, 52]
+
+    def chord():
+        return int(rng.choice(roots)), bool(rng.random() < 0.4)
+
+    plans = {}
+    for name in sorted(set(form)):
+        b = 0.0
+        plan = []
+        for line in sections[name]:
+            sy = []
+            for ci, ch in enumerate(line):
+                if ch == " ":
+                    continue
+                beats = float(rng.choice([0.5, 0.5, 0.5, 1.0, 1.0, 1.5]))
+                sy.append((ci, ch, b, beats, int(rng.choice([60, 62, 64, 65, 67, 69]))))
+                b += beats
+            plan.append(sy)
+            b += float(rng.choice([1, 2]))
+        bars = int(math.ceil(b / 4.0))
+        plans[name] = (plan, bars, [chord() for _ in range(bars)])
+    bar = 4 * BEAT
+    chords = [(k * bar,) + chord() for k in range(4)]
+    t = 4 * bar
+    lines, syllables, char_index = [], [], []
+    for name in form:
+        plan, bars, ch = plans[name]
+        for li, sy in enumerate(plan):
+            lines.append(sections[name][li])
+            syllables.append([Syllable(c, round(t + b0 * BEAT, 4), round(t + (b0 + 0.85 * nb) * BEAT, 4), p)
+                              for _, c, b0, nb, p in sy])
+            char_index.append([ci for ci, *_ in sy])
+        chords += [(t + k * bar, r, m) for k, (r, m) in enumerate(ch)]
+        t += bars * bar
+    end = t + 6.0
+    c = t
+    while c < end:
+        chords.append((c,) + chord())
+        c += bar
+    return Score(lines, syllables, chords, end, syllables[0][0].start, char_index)
+
+
 def _tone(freq, dur, sr, harmonics):
     n = max(1, int(dur * sr))
     tt = np.arange(n) / sr
