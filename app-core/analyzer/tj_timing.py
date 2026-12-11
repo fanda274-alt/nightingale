@@ -2017,7 +2017,9 @@ def _segments(lines: list[str], lyric_words: list[LyricWord], timings: list[dict
         for w in words:
             if w["end"] < w["start"]:
                 w["end"] = w["start"]
-        segments.append({"text": text, "start": words[0]["start"], "end": words[-1]["end"], "words": words})
+        # "_line": the index in ``lines`` (repeated lines have the same text).
+        segments.append({"text": text, "start": words[0]["start"], "end": words[-1]["end"], "words": words,
+                         "_line": li})
     return segments
 
 
