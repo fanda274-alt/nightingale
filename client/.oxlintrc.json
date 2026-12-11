@@ -181,7 +181,7 @@
       }
     },
     {
-      "files": ["src/features/playback/components/shader-visualizer.tsx"],
+      "files": ["src/features/playback/components/shader-canvas.tsx"],
       "rules": {
         "react/no-unknown-property": "off"
       }
