@@ -186,6 +186,35 @@ impl CacheDir {
     }
 }
 
+/// Writes `bytes` to `path` so that a power cut leaves either the old file or
+/// the whole new one, never a truncated file: the data goes to a temporary
+/// file in the same folder, is flushed to disk, then renamed over `path`.
+/// When the rename is refused (on Windows another process may have `path`
+/// open), the file is written in place instead.
+pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(format!(".{:08x}.tmp", rand::random::<u32>()));
+    let tmp = path.with_file_name(tmp_name);
+    let written = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if std::fs::rename(&tmp, path).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
 fn stem_suffix<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
     name.strip_prefix(prefix)
         .and_then(|tail| tail.strip_suffix(".mp3"))
@@ -679,4 +708,27 @@ pub fn change_app_data_path(new_path: PathBuf) -> Result<PathBuf, String> {
     cleanup_migrated_source_entries(&old_root, &migrated);
 
     Ok(new_root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_file_atomic;
+
+    #[test]
+    fn atomic_write_replaces_the_file_and_leaves_no_temporary() {
+        let dir = std::env::temp_dir().join(format!("ng-atomic-노래-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("곡_lyrics.json");
+        std::fs::write(&path, b"old old old old").expect("old file");
+
+        write_file_atomic(&path, b"{\"lines\":[\"new\"]}").expect("atomic write");
+
+        assert_eq!(
+            std::fs::read(&path).expect("read back"),
+            b"{\"lines\":[\"new\"]}"
+        );
+        let leftovers = std::fs::read_dir(&dir).expect("list dir").count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(leftovers, 1);
+    }
 }

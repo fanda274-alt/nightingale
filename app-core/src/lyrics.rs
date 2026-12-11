@@ -481,7 +481,9 @@ fn write_transcript_json(
 ) -> std::io::Result<()> {
     let out = cache.transcript_path(file_hash);
     let json = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    std::fs::write(&out, json)
+    // The song is marked ready right after; a half-written transcript after a
+    // power cut would leave it unplayable.
+    crate::cache::write_file_atomic(&out, &json)
 }
 
 /// Provide LRC / Enhanced LRC for a not-yet-analyzed song, building the
@@ -615,7 +617,7 @@ fn write_lyrics_json(
 ) -> std::io::Result<PathBuf> {
     let out = cache.lyrics_path(file_hash);
     let json = serde_json::to_vec_pretty(lyrics).map_err(std::io::Error::other)?;
-    std::fs::write(&out, json)?;
+    crate::cache::write_file_atomic(&out, &json)?;
     Ok(out)
 }
 
@@ -657,6 +659,13 @@ fn lyrics_from_candidate(candidate: &LrclibCandidate, song_duration_secs: f64) -
     }
 }
 
+fn lyrics_file_readable(path: &Path) -> bool {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<LyricsFile>(&bytes).ok())
+        .is_some_and(|file| !file.lines.is_empty())
+}
+
 /// The language a lyrics file is written in, judged from its script.
 pub(crate) fn lyrics_file_language(path: &Path) -> Option<&'static str> {
     let bytes = std::fs::read(path).ok()?;
@@ -670,11 +679,20 @@ pub(crate) fn lyrics_file_language(path: &Path) -> Option<&'static str> {
 pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathBuf> {
     let existing = cache.lyrics_path(&song.file_hash);
     if existing.is_file() {
-        info!(
-            "[lrclib] Using existing lyrics file at {}",
+        if lyrics_file_readable(&existing) {
+            info!(
+                "[lrclib] Using existing lyrics file at {}",
+                existing.display()
+            );
+            return Some(existing);
+        }
+        // A file cut short (power loss while it was written) failed every
+        // analysis of the song; look the lyrics up again instead.
+        warn!(
+            "[lrclib] Ignoring unreadable lyrics file at {}",
             existing.display()
         );
-        return Some(existing);
+        let _ = std::fs::remove_file(&existing);
     }
 
     let results = lrclib_results(song);
@@ -715,7 +733,7 @@ pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathB
 
 #[cfg(test)]
 mod tests {
-    use super::{LrclibCandidate, lyrics_from_candidate, with_lines};
+    use super::{LrclibCandidate, lyrics_file_readable, lyrics_from_candidate, with_lines};
 
     const SYNCED: &str = "[00:10.00]첫 줄\n[00:14.50]둘째 줄\n[00:19.00]\n[00:21.00]셋째 줄\n";
 
@@ -770,6 +788,26 @@ mod tests {
                 "셋째 줄".to_string()
             ])
         );
+    }
+
+    #[test]
+    fn lyrics_file_cut_short_is_not_reused() {
+        let dir = std::env::temp_dir().join(format!("ng-lyrics-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let whole = dir.join("whole_lyrics.json");
+        let cut = dir.join("cut_lyrics.json");
+        std::fs::write(&whole, "{\"lines\":[\"첫 줄\"]}").expect("whole file");
+        std::fs::write(&cut, "{\"lines\":[\"첫").expect("cut file");
+        let empty = dir.join("empty_lyrics.json");
+        std::fs::write(&empty, "").expect("empty file");
+
+        let readable = (
+            lyrics_file_readable(&whole),
+            lyrics_file_readable(&cut),
+            lyrics_file_readable(&empty),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(readable, (true, false, false));
     }
 
     #[test]
