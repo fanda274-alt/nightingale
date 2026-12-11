@@ -166,18 +166,25 @@ pub(crate) fn classify_media_file(path: &Path) -> Option<MediaKind> {
 }
 
 fn sync_folder_playlists(source_id: &str, root: &Path) {
-    let song_paths = library_db::load_song_path_strings(source_id).unwrap_or_default();
-    let canonical_song_paths: HashMap<PathBuf, String> = song_paths
-        .into_iter()
-        .filter_map(|stored| {
-            std::fs::canonicalize(&stored)
-                .ok()
-                .map(|canonical| (canonical, stored))
-        })
-        .collect();
+    let playlist_paths = collect_playlist_paths(root);
+    // Resolving every song path opens each file on Windows: only worth it
+    // when the folder has a playlist to match them against.
+    let canonical_song_paths: HashMap<PathBuf, String> = if playlist_paths.is_empty() {
+        HashMap::new()
+    } else {
+        library_db::load_song_path_strings(source_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|stored| {
+                std::fs::canonicalize(&stored)
+                    .ok()
+                    .map(|canonical| (canonical, stored))
+            })
+            .collect()
+    };
 
     let mut playlists = Vec::new();
-    for path in collect_playlist_paths(root) {
+    for path in playlist_paths {
         let Ok(bytes) = std::fs::read(&path) else {
             warn!("Failed to read playlist {}", path.display());
             continue;
@@ -224,7 +231,7 @@ fn collect_playlist_paths(folder: &Path) -> Vec<PathBuf> {
         .follow_links(true)
         .into_iter()
         .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.path().is_file())
+        .filter(|entry| entry.file_type().is_file())
         .filter_map(|entry| {
             let extension = entry.path().extension()?.to_str()?.to_ascii_lowercase();
             matches!(extension.as_str(), "m3u" | "m3u8" | "pls").then(|| entry.path().to_path_buf())
@@ -315,7 +322,10 @@ fn collect_media_paths(folder: &Path) -> (Vec<(PathBuf, MediaKind)>, Vec<PathBuf
                 None
             }
         })
-        .filter(|e| e.path().is_file())
+        // The walk already knows the type (of a link's target, as links are
+        // followed); asking the file system again cost one more open per
+        // file on Windows, thousands per rescan of a USB library.
+        .filter(|e| e.file_type().is_file())
         .filter_map(|e| {
             let kind = classify_media_file(e.path())?;
             Some((e.path().to_path_buf(), kind))
