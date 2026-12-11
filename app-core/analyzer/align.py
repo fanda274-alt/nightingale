@@ -1285,7 +1285,15 @@ def _map_words_to_lines(
 
         if window_words is None:
             ai = line_ai
-        bounds = line_windows[index] if line_windows is not None else (None, None)
+        # The line was aligned in its window widened by WINDOW_PAD_BEFORE_SECONDS
+        # (LRC stamps are often a beat late), so its first timed word can start
+        # before the stamp; clamping leading untimed words to the stamp itself
+        # then squashed them to zero length on that word's start.
+        bounds = (
+            (line_windows[index][0] - WINDOW_PAD_BEFORE_SECONDS, line_windows[index][1])
+            if line_windows is not None
+            else (None, None)
+        )
         _interpolate_missing(word_entries, *bounds)
 
         valid_words = [e for e in word_entries if e["start"] is not None]
