@@ -12,6 +12,7 @@ export const SONGS_META = ['songs-meta'];
 export const ANALYSIS_QUEUE = ['analysis-queue'];
 export const MENU = ['menu'];
 export const LYRICS = ['lyrics'];
+export const LYRICS_TIMING = ['lyrics-timing'];
 export const LRCLIB = ['lrclib'];
 export const SIDECAR_LRC = ['sidecar-lrc'];
 export const JELLYFIN_HEALTH = ['jellyfin-health'];

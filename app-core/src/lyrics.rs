@@ -428,6 +428,8 @@ pub fn align_lrc_lyrics(file_hash: &str, lrc_text: &str) -> Result<(), String> {
         })
         .unzip();
 
+    // The user's line timings win over a TJ video's.
+    crate::song_finder::set_tj_allowed(&CacheDir::new().path, file_hash, false);
     store_lyrics_and_realign(
         file_hash,
         &LyricsFile {
@@ -659,6 +661,30 @@ fn lyrics_from_candidate(candidate: &LrclibCandidate, song_duration_secs: f64) -
     }
 }
 
+/// How the lyric timing of an analyzed song was made, for the song details:
+/// `"tj"` read from a TJ karaoke video, `"lrc_sync"` AI-placed words inside
+/// LRC line timings, `"ai"` AI alignment alone. `None` when the transcript
+/// was not aligned to lyrics (provided LRC, USDX, transcription, karaoke
+/// video): its source already names the timing.
+pub fn lyrics_timing(file_hash: &str) -> Option<&'static str> {
+    let transcript = crate::playback::load_transcript(file_hash).ok()?;
+    timing_of(&transcript, &CacheDir::new().lyrics_path(file_hash))
+}
+
+fn timing_of(transcript: &serde_json::Value, lyrics_path: &Path) -> Option<&'static str> {
+    if transcript.get("source").and_then(|v| v.as_str()) != Some("lyrics") {
+        return None;
+    }
+    if transcript.get("timing").and_then(|v| v.as_str()) == Some("tj") {
+        return Some("tj");
+    }
+    let windowed = std::fs::read(lyrics_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<LyricsFile>(&bytes).ok())
+        .is_some_and(|file| file.windows.is_some_and(|w| !w.is_empty()));
+    Some(if windowed { "lrc_sync" } else { "ai" })
+}
+
 fn lyrics_file_readable(path: &Path) -> bool {
     std::fs::read(path)
         .ok()
@@ -733,7 +759,9 @@ pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathB
 
 #[cfg(test)]
 mod tests {
-    use super::{LrclibCandidate, lyrics_file_readable, lyrics_from_candidate, with_lines};
+    use super::{
+        LrclibCandidate, lyrics_file_readable, lyrics_from_candidate, timing_of, with_lines,
+    };
 
     const SYNCED: &str = "[00:10.00]첫 줄\n[00:14.50]둘째 줄\n[00:19.00]\n[00:21.00]셋째 줄\n";
 
@@ -813,5 +841,42 @@ mod tests {
     #[test]
     fn results_without_lyrics_are_dropped() {
         assert!(with_lines(candidate(233.0, "  \n", Some(" "))).is_none());
+    }
+
+    #[test]
+    fn timing_names_tj_lrc_windows_or_ai() {
+        let dir = std::env::temp_dir().join(format!("ng-timing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let windowed = dir.join("windowed.json");
+        let plain = dir.join("plain.json");
+        std::fs::write(
+            &windowed,
+            r#"{"lines":["a"],"windows":[{"start":1.0,"end":2.0}]}"#,
+        )
+        .expect("write");
+        std::fs::write(&plain, r#"{"lines":["a"]}"#).expect("write");
+        let missing = dir.join("missing.json");
+        let lyrics = serde_json::json!({"source": "lyrics"});
+        let tj = serde_json::json!({"source": "lyrics", "timing": "tj"});
+        let found = (
+            timing_of(&tj, &windowed),
+            timing_of(&lyrics, &windowed),
+            timing_of(&lyrics, &plain),
+            timing_of(&lyrics, &missing),
+            timing_of(&serde_json::json!({"source": "lrc"}), &windowed),
+            timing_of(&serde_json::json!({}), &plain),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            found,
+            (
+                Some("tj"),
+                Some("lrc_sync"),
+                Some("ai"),
+                Some("ai"),
+                None,
+                None
+            )
+        );
     }
 }

@@ -897,9 +897,21 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
             ))
         }
         "realign" => {
-            let args: SongTargetLanguageArgs = deserialize(payload)?;
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                target: SongTarget,
+                #[serde(default)]
+                language: Option<String>,
+                /// Time the lyrics from the TJ video; by default realigning
+                /// means AI alignment.
+                #[serde(default)]
+                use_tj: bool,
+            }
+            let args: Args = deserialize(payload)?;
             Ok(Value::from(
-                app_core::realign(args.target, args.language).map_err(ApiError::internal)?,
+                app_core::realign(args.target, args.language, args.use_tj)
+                    .map_err(ApiError::internal)?,
             ))
         }
         "reanalyze_force_transcribe" => {
@@ -980,6 +992,14 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
             app_core::align_lrc_lyrics(&args.file_hash, &args.lrc_text)
                 .map_err(ApiError::bad_request)?;
             Ok(Value::Null)
+        }
+        "lyrics_timing" => {
+            let args: FileHashArgs = deserialize(payload)?;
+            let timing =
+                tokio::task::spawn_blocking(move || app_core::lyrics_timing(&args.file_hash))
+                    .await
+                    .map_err(blocking_task_err)?;
+            Ok(Value::from(timing))
         }
         "load_sidecar_lrc" => {
             let args: FileHashArgs = deserialize(payload)?;

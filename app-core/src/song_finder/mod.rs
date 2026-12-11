@@ -18,7 +18,9 @@ use ts_rs::TS;
 
 pub use env::{EnvState, SongFinderEnv};
 pub use library::{AnalysisState, JobAnalysis, SongFinderFolder};
-pub(crate) use tj::{TjSong, tj_cache_files, tj_none_path, tj_video_for_song};
+pub(crate) use tj::{
+    TjSong, discard_tj_video, set_tj_allowed, tj_allowed, tj_cache_files, tj_video_for_song,
+};
 pub use types::{
     DownloadMode, JobError, JobOrigin, JobStatus, SongFinderCandidate, SongFinderJob,
     SongFinderSettings,
