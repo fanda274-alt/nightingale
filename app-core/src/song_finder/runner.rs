@@ -383,6 +383,8 @@ fn run_command(
         .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    // Searches and downloads run beside playback; it comes first.
+    crate::process_tree::run_in_background(&mut command);
     // Checked under the same lock `shut_down` takes, so no process
     // starts after the app has begun closing.
     let mut child = {

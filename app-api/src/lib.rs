@@ -72,6 +72,9 @@ impl CommandState {
             return PlaybackStatus::default();
         };
         *status = next;
+        // While a song plays, the analyzer and the song finder drop to idle
+        // priority so separating the next songs cannot make playback stutter.
+        app_core::set_playback_active(status.playing());
         *status
     }
 
@@ -135,6 +138,13 @@ pub struct PlaybackStatus {
     pub has_next: bool,
     /// Playback owns a separate window, which changes the exit wording.
     pub session_playback: bool,
+}
+
+impl PlaybackStatus {
+    /// A song is running: started, not paused, and not on the result screen.
+    fn playing(&self) -> bool {
+        self.active && !self.paused && !self.finished
+    }
 }
 
 /// Microphone the host offers to remote clients. Device IDs only mean
@@ -1358,4 +1368,33 @@ fn fetch_pixabay_videos_cmd(events: EventEmitter, payload: Value) -> CmdResult {
     });
 
     Ok(json!(cached))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PlaybackStatus;
+
+    #[test]
+    fn only_a_running_song_counts_as_playing() {
+        let running = PlaybackStatus {
+            active: true,
+            ..PlaybackStatus::default()
+        };
+        assert!(running.playing());
+        assert!(!PlaybackStatus::default().playing());
+        assert!(
+            !PlaybackStatus {
+                paused: true,
+                ..running
+            }
+            .playing()
+        );
+        assert!(
+            !PlaybackStatus {
+                finished: true,
+                ..running
+            }
+            .playing()
+        );
+    }
 }
