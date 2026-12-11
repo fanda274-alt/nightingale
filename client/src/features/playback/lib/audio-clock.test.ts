@@ -212,3 +212,71 @@ void test('clock: stop and finish without running sources change nothing', () =>
   assert.equal(clock.isDraining(), false);
   near(clock.audibleTime(9, 0.2), 12);
 });
+
+void test('clock phase: holding until heard, playing, draining after a stop, then stopped', () => {
+  const d = 0.12;
+  const clock = new AudioClock();
+  assert.equal(clock.phase(0, d), 'stopped');
+  clock.start(100);
+  assert.equal(clock.phase(100, d), 'holding');
+  assert.equal(clock.phase(100.1, d), 'holding');
+  assert.equal(clock.phase(100.12, d), 'playing');
+  clock.stop(105);
+  assert.equal(clock.phase(105.05, d), 'draining');
+  assert.equal(clock.phase(105.13, d), 'stopped');
+  // Resume and seek hold again; the song end drains its tail.
+  clock.start(110);
+  assert.equal(clock.phase(110.05, d), 'holding');
+  clock.seek(3);
+  clock.start(120);
+  assert.equal(clock.phase(120.05, d), 'holding');
+  assert.equal(clock.phase(121, d), 'playing');
+  clock.finish(4);
+  assert.equal(clock.phase(121.05, d), 'draining');
+  assert.equal(clock.phase(121.2, d), 'stopped');
+});
+
+void test('clock phase: with no output delay a start plays at once', () => {
+  const clock = new AudioClock();
+  clock.start(5);
+  assert.equal(clock.phase(5, 0), 'playing');
+});
+
+void test('clock: coarse, late and wobbling context reads never move the position back', () => {
+  // currentTime published in 2.67–42.7 ms steps, read by late frames, while the
+  // reported output latency wobbles between reads.
+  let seed = 3;
+  const random = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  for (const quantum of [0.00267, 0.0107, 0.0427]) {
+    const clock = new AudioClock();
+    clock.start(0, 0);
+    let last = 0;
+    let wall = 0;
+    while (wall < 60) {
+      wall += 0.0167 + (random() < 0.05 ? 0.05 + random() * 0.15 : 0);
+      const ctx = Math.floor(wall / quantum) * quantum;
+      const delay = 0.1 + random() * 0.04;
+      const time = clock.audibleTime(ctx, delay);
+      assert.ok(time >= last, `${quantum}: ${last} -> ${time}`);
+      last = time;
+    }
+    // A pause and resume in the middle of it neither.
+    clock.stop(Math.floor(wall / quantum) * quantum);
+    for (let i = 0; i < 20; i += 1) {
+      wall += 0.0167;
+      const time = clock.audibleTime(Math.floor(wall / quantum) * quantum, 0.12);
+      assert.ok(time >= last);
+      last = time;
+    }
+    clock.start(wall);
+    for (let i = 0; i < 60; i += 1) {
+      wall += 0.0167;
+      const time = clock.audibleTime(Math.floor(wall / quantum) * quantum, 0.1 + random() * 0.04);
+      assert.ok(time >= last);
+      last = time;
+    }
+  }
+});
