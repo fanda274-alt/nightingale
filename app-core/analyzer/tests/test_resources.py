@@ -73,7 +73,8 @@ class SelectProfileTest(unittest.TestCase):
         )
         self.assertEqual(p.tier, "low")
         self.assertEqual(p.threads, 4)  # physical cores, not 8 hyper-threads
-        self.assertEqual(p.whisper_model, "large-v3")
+        # Loading large-v3 reads its 3.1 GB float16 file whole: not with 4 GB free.
+        self.assertEqual(p.whisper_model, "large-v3-turbo")
         self.assertEqual(p.beam_size, 5)
         self.assertEqual(p.batch_size, 2)
         self.assertEqual(p.separator, "karaoke")
@@ -81,6 +82,21 @@ class SelectProfileTest(unittest.TestCase):
         self.assertEqual(p.mdxc_overlap, 2)
         self.assertEqual(p.align_chunk_secs, 30.0)
         self.assertEqual(p.qwen_batch, 2)
+
+    def test_low_tier_turbo_across_typical_free_memory(self):
+        # Windows 10 with the app open on an 8 GB PC: ~3-4.5 GB available.
+        for free in (2.6, 3.0, 3.5, 4.0, 4.5, 5.9, None):
+            machine = MachineInfo(total_gb=7.7, available_gb=free, physical_cores=4, logical_cores=8)
+            p = resources.select_profile("cpu", model_name="large-v3", machine=machine)
+            self.assertEqual((p.tier, p.whisper_model), ("low", "large-v3-turbo"), free)
+
+    def test_low_tier_keeps_large_model_with_room(self):
+        roomy = MachineInfo(total_gb=11.7, available_gb=7.5, physical_cores=4, logical_cores=8)
+        for name in ("large-v3", "large-v2"):
+            p = resources.select_profile("cpu", model_name=name, machine=roomy)
+            self.assertEqual((p.tier, p.whisper_model), ("low", name))
+        p = resources.select_profile("cpu", model_name="medium", machine=I3_8GB)
+        self.assertEqual(p.whisper_model, "medium")
 
     def test_light_defaults_are_kept(self):
         p = resources.select_profile(
@@ -427,7 +443,7 @@ class ServerRetryTest(unittest.TestCase):
         self.assertEqual([tier for _, tier in calls], ["low", "minimal"])
         first, second = calls[0][0], calls[1][0]
         self.assertEqual((first["model_name"], first["batch_size"], first["separator"]),
-                         ("large-v3", 2, "karaoke"))
+                         ("large-v3-turbo", 2, "karaoke"))
         self.assertEqual((second["model_name"], second["batch_size"], second["separator"]),
                          ("large-v3-turbo", 1, "demucs"))
         self.assertIsNone(resources.active_profile())
