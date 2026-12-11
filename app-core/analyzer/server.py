@@ -17,7 +17,9 @@ Wire protocol (NDJSON over TCP, one JSON object per line):
     {"type":"hello_ack"}
     {"type":"progress","pct":N,"msg":"..."}   (msg "" = heartbeat during a long step)
     {"type":"done","hash":"..."}
-    {"type":"error","kind":"oom"|"generic","msg":"..."}
+    {"type":"error","kind":"oom"|"oom_final"|"generic","msg":"..."}
+      ("oom": retry in a fresh process with memory_retry; "oom_final": out of
+      memory even with the lightest settings, show msg and do not retry)
 
 Stdin is not a command channel: the server exits when its parent dies.
 """
@@ -135,6 +137,29 @@ def _clip_error(msg):
     if len(msg) <= MAX_ERROR_MSG_CHARS:
         return msg
     return "… (truncated)\n" + msg[-MAX_ERROR_MSG_CHARS:]
+
+
+def _error_payload(err, device, trace):
+    """The ``error`` message for a failed song.
+
+    ``kind`` ``"oom"`` makes the app kill this process and retry once with
+    ``memory_retry`` (the lightest settings). After
+    :class:`AnalysisMemoryError` this process has already run the song with
+    those settings, so a third attempt would only repeat it: ``"oom_final"``
+    is reported to the user like any other error.
+    """
+    if isinstance(err, AnalysisMemoryError):
+        kind = "oom_final"
+    elif is_oom(err):
+        kind = "oom"
+    else:
+        kind = "generic"
+    msg = _clip_error(trace)
+    if kind == "oom_final":
+        # The app shows this text as the failure reason; lead with a
+        # readable line instead of a traceback.
+        msg = str(err) + "\n\n" + msg
+    return {"type": "error", "kind": kind, "msg": msg}
 
 
 _send_lock = threading.Lock()
@@ -294,15 +319,7 @@ def main():
                                 file=sys.stderr, flush=True,
                             )
                         end_of_song_cleanup()
-                        kind = "oom"
-                    else:
-                        kind = "generic"
-                    msg = _clip_error(traceback.format_exc())
-                    if kind == "oom" and device == "cpu":
-                        # The app shows this text as the failure reason; lead
-                        # with a readable line instead of a traceback.
-                        msg = resources.memory_error_message() + "\n\n" + msg
-                    _send(wfile, {"type": "error", "kind": kind, "msg": msg})
+                    _send(wfile, _error_payload(e, device, traceback.format_exc()))
             else:
                 _send(wfile, {"type": "error", "kind": "generic", "msg": f"Unknown command: {ctype!r}"})
     finally:

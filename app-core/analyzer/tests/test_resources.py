@@ -463,6 +463,21 @@ class ServerRetryTest(unittest.TestCase):
                   dict(self.cmd, memory_retry=True))
         self.assertEqual(tiers, ["minimal"])
 
+    def test_error_kinds_sent_to_the_app(self):
+        def payload(err):
+            return self.server._error_payload(err, "cpu", "Traceback ...\nboom")
+
+        # Out of memory at the first settings: the app retries in a fresh
+        # process with memory_retry.
+        self.assertEqual(payload(RuntimeError("DefaultCPUAllocator: not enough memory"))["kind"], "oom")
+        # Already out of memory at the lightest settings: no third attempt,
+        # and the readable line comes first.
+        final = payload(self.server.AnalysisMemoryError(resources.memory_error_message(I3_8GB)))
+        self.assertEqual(final["kind"], "oom_final")
+        self.assertTrue(final["msg"].startswith("Not enough memory"))
+        self.assertIn("boom", final["msg"])
+        self.assertEqual(payload(ValueError("bad lyrics"))["kind"], "generic")
+
     def test_other_errors_are_not_retried(self):
         calls = []
 
