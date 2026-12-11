@@ -87,22 +87,33 @@ pub(crate) fn delete_remote_songs_not_in_item_ids(
     kind: &str,
     item_ids: &[String],
 ) -> Result<(), NightingaleError> {
+    // Diffed here, not as `item_id NOT IN (...)`: one bound parameter per
+    // remote item failed with "too many SQL variables" past 32766 items, so
+    // big remote libraries were never pruned.
+    let keep: HashSet<&str> = item_ids.iter().map(String::as_str).collect();
     with_conn_mut(|conn| {
-        let matching = songs::source_id
-            .eq(source_id)
-            .and(json_extract_text(songs::payload, "$.origin.kind").eq(kind));
-        if item_ids.is_empty() {
-            diesel::delete(songs::table.filter(matching)).execute(conn)?;
-        } else {
-            diesel::delete(
-                songs::table.filter(
-                    matching.and(
-                        json_extract_text(songs::payload, "$.origin.item_id").ne_all(item_ids),
-                    ),
-                ),
-            )
-            .execute(conn)?;
-        }
-        Ok(())
+        conn.transaction::<_, NightingaleError, _>(|conn| {
+            let stale: Vec<i64> = songs::table
+                .filter(songs::source_id.eq(source_id))
+                .filter(json_extract_text(songs::payload, "$.origin.kind").eq(kind))
+                .select((
+                    songs::id,
+                    json_extract_text(songs::payload, "$.origin.item_id"),
+                ))
+                .load::<(i64, Option<String>)>(conn)?
+                .into_iter()
+                .filter(|(_, item_id)| match item_id {
+                    // Matches the old SQL: with no items every row goes, and a
+                    // row without an item id never compared unequal.
+                    Some(item_id) => !keep.contains(item_id.as_str()),
+                    None => item_ids.is_empty(),
+                })
+                .map(|(id, _)| id)
+                .collect();
+            for chunk in stale.chunks(500) {
+                diesel::delete(songs::table.filter(songs::id.eq_any(chunk))).execute(conn)?;
+            }
+            Ok(())
+        })
     })
 }
