@@ -395,6 +395,10 @@ fn spawn_server(should_stop: &dyn Fn() -> bool) -> Result<ServerProcess, Nightin
         .env("PYTORCH_ENABLE_MPS_FALLBACK", "1")
         .env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         .env("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+        // The first song downloads the models. huggingface_hub gives up on a
+        // read that stalls for 10 s (its default), which slow car Wi-Fi does
+        // routinely; a longer wait keeps the transfer alive through a stall.
+        .env("HF_HUB_DOWNLOAD_TIMEOUT", "60")
         .env("NLTK_DATA", models.join("nltk_data"))
         .env("NEMO_CACHE_DIR", models.join("nemo"))
         .env("ONNX_ASR_CACHE_DIR", models.join("onnx_asr"))
