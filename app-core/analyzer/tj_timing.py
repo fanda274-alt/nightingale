@@ -646,6 +646,21 @@ def _text_profile(ln: TjLine) -> np.ndarray:
 SPACE_UNITS = 0.3
 
 
+# Latin letters and digits are proportional: widths in em of a common sans
+# (Arial/Helvetica metrics); a Hangul syllable is about one em.
+_LATIN_EM = dict(zip(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    [0.556, 0.556, 0.5, 0.556, 0.556, 0.278, 0.556, 0.556, 0.222, 0.222, 0.5, 0.222, 0.833,
+     0.556, 0.556, 0.556, 0.556, 0.333, 0.5, 0.278, 0.556, 0.5, 0.722, 0.5, 0.5, 0.5,
+     0.667, 0.667, 0.722, 0.722, 0.667, 0.611, 0.778, 0.722, 0.278, 0.5, 0.667, 0.556, 0.833,
+     0.722, 0.778, 0.667, 0.778, 0.722, 0.667, 0.611, 0.722, 0.667, 0.944, 0.667, 0.667, 0.611]
+    + [0.556] * 10,
+))
+# Bold karaoke fonts and their outline narrow the gap between thin and wide
+# letters: blend the proportional width with the average one.
+_LATIN_BLEND = 0.8
+
+
 def char_units(text: str) -> float:
     """Rough on-screen width of ``text`` in Hangul-syllable widths."""
     total = 0.0
@@ -653,6 +668,9 @@ def char_units(text: str) -> float:
         o = ord(ch)
         if 0xAC00 <= o <= 0xD7A3 or 0x3040 <= o <= 0x30FF or 0x4E00 <= o <= 0x9FFF or 0x3130 <= o <= 0x318F:
             total += 1.0
+        elif ch in _LATIN_EM:
+            avg = 0.68 if ch.isupper() else (0.55 if ch.isdigit() else 0.52)
+            total += _LATIN_BLEND * _LATIN_EM[ch] * (avg / (0.68 if ch.isupper() else (0.556 if ch.isdigit() else 0.5))) + (1 - _LATIN_BLEND) * avg
         elif ch.isupper():
             total += 0.68
         elif ch.isalpha():

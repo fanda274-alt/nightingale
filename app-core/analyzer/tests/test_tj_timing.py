@@ -193,6 +193,31 @@ class TjVideoTest(unittest.TestCase):
 
 
 @unittest.skipUnless(E2E, "needs ffmpeg and Pillow")
+class EnglishTest(unittest.TestCase):
+    LINES = ["Hold me close tonight", "Under the city lights", "We were young and free", "Dancing in the rain",
+             "Never let me go", "Sing it one more time", "All the stars above", "Shining down on you"]
+
+    def test_english_lyrics(self):
+        # Latin letters differ in width (i, l vs m, w): a flat width per
+        # letter made English lines fit too loosely to be trusted.
+        import tj_synth as S
+
+        tmp = tempfile.mkdtemp(prefix="tj_en_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        score = S.make_score(6, self.LINES)
+        orig_path, video = os.path.join(tmp, "orig.wav"), os.path.join(tmp, "en.mp4")
+        S.write_wav(orig_path, S.render_audio(score, karaoke=False))
+        layouts = S.render_video(score, video, S.render_audio(score, karaoke=True), S.find_font())
+        with _Quiet():
+            segments, stats = T.time_lyrics(video, orig_path, self.LINES)
+        self.assertGreaterEqual(stats["coverage"], 0.85)
+        starts, ends = _errors(S, score, layouts, self.LINES, segments)
+        self.assertGreaterEqual(len(starts), 30)
+        self.assertLess(float(np.median(starts)), 0.08)
+        self.assertLess(float(np.percentile(starts, 95)), 0.3)
+
+
+@unittest.skipUnless(E2E, "needs ffmpeg and Pillow")
 class SyncTest(unittest.TestCase):
     def test_key_shift_and_tempo(self):
         import tj_synth as S
@@ -272,6 +297,13 @@ class HelperTest(unittest.TestCase):
         # The same line shown, then all of it sung from one frame to the next
         # (the video skips a part): not a wipe anyone sang.
         self.assertEqual(band([50] * 30 + [250] * 30), [])
+
+    def test_latin_letters_are_proportional(self):
+        self.assertLess(T.char_units("ill"), 0.8 * T.char_units("mow"))
+        self.assertLess(T.char_units("I"), 0.6 * T.char_units("W"))
+        # On average still about half a syllable.
+        self.assertAlmostEqual(T.char_units("the quick brown fox") / 18, 0.46, delta=0.06)
+        self.assertEqual(T.char_units("하늘"), 2.0)
 
     def test_estimated_words_need_room(self):
         words = T.split_lyric_words(["하나 둘", "셋 넷 다섯 여섯", "일곱 여덟"])
