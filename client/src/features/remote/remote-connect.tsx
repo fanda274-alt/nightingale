@@ -1,6 +1,7 @@
 import { QrCodeIcon } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect } from 'react';
 
+import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
 import { RemoteControlDialog, RemoteQr } from '@/features/remote/remote-control-dialog';
 import { t } from '@/i18n';
@@ -25,9 +26,21 @@ export const RemoteConnect = ({
   registerCallback,
 }: RemoteConnectProps) => {
   const { focus } = useMenuFocus();
-  const [open, setOpen] = useState(false);
+  const { mode, setMode } = useDialog();
 
-  const openDialog = useCallback(() => setOpen(true), []);
+  // Routed through the shared dialog mode so the library's gamepad navigation
+  // stands down while it is open and back/Escape can close it.
+  const openDialog = useCallback(() => setMode('remote-control'), [setMode]);
+  const setOpen = useCallback(
+    (open: boolean) => {
+      if (open) {
+        setMode('remote-control');
+        return;
+      }
+      setMode((prev) => (prev === 'remote-control' ? null : prev));
+    },
+    [setMode],
+  );
 
   useEffect(() => {
     registerCallback(openDialog);
@@ -70,7 +83,7 @@ export const RemoteConnect = ({
         </HoverCardContent>
       </HoverCard>
 
-      <RemoteControlDialog open={open} onOpenChange={setOpen} />
+      <RemoteControlDialog open={mode === 'remote-control'} onOpenChange={setOpen} />
     </>
   );
 };

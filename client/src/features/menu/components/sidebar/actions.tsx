@@ -13,6 +13,7 @@ import { useNavigate } from 'react-router';
 
 import { analyzerSetupRefreshNeeded } from '@/bridge/config';
 import { EXIT_SUPPORTED } from '@/bridge/exit';
+import { isInsideMenuOrListbox } from '@/features/menu/hooks/menu-nav/dom';
 import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useNavInput } from '@/features/menu/hooks/use-nav-input';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
@@ -128,6 +129,12 @@ export const Actions = ({ registerCallback, focusedSidebarIndex }: ActionsProps)
         }
 
         const focused = document.activeElement;
+        // Once focus is inside the menu, the library navigation already
+        // forwards the press as a key; handling it here too fired every
+        // item twice (e.g. Settings pushed two history entries).
+        if (isInsideMenuOrListbox(focused)) {
+          return;
+        }
 
         if (action.up || action.down) {
           const key = action.up ? 'ArrowUp' : 'ArrowDown';

@@ -2,9 +2,16 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useDialogNav } from '@/features/menu/hooks/use-dialog-nav';
+import type { NavAction } from '@/features/menu/hooks/use-nav-input';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
 
-import { getDetailsFocusables, getNavigationRows, sameRows, type NavigationRow } from './nav-dom';
+import {
+  getDetailsFocusables,
+  getNavigationRows,
+  isModalOpen,
+  sameRows,
+  type NavigationRow,
+} from './nav-dom';
 
 export function useSongDetailsNav(onClose: () => void) {
   const { focus, setFocus, actionsRef } = useMenuFocus();
@@ -38,33 +45,38 @@ export function useSongDetailsNav(onClose: () => void) {
     containerRef: detailsRef,
     resetOnOpen: false,
     onBack: closeDetails,
-    onAction: (segment, slot, action) => {
-      setFocus((previous) => ({ ...previous, active: true, source: 'nav' }));
-
-      const horizontalRow = navigationRows[segment]?.horizontal ?? false;
-      if (horizontalRow && action.right) {
-        return false;
-      }
-      if (horizontalRow && action.left && slot > 0) {
-        return false;
-      }
-
-      if (action.left) {
-        setFocus((previous) => ({
-          ...previous,
-          active: true,
-          panel: 'songList',
-          source: 'nav',
-        }));
-        if (!window.matchMedia('(min-width: 1280px)').matches) {
-          onClose();
-        }
-        return true;
-      }
-
-      return action.right;
-    },
+    // The modal's own navigation handles the press; acting here as well
+    // re-clicked the button that opened it (Cancel reopened "clear queue")
+    // and back closed the whole panel behind the modal.
+    onAction: (segment, slot, action) => isModalOpen() || panelAction(segment, slot, action),
   });
+
+  function panelAction(segment: number, slot: number, action: NavAction): boolean {
+    setFocus((previous) => ({ ...previous, active: true, source: 'nav' }));
+
+    const horizontalRow = navigationRows[segment]?.horizontal ?? false;
+    if (horizontalRow && action.right) {
+      return false;
+    }
+    if (horizontalRow && action.left && slot > 0) {
+      return false;
+    }
+
+    if (action.left) {
+      setFocus((previous) => ({
+        ...previous,
+        active: true,
+        panel: 'songList',
+        source: 'nav',
+      }));
+      if (!window.matchMedia('(min-width: 1280px)').matches) {
+        onClose();
+      }
+      return true;
+    }
+
+    return action.right;
+  }
 
   useEffect(() => {
     const actions = actionsRef.current;

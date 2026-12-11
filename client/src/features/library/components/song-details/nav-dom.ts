@@ -1,6 +1,16 @@
 import { DIALOG_FOCUSABLE_SELECTOR } from '@/features/menu/hooks/use-dialog-nav';
 
 const NAV_GROUP_SELECTOR = '[data-song-details-nav-group]';
+const MODAL_SELECTOR = '[data-slot="dialog-content"], [data-slot="alert-dialog-content"]';
+
+/**
+ * True while a modal opened from the panel (multiplayer setup, clear queue)
+ * is up. Those keep their own open state, so the panel must check the DOM to
+ * leave the controller to them.
+ */
+export function isModalOpen(): boolean {
+  return document.querySelector(MODAL_SELECTOR) !== null;
+}
 
 export type NavigationRow = {
   size: number;
