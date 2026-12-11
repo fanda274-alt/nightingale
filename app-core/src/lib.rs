@@ -43,7 +43,10 @@ pub use cache::{
     clear_videos, default_nightingale_dir, nightingale_dir, normalized_target_path, same_path,
     set_default_data_path,
 };
-pub use config::{AppConfig, LibrarySource, LibrarySourceEntry, WindowState};
+pub use config::{
+    AnalysisDefaults, AppConfig, LibrarySource, LibrarySourceEntry, LightAnalysisSuggestion,
+    WindowState,
+};
 pub use library_db::{init_library, library_db_path};
 pub use library_menu::{LibraryMenuItem, LibraryMenuItems, load_library_menu_items};
 pub use library_model::{
@@ -201,33 +204,37 @@ pub fn clear_library_sources() -> Result<AppConfig, String> {
     Ok(config)
 }
 
-/// PCs with less installed memory than this that analyse on the CPU get the
-/// light analysis settings suggested. 8 GB PCs report about 7.7 GiB.
-const LIGHT_SETTINGS_MEMORY_GIB: f64 = 12.0;
-
-/// True when the saved Whisper settings are heavier than the light ones a fresh
-/// install picks on this kind of PC (no GPU for analysis, under 12 GB of
-/// memory), and the user has not answered the notice about it yet. A config
-/// kept from an older install over a new build is the usual case.
-pub fn light_analysis_settings_suggested() -> bool {
-    let config = AppConfig::load();
-    config.light_settings_notice_dismissed != Some(true)
-        && config.has_heavy_transcription_settings()
-        && !vendor::has_gpu_acceleration()
-        && vendor::total_memory_gib().is_some_and(|gib| gib < LIGHT_SETTINGS_MEMORY_GIB)
+/// What to suggest, once, to a CPU-only PC with under 12 GB of memory whose
+/// saved settings are heavier than a fresh install's there: lighter Whisper
+/// settings, and/or (only as an opt-in) the faster vocal separator. A config
+/// kept from an older install over a new build is the usual case. `None` once
+/// the user answered the notice.
+pub fn light_analysis_settings_suggested() -> Option<LightAnalysisSuggestion> {
+    AppConfig::load()
+        .light_analysis_suggestion(vendor::has_gpu_acceleration(), vendor::total_memory_gib())
 }
 
 /// Answers the light-settings notice: with `apply`, switches the Whisper
-/// settings to the light ones (the vocal separator stays as chosen). Either
-/// way the notice is not shown again.
-pub fn answer_light_analysis_settings(apply: bool) -> AppConfig {
+/// settings to the light ones; with `fast_separator`, which the user has to
+/// pick on its own, the vocal separator to Demucs. Either way the notice is
+/// not shown again.
+pub fn answer_light_analysis_settings(apply: bool, fast_separator: bool) -> AppConfig {
     let (config, ()) = AppConfig::update(|config| {
         if apply {
             config.apply_light_transcription_settings();
         }
+        if fast_separator {
+            config.apply_fast_separator();
+        }
         config.light_settings_notice_dismissed = Some(true);
     });
     config
+}
+
+/// The analysis settings a fresh install picks on this PC (light ones without
+/// a GPU), for "Restore defaults" and the separator's speed note.
+pub fn analysis_defaults() -> AnalysisDefaults {
+    AnalysisDefaults::for_machine(vendor::has_gpu_acceleration())
 }
 
 pub fn startup() -> Result<(), String> {
