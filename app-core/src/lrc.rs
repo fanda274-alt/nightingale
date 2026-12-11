@@ -270,6 +270,7 @@ pub(crate) fn parse_lrc(text: &str) -> Result<ParsedLrc, String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::parse_lrc;
 
