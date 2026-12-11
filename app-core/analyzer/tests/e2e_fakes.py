@@ -10,6 +10,7 @@ analyzer's own modules all run for real.
 Behaviour is read from the JSON file named by ``NIGHTINGALE_E2E_FAKES`` on
 every call, so a test can change it between commands sent to one server:
 
+* ``device``: ``"cuda"`` makes the fake torch report a GPU (read at startup).
 * ``machine``: ``{"total_gb", "available_gb", "physical_cores", "logical_cores"}``
   replaces RAM/CPU detection (picks the resource tier).
 * ``transcribe_lines``: what the fake Whisper "hears", spread over the audio.
@@ -18,7 +19,8 @@ every call, so a test can change it between commands sent to one server:
 * ``vocals_file``: audio the separators return as the vocal stem (default:
   the input mix itself).
 * ``align_oom_tiers`` / ``separate_oom_tiers``: resource tiers in which the
-  fake aligner / stem separators run out of memory.
+  fake aligner / stem separators run out of memory; ``align_oom_devices``:
+  devices on which the aligner does.
 
 Every fake call is appended as one JSON line to ``NIGHTINGALE_E2E_CALLS``.
 Needs numpy and ffmpeg. Keep this file Python 3.10-compatible.
@@ -139,9 +141,15 @@ def _make_torch():
     torch.float32 = "float32"
     torch.bfloat16 = "bfloat16"
     torch.Tensor = np.ndarray
+    cuda = config().get("device") == "cuda"
+    zero = lambda *a, **k: 0  # noqa: E731
     torch.cuda = types.SimpleNamespace(
-        is_available=lambda: False,
+        is_available=lambda: cuda,
         OutOfMemoryError=type("OutOfMemoryError", (RuntimeError,), {}),
+        get_device_capability=lambda *a: (8, 6),
+        synchronize=zero, empty_cache=zero, ipc_collect=zero, reset_peak_memory_stats=zero,
+        memory_allocated=zero, memory_reserved=zero,
+        max_memory_allocated=zero, max_memory_reserved=zero,
     )
     torch.backends = types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: False))
     torch.load = lambda *a, **k: None
@@ -158,6 +166,10 @@ def _make_torch():
 
     torch.set_num_threads = set_num_threads
     return torch
+
+
+def torch_module():
+    return sys.modules["torch"]
 
 
 # ─── whisperx ────────────────────────────────────────────────────────
@@ -224,6 +236,8 @@ def align(transcript, model, align_model_metadata, audio, device, interpolate_me
     profile = resources.active_profile()
     if profile is not None and profile.tier in (config().get("align_oom_tiers") or []):
         _out_of_memory()
+    if device in (config().get("align_oom_devices") or []):
+        raise torch_module().cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
 
     out_segments, word_segments = [], []
     for seg in transcript:
@@ -384,7 +398,9 @@ def _optional_fakes() -> dict:
 
 
 def fake_modules() -> dict:
-    mods = {"torch": _make_torch()}
+    ct2 = types.ModuleType("ctranslate2")
+    ct2.get_cuda_device_count = lambda: 1
+    mods = {"torch": _make_torch(), "ctranslate2": ct2}
     mods.update(_make_whisperx())
     mods.update(_make_separator())
     mods.update(_make_onnx_asr())

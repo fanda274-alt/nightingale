@@ -529,6 +529,26 @@ class MemoryTest(E2EBase):
         self.assertEqual([c["batch_size"] for c in server.calls("whisper.transcribe")], [1])
         self.assert_no_temp_dirs(server)
 
+    def test_gpu_aligner_oom_falls_back_to_cpu(self):
+        server = self.start(device="cuda", align_oom_devices=["cuda"], transcribe_lines=LINES)
+        self.assertEqual(server.device, "cuda")
+        messages = server.run(self.analyze_cmd("gpu1", language="en"))
+        self.assert_done(messages, "gpu1")
+        self.check_cache("gpu1", source="generated", words_within=self.timeline)
+        self.assertEqual([a["device"] for a in server.calls("whisperx.align")], ["cuda", "cuda", "cpu"])
+        load = server.calls("whisperx.load_model")
+        self.assertEqual([(c["tier"], c["device"], c["compute_type"]) for c in load],
+                         [("full", "cuda", "float16")])
+
+    def test_gpu_oom_is_left_to_the_app_to_retry(self):
+        # analyzer.rs restarts the server on kind "oom" and resends with memory_retry.
+        server = self.start(device="cuda", separate_oom_tiers=["full"])
+        messages = server.run(self.analyze_cmd("gpu2", language="en"))
+        self.assertEqual(messages[-1]["type"], "error")
+        self.assertEqual(messages[-1]["kind"], "oom")
+        self.assertEqual(len(server.calls("Separator.separate")), 1, "no in-process retry on a GPU")
+        self.assert_no_temp_dirs(server)
+
     def test_oom_at_minimal_is_a_readable_error_then_next_song_works(self):
         lyrics = write_lyrics(os.path.join(self.work, "lyrics.json"), LINES)
         server = self.start(machine=self.LOW_MACHINE, align_oom_tiers=["low", "minimal"])
