@@ -12,6 +12,7 @@ const NOTE_KEYS = new Map<string, TranslationKey>([
   ['other_video', 'songFinder.notes.other_video'],
   ['too_short', 'songFinder.notes.too_short'],
   ['too_long', 'songFinder.notes.too_long'],
+  ['other_length', 'songFinder.notes.other_length'],
   ['live_stream', 'songFinder.notes.live_stream'],
 ]);
 

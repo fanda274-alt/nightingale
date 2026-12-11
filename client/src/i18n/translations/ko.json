@@ -835,6 +835,7 @@
   "songFinder.notes.other_video": "다른 영상?",
   "songFinder.notes.too_short": "너무 짧음",
   "songFinder.notes.too_long": "너무 김",
+  "songFinder.notes.other_length": "길이 다름?",
   "songFinder.notes.live_stream": "생방송",
   "songFinder.errors.age_restricted": "연령 제한 영상이라 받을 수 없어요",
   "songFinder.errors.geo_blocked": "이 나라에서는 볼 수 없는 영상이에요",

@@ -835,6 +835,7 @@
   "songFinder.notes.other_video": "Autre vidéo ?",
   "songFinder.notes.too_short": "Trop court",
   "songFinder.notes.too_long": "Trop long",
+  "songFinder.notes.other_length": "Durée différente ?",
   "songFinder.notes.live_stream": "Direct",
   "songFinder.errors.age_restricted": "Vidéo soumise à une limite d'âge, téléchargement impossible",
   "songFinder.errors.geo_blocked": "Vidéo indisponible dans votre pays",
