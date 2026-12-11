@@ -13,7 +13,7 @@ import { formatTranscriptSource, getSongStatusInfo } from './song-status';
 export function StatusBadge({ song, queueStatus }: { song: Song; queueStatus?: QueuedStatus }) {
   const status = getSongStatusInfo(song.is_analyzed, queueStatus);
   const source =
-    status.isReady === true && song.transcript_source !== null
+    status.isReady === true && status.variant !== 'destructive' && song.transcript_source !== null
       ? formatTranscriptSource(song.transcript_source)
       : null;
   const className = cn('border-foreground/15', status.className);

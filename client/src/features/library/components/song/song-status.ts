@@ -61,10 +61,18 @@ export function getSongStatusInfo(isAnalyzed: boolean, queueStatus?: QueuedStatu
     }
     if ('Failed' in queueStatus) {
       const failureMessage = queueStatus.Failed.trim();
+      // A re-timing that failed keeps the song's previous timing: it still
+      // plays, and the failure stays readable on its badge.
+      const ready = isAnalyzed ? { isReady: true } : {};
 
       return failureMessage === ''
-        ? { label: t('library.songStatus.failed'), variant: 'destructive' }
-        : { label: t('library.songStatus.failed'), variant: 'destructive', failureMessage };
+        ? { label: t('library.songStatus.failed'), variant: 'destructive', ...ready }
+        : {
+            label: t('library.songStatus.failed'),
+            variant: 'destructive',
+            failureMessage,
+            ...ready,
+          };
     }
   }
 

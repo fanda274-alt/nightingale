@@ -541,7 +541,7 @@ fn store_lyrics_and_realign(file_hash: &str, lyrics: &LyricsFile) -> Result<(), 
             .ok()
             .flatten()
             .and_then(|song| song.language);
-        let _ = std::fs::remove_file(cache.transcript_path(file_hash));
+        crate::analyzer::set_transcript_aside(&cache, file_hash);
         cache.delete_transcript_variants(file_hash);
 
         update_song_analyzed(file_hash, false, previous_language, None, None, None);
