@@ -480,6 +480,76 @@ mod tests {
         );
     }
 
+    /// The TJ files of one song across analyze → realign with AI → realign
+    /// with TJ, as `analyzer.rs` drives them (`tj_allowed` gates the lookup,
+    /// `discard_tj_video` runs after a finished analysis).
+    #[test]
+    fn analyze_then_realign_with_ai_then_with_tj() {
+        let dir = TempDir::new("lifecycle");
+        let media = dir.0.join("song.mp3");
+        let found = MockRunner::new(Ok(()));
+
+        // First analysis: downloaded, used, then dropped.
+        assert!(tj_allowed(&dir.0, HASH));
+        let video = find_tj_video(&song(&media), &dir.0, HASH, &found, true, &never);
+        assert_eq!(video, Some(tj_video_path(&dir.0, HASH)));
+        discard_tj_video(&dir.0, HASH);
+        assert!(!tj_video_path(&dir.0, HASH).exists());
+
+        // Realign with AI: later analyses leave the video out.
+        set_tj_allowed(&dir.0, HASH, false);
+        assert!(!tj_allowed(&dir.0, HASH));
+
+        // Realign with TJ: allowed again and downloaded anew.
+        set_tj_allowed(&dir.0, HASH, true);
+        assert!(tj_allowed(&dir.0, HASH));
+        let again = find_tj_video(&song(&media), &dir.0, HASH, &found, true, &never);
+        assert_eq!(again, Some(tj_video_path(&dir.0, HASH)));
+        assert_eq!(found.calls().len(), 2);
+    }
+
+    #[test]
+    fn realign_with_tj_searches_again_after_not_found() {
+        let dir = TempDir::new("none-realign");
+        let media = dir.0.join("song.mp3");
+        let missing = MockRunner::new(Err(JobError::new("tj_not_found", "nothing")));
+        assert_eq!(
+            find_tj_video(&song(&media), &dir.0, HASH, &missing, true, &never),
+            None
+        );
+        assert!(tj_none_path(&dir.0, HASH).is_file());
+
+        // Uploaded since: "realign with TJ" must not stop at the old marker.
+        set_tj_allowed(&dir.0, HASH, true);
+        let uploaded = MockRunner::new(Ok(()));
+        assert_eq!(
+            find_tj_video(&song(&media), &dir.0, HASH, &uploaded, true, &never),
+            Some(tj_video_path(&dir.0, HASH))
+        );
+        assert_eq!(uploaded.calls().len(), 1);
+        assert!(!tj_none_path(&dir.0, HASH).exists());
+    }
+
+    #[test]
+    fn a_video_left_by_an_interrupted_analysis_is_reused_not_downloaded_twice() {
+        // The app was closed mid-analysis: the video stayed in the cache.
+        let dir = TempDir::new("restart");
+        let media = dir.0.join("song.mp3");
+        std::fs::write(tj_video_path(&dir.0, HASH), b"mp4").expect("left video");
+        let runner = MockRunner::new(Ok(()));
+        assert_eq!(
+            find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never),
+            Some(tj_video_path(&dir.0, HASH))
+        );
+        assert!(runner.calls().is_empty());
+        assert_eq!(
+            crate::cache::sweep_stale_partial_files(&dir.0, std::time::Duration::ZERO),
+            0,
+            "the startup sweep keeps the video"
+        );
+        assert!(tj_video_path(&dir.0, HASH).is_file());
+    }
+
     #[test]
     fn only_the_downloaded_video_is_discarded() {
         let dir = TempDir::new("discard");
