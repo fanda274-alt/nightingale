@@ -491,7 +491,7 @@ pub(crate) fn clearable_video_bytes() -> u64 {
 pub fn clear_videos() {
     let base = videos_dir();
 
-    if !base.is_dir() {
+    if !base.is_dir() || refuse_to_clear(&base) {
         return;
     }
 
@@ -519,9 +519,65 @@ pub fn clear_videos() {
 pub fn clear_models() {
     let dir = models_dir();
 
-    if dir.is_dir() {
+    if dir.is_dir() && !refuse_to_clear(&dir) {
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// True (and logged) when the cache folder `dir` must not be cleared. Setup
+/// lets each cache folder be picked by hand and uses the picked folder itself,
+/// so it can be a drive root, the home folder, the data folder, a folder
+/// another cache shares, or a library folder; clearing models there ran
+/// `remove_dir_all` on all of it, and clearing videos deleted the music
+/// videos in every subfolder.
+pub(crate) fn refuse_to_clear(dir: &Path) -> bool {
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = canonical(dir);
+    let mut holders = vec![
+        canonical(&nightingale_dir()),
+        canonical(&default_nightingale_dir()),
+    ];
+    holders.extend(dirs::home_dir().map(|home| canonical(&home)));
+    let caches: Vec<PathBuf> = cache_roots().iter().map(|root| canonical(root)).collect();
+    let libraries: Vec<PathBuf> = crate::config::AppConfig::load()
+        .library_sources
+        .iter()
+        .filter_map(|entry| match &entry.source {
+            crate::config::LibrarySource::Folder { path } => Some(canonical(path)),
+            _ => None,
+        })
+        .collect();
+
+    let refused = overlaps_user_data(&dir, &holders, &caches, &libraries);
+    if refused {
+        tracing::warn!(
+            "not clearing {}: it holds or shares data that is not this cache",
+            dir.display()
+        );
+    }
+    refused
+}
+
+/// `holders` (home, data folders) and the other `caches` must not lie in
+/// `dir`; a library must neither lie in `dir` nor contain it. `caches` lists
+/// every cache folder, `dir` included, so `dir` appearing twice means two
+/// caches share it.
+fn overlaps_user_data(
+    dir: &Path,
+    holders: &[PathBuf],
+    caches: &[PathBuf],
+    libraries: &[PathBuf],
+) -> bool {
+    dir.parent().is_none()
+        || holders.iter().any(|holder| holder.starts_with(dir))
+        || caches
+            .iter()
+            .filter(|cache| cache.starts_with(dir))
+            .count()
+            > 1
+        || libraries
+            .iter()
+            .any(|library| library.starts_with(dir) || dir.starts_with(library))
 }
 
 #[derive(Debug, Deserialize)]
@@ -767,7 +823,39 @@ pub fn change_app_data_path(new_path: PathBuf) -> Result<PathBuf, String> {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use super::{format_tempo, normalize_tempo, sweep_stale_partial_files, write_file_atomic};
+    use std::path::PathBuf;
+
+    use super::{
+        format_tempo, normalize_tempo, overlaps_user_data, sweep_stale_partial_files,
+        write_file_atomic,
+    };
+
+    #[test]
+    fn only_a_cache_of_its_own_is_cleared() {
+        let p = |path: &str| PathBuf::from(path);
+        let holders = [p("/home/u"), p("/home/u/.nightingale")];
+        let caches = |dir: &str| {
+            [
+                p("/home/u/.nightingale/cache"),
+                p("/home/u/.nightingale/videos"),
+                p(dir),
+                p("/home/u/.nightingale/vendor"),
+            ]
+        };
+        let libraries = [p("/mnt/music")];
+        let refused = |dir: &str| overlaps_user_data(&p(dir), &holders, &caches(dir), &libraries);
+
+        assert!(!refused("/home/u/.nightingale/models"));
+        assert!(!refused("/mnt/big/models"));
+        assert!(refused("/"), "a drive root");
+        assert!(refused("/home/u"), "the home folder");
+        assert!(refused("/home"), "above the home folder");
+        assert!(refused("/home/u/.nightingale"), "the data folder");
+        assert!(refused("/home/u/.nightingale/cache"), "shared with the songs cache");
+        assert!(refused("/mnt/music"), "a library folder");
+        assert!(refused("/mnt/music/videos"), "inside a library folder");
+        assert!(refused("/mnt"), "above a library folder");
+    }
 
     #[test]
     fn stale_partial_files_are_swept_and_nothing_else() {
@@ -776,7 +864,7 @@ mod tests {
         let sources = dir.join("sources").join("jellyfin");
         std::fs::create_dir_all(&sources).expect("dirs");
         let two_hours_ago = SystemTime::now() - Duration::from_secs(7200);
-        let make = |path: std::path::PathBuf, old: bool| {
+        let make = |path: PathBuf, old: bool| {
             let file = std::fs::File::create(&path).expect("create");
             if old {
                 file.set_modified(two_hours_ago).expect("set mtime");

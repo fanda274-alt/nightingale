@@ -50,7 +50,7 @@ pub fn resolve_data_path_input(input: &str) -> Result<PathBuf, String> {
 
 pub fn clear_vendor_dir() -> Result<(), String> {
     let dir = vendor_dir();
-    if dir.is_dir() {
+    if dir.is_dir() && !crate::cache::refuse_to_clear(&dir) {
         std::fs::remove_dir_all(&dir)
             .map_err(|e| format!("Failed to clear vendor directory: {e}"))?;
     }
