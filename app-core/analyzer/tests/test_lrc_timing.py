@@ -337,6 +337,35 @@ class OverlapTest(unittest.TestCase):
         self.assertEqual(segs[1]["start"], 2.5)
 
 
+    def test_next_line_reaching_back_over_the_previous_does_not_erase_it(self):
+        # A repeated line aligned onto the previous line's singing (its padded
+        # window holds both) used to squash the previous line to zero length
+        # and move it earlier than it is sung.
+        segs = [
+            self.seg(("사랑해", 10.0, 11.0), ("너를", 11.0, 12.0)),
+            self.seg(("사랑해", 9.2, 12.5), ("너를", 12.5, 13.0)),
+        ]
+        align._resolve_line_overlaps(segs)
+        self.assertEqual([(w["start"], w["end"]) for w in segs[0]["words"]], [(10.0, 11.0), (11.0, 12.0)])
+        first = segs[1]["words"][0]
+        self.assertEqual((first["start"], first["end"]), (12.0, 12.5))
+        self.assertTrue(first.get("estimated"))
+        self.assertEqual(segs[1]["start"], 12.0)
+
+    def test_next_line_entirely_inside_the_previous_moves_after_it(self):
+        segs = [
+            self.seg(("a", 10.0, 11.0), ("b", 11.0, 12.0)),
+            self.seg(("c", 9.5, 10.0), ("d", 10.0, 10.4)),
+        ]
+        align._resolve_line_overlaps(segs)
+        self.assertEqual(segs[0]["start"], 10.0)
+        self.assertEqual(segs[0]["end"], 12.0)
+        starts = [w["start"] for w in segs[1]["words"]]
+        self.assertGreaterEqual(starts[0], 12.0)
+        self.assertEqual(starts, sorted(starts))
+        self.assertTrue(all(w["end"] > w["start"] for w in segs[1]["words"]))
+
+
 class CleanupTest(unittest.TestCase):
     def test_words_after_the_song_end_are_dropped(self):
         segs = [
