@@ -10,6 +10,9 @@ const DRIFT_THROTTLE_MS = 500;
 const PLAYBACK_RATE_MIN = 0.25;
 const PLAYBACK_RATE_MAX = 4;
 
+/** A video (re)starting further than this from the audio snaps to it first. */
+const START_TOLERANCE_SEC = 0.04;
+
 const INITIAL_SEEK_SKIP_THRESHOLD_SEC = 0.1;
 const INITIAL_SEEK_TOLERANCE_SEC = 0.12;
 const INITIAL_SEEK_END_PADDING_SEC = 0.05;
@@ -74,6 +77,35 @@ export function correctDrift(
   if (shouldSnap) {
     video.currentTime = clamped;
     lastSyncRef.current = now;
+  }
+}
+
+/**
+ * What the video should do on a clock tick. The audio clock holds still after
+ * a start, resume or seek until the new audio is heard (the output delay), so
+ * the video starts only once the clock moves; starting it with the play state
+ * instead would run it ahead of the lyrics and the speakers by that delay.
+ * Exported for tests.
+ */
+export function videoTransportAction(
+  shouldPlay: boolean,
+  clockAdvancing: boolean,
+  video: Pick<HTMLVideoElement, 'paused' | 'ended'>,
+): 'play' | 'pause' | 'none' {
+  if (!shouldPlay || video.ended) {
+    return 'none';
+  }
+  if (video.paused) {
+    return clockAdvancing ? 'play' : 'none';
+  }
+  return clockAdvancing ? 'none' : 'pause';
+}
+
+/** Lines the video up with the audio before it starts moving. Exported for tests. */
+export function alignForStart(video: SyncedVideo, target: number): void {
+  const clamped = clampSeekTarget(target, video);
+  if (Math.abs(video.currentTime - clamped) > START_TOLERANCE_SEC) {
+    video.currentTime = clamped;
   }
 }
 
@@ -173,6 +205,8 @@ export function useSourceVideoSync({
   const [ready, setReady] = useState(false);
   const readyRef = useRef(false);
   const lastSyncRef = useRef(0);
+  /** Audible time of the previous tick, to tell a moving clock from a held one. */
+  const lastTickTimeRef = useRef(Number.NaN);
 
   const tempoRatioRef = useLatestRef(tempoRatio);
   const isPlayingRef = useLatestRef(isPlaying);
@@ -201,12 +235,10 @@ export function useSourceVideoSync({
         readyRef.current = true;
         setReady(true);
         applyPlaybackRate(video, currentRatio());
-        if (isPlayingRef.current) {
-          safePlay(video);
-        }
+        // The clock tick starts the video once the audio is moving.
       },
     );
-  }, [currentRatio, getCurrentTime, isPlayingRef, src, toSourceTime, videoRef]);
+  }, [currentRatio, getCurrentTime, src, toSourceTime, videoRef]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -217,9 +249,8 @@ export function useSourceVideoSync({
     enforceSilent(video);
     applyPlaybackRate(video, currentRatio());
 
-    if (isPlaying) {
-      safePlay(video);
-    } else {
+    // Starting is left to the clock tick, which waits until the audio is heard.
+    if (!isPlaying) {
       video.pause();
     }
   }, [currentRatio, isPlaying, videoRef]);
@@ -240,16 +271,27 @@ export function useSourceVideoSync({
 
   useEffect(() => {
     return subscribe((time) => {
+      const previous = lastTickTimeRef.current;
+      lastTickTimeRef.current = time;
       const video = videoRef.current;
       if (!video || !readyRef.current) {
         return;
       }
 
-      correctDrift(video, toSourceTime(time), lastSyncRef, 'throttled');
+      const target = toSourceTime(time);
       // A video that ended before the audio stays paused after a seek back.
-      if (isPlayingRef.current && video.paused && !video.ended) {
+      const action = videoTransportAction(isPlayingRef.current, time > previous, video);
+      if (action === 'play') {
+        alignForStart(video, target);
         safePlay(video);
+        return;
       }
+      if (action === 'pause') {
+        video.pause();
+        return;
+      }
+
+      correctDrift(video, target, lastSyncRef, 'throttled');
     });
   }, [isPlayingRef, subscribe, toSourceTime, videoRef]);
 

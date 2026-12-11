@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { audibleTime, MAX_OUTPUT_DELAY_SEC, outputDelaySec } from './audio-clock';
+import { AudioClock, audibleTime, MAX_OUTPUT_DELAY_SEC, outputDelaySec } from './audio-clock';
 
 void test('output delay adds base and output latency', () => {
   assert.ok(Math.abs(outputDelaySec({ baseLatency: 0.01, outputLatency: 0.09 }) - 0.1) < 1e-9);
@@ -28,4 +28,187 @@ void test('audible time trails the render position by the delay', () => {
 void test('audible time holds at the start offset while the first samples travel', () => {
   assert.equal(audibleTime(30.05, 30, 0.12), 30);
   assert.equal(audibleTime(0.01, 0, 0.12), 0);
+});
+
+function near(actual: number, expected: number): void {
+  assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} != ${expected}`);
+}
+
+/** Audible positions sampled every 10 ms over [from, to] context seconds. */
+function trace(clock: AudioClock, from: number, to: number, delay: (t: number) => number) {
+  const out: number[] = [];
+  for (let t = from; t <= to + 1e-9; t += 0.01) {
+    out.push(clock.audibleTime(t, delay(t)));
+  }
+  return out;
+}
+
+/** No step bigger than the 10 ms sample spacing and never backwards. */
+function assertContinuous(values: readonly number[]): void {
+  for (let i = 1; i < values.length; i += 1) {
+    const step = values[i] - values[i - 1];
+    assert.ok(step >= -1e-9, `went backwards at ${i}: ${values[i - 1]} -> ${values[i]}`);
+    assert.ok(step <= 0.01 + 1e-9, `jumped at ${i}: ${values[i - 1]} -> ${values[i]}`);
+  }
+}
+
+const DELAYS = [0.12, 0.5, 0] as const;
+
+void test('clock: start holds at the start point, then trails render by the delay', () => {
+  for (const d of DELAYS) {
+    const clock = new AudioClock();
+    clock.start(100);
+    near(clock.audibleTime(100, d), 0);
+    near(clock.audibleTime(100 + d / 2, d), 0);
+    near(clock.audibleTime(102, d), 2 - d);
+    near(clock.renderTime(102), 2);
+  }
+});
+
+void test('clock: pause then resume is continuous and resumes where rendering stopped', () => {
+  for (const d of DELAYS) {
+    const clock = new AudioClock();
+    clock.start(0);
+    const playing = trace(clock, 0, 10, () => d);
+    near(clock.stop(10), 10);
+    // The samples already sent keep playing for `d`, then the position rests.
+    const paused = trace(clock, 10.01, 13, () => d);
+    near(paused[paused.length - 1], 10);
+    assert.equal(clock.isDraining(), false);
+    clock.start(13);
+    near(clock.renderTime(13), 10);
+    const resumed = trace(clock, 13.01, 15, () => d);
+    assertContinuous([...playing, ...paused, ...resumed]);
+    near(resumed[resumed.length - 1], 12 - d);
+  }
+});
+
+void test('clock: resume while the paused audio is still playing out stays continuous', () => {
+  const d = 0.3;
+  const clock = new AudioClock();
+  clock.start(0);
+  const before = trace(clock, 0, 5, () => d);
+  clock.stop(5);
+  assert.equal(clock.isDraining(), true);
+  const draining = trace(clock, 5.01, 5.1, () => d);
+  assert.equal(clock.isDraining(), true);
+  clock.start(5.1);
+  const after = trace(clock, 5.11, 7, () => d);
+  assertContinuous([...before, ...draining, ...after]);
+  near(after[after.length - 1], 5 + (7 - 5.1) - d);
+});
+
+void test('clock: seek while paused shows the target at once and holds it on resume', () => {
+  const d = 0.2;
+  const clock = new AudioClock();
+  clock.start(0);
+  clock.audibleTime(4, d);
+  clock.stop(4);
+  clock.seek(30);
+  near(clock.audibleTime(4.05, d), 30);
+  near(clock.audibleTime(9, d), 30);
+  clock.start(9);
+  near(clock.audibleTime(9.1, d), 30);
+  near(clock.audibleTime(10, d), 30.8);
+});
+
+void test('clock: seek backwards while playing jumps to the target and holds', () => {
+  const d = 0.15;
+  const clock = new AudioClock();
+  clock.start(0);
+  near(clock.audibleTime(20, d), 20 - d);
+  clock.stop(20);
+  clock.seek(5);
+  clock.start(20);
+  near(clock.audibleTime(20, d), 5);
+  near(clock.audibleTime(20.1, d), 5);
+  near(clock.audibleTime(21, d), 6 - d);
+});
+
+void test('clock: intro skip (a forward seek while playing) lands on the target', () => {
+  const d = 0.1;
+  const clock = new AudioClock();
+  clock.start(0);
+  clock.audibleTime(3, d);
+  clock.stop(3);
+  clock.seek(25.5);
+  clock.start(3);
+  const values = trace(clock, 3, 4, () => d);
+  near(values[0], 25.5);
+  assertContinuous(values);
+  near(values[values.length - 1], 26.5 - d);
+});
+
+void test('clock: start clamps by seeking when the offset differs', () => {
+  const clock = new AudioClock();
+  clock.seek(500);
+  clock.start(1, 180);
+  near(clock.audibleTime(1, 0.1), 180);
+  near(clock.renderTime(2), 181);
+});
+
+void test('clock: song end keeps the position moving to the very end, then rests', () => {
+  for (const d of DELAYS) {
+    const clock = new AudioClock();
+    clock.seek(170);
+    clock.start(50);
+    const playing = trace(clock, 50, 59.99, () => d);
+    // `ended` fires a little after the last sample was rendered (t = 60).
+    clock.finish(180);
+    const tail = trace(clock, 60, 61, () => d);
+    assertContinuous([...playing, ...tail]);
+    near(tail[tail.length - 1], 180);
+    assert.equal(clock.isDraining(), false);
+  }
+});
+
+void test('clock: a reset (new song or new tempo/key stems) starts over at 0', () => {
+  const clock = new AudioClock();
+  clock.start(0);
+  clock.audibleTime(40, 0.1);
+  clock.stop(40);
+  clock.reset(0);
+  assert.equal(clock.isRunning(), false);
+  assert.equal(clock.isDraining(), false);
+  near(clock.audibleTime(41, 0.1), 0);
+  clock.start(41);
+  near(clock.audibleTime(41.05, 0.1), 0);
+});
+
+void test('clock: a growing output delay mid-song stalls instead of going back', () => {
+  const clock = new AudioClock();
+  clock.start(0);
+  const values = trace(clock, 0, 20, (t) => (t < 10 ? 0.05 : 0.3));
+  assertContinuous(values);
+  near(values[values.length - 1], 20 - 0.3);
+});
+
+void test('clock: a shrinking output delay mid-song catches up at once', () => {
+  const clock = new AudioClock();
+  clock.start(0);
+  near(clock.audibleTime(10, 0.3), 9.7);
+  near(clock.audibleTime(10.01, 0.05), 9.96);
+});
+
+void test('clock: unreported or invalid latency means no compensation', () => {
+  for (const report of [{}, { outputLatency: 0 }, { outputLatency: Number.NaN }]) {
+    const clock = new AudioClock();
+    clock.start(0);
+    const d = outputDelaySec(report);
+    near(clock.audibleTime(5, d), 5);
+    clock.stop(5);
+    near(clock.audibleTime(5, d), 5);
+    assert.equal(clock.isDraining(), false);
+    clock.start(7);
+    near(clock.audibleTime(8, d), 6);
+  }
+});
+
+void test('clock: stop and finish without running sources change nothing', () => {
+  const clock = new AudioClock();
+  clock.seek(12);
+  near(clock.stop(3), 12);
+  clock.finish(180);
+  assert.equal(clock.isDraining(), false);
+  near(clock.audibleTime(9, 0.2), 12);
 });

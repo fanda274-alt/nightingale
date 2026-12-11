@@ -96,7 +96,14 @@ export function usePitchScoring(
 
     // Scoring runs on the render clock: the mic latency calibration measures
     // from the scheduled beep, so it already covers the output delay.
+    let lastRenderTime = Number.NaN;
     const run = (_audibleTime: number, t: number) => {
+      // After a pause the tick keeps reporting while the last audio plays out,
+      // with the render clock already stopped: nothing new to score.
+      if (t === lastRenderTime) {
+        return;
+      }
+      lastRenderTime = t;
       const reference = getReferenceBuffer();
       const track = referenceTrackRef.current;
       const mp = micPitchRef.current;
