@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import logoSrc from '@/assets/images/logo_square.png';
 import { exit, EXIT_SUPPORTED } from '@/bridge/exit';
@@ -365,6 +365,14 @@ const defaultProgress = {
   action: '',
 };
 
+// A gamepad or remote has no Tab key: its arrows step through the dialog's
+// buttons (folder choice, the C:\Nightingale fix, Exit, Continue/Try again)
+// and confirm presses the highlighted one.
+const dialogButtons = (container: HTMLElement | null): HTMLButtonElement[] =>
+  Array.from(container?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []).filter(
+    (button) => button.offsetWidth > 0 || button.offsetHeight > 0,
+  );
+
 export const Setup = () => {
   const { data: config } = useConfig();
   const { shouldRunSetup, setShouldRunSetup } = useShouldRunSetup();
@@ -455,6 +463,79 @@ export const Setup = () => {
 
   const { step, percent, action } = setupProgress;
 
+  const contentRef = useRef<HTMLDivElement>(null);
+  // Which button the gamepad highlights; tied to the step so a new step starts
+  // with nothing highlighted and confirm keeps its default.
+  const [navFocus, setNavFocus] = useState<{ step: SetupViewStep; index: number } | null>(null);
+  const navIndex = navFocus?.step === step ? navFocus.index : null;
+
+  const toDataFolderStep = useCallback(() => {
+    if (dataPathPinned) {
+      void startSetup();
+      return;
+    }
+    setSetupProgress((current) => ({ ...current, step: 'changedatafolder' }));
+  }, [dataPathPinned, startSetup]);
+
+  const moveNavFocus = useCallback(
+    (delta: number) => {
+      const buttons = dialogButtons(contentRef.current);
+      if (buttons.length === 0) {
+        return;
+      }
+      // The first press lands on the main action, the dialog's last button.
+      const next =
+        navIndex === null
+          ? buttons.length - 1
+          : Math.min(buttons.length - 1, Math.max(0, navIndex + delta));
+      setNavFocus({ step, index: next });
+      buttons[next]?.focus();
+    },
+    [navIndex, step],
+  );
+
+  useEffect(() => {
+    const buttons = dialogButtons(contentRef.current);
+    buttons.forEach((button) => delete button.dataset.setupFocused);
+    const target = navIndex === null ? undefined : buttons[navIndex];
+    if (target !== undefined) {
+      target.dataset.setupFocused = 'true';
+    }
+  });
+
+  // Confirm presses the highlighted button, or else the step's main action.
+  const confirmStep = useCallback(() => {
+    const highlighted = navIndex === null ? undefined : dialogButtons(contentRef.current)[navIndex];
+    if (highlighted !== undefined) {
+      highlighted.click();
+    } else if (step === 'init') {
+      toDataFolderStep();
+    } else if (step === 'changedatafolder') {
+      void startSetup();
+    } else if (step === 'finish') {
+      void invalidatePostSetupState();
+      setShouldRunSetup(false);
+    } else if (step === 'error') {
+      retrySetup();
+    }
+  }, [
+    invalidatePostSetupState,
+    navIndex,
+    retrySetup,
+    setShouldRunSetup,
+    startSetup,
+    step,
+    toDataFolderStep,
+  ]);
+
+  const leaveStep = useCallback(() => {
+    if (step === 'finish') {
+      setShouldRunSetup(false);
+    } else if (EXIT_SUPPORTED) {
+      void exit();
+    }
+  }, [setShouldRunSetup, step]);
+
   useNavInput(
     useCallback(
       (navAction) => {
@@ -463,27 +544,23 @@ export const Setup = () => {
         }
 
         if (navAction.back) {
-          if (step === 'finish') {
-            setShouldRunSetup(false);
-          } else if (EXIT_SUPPORTED) {
-            void exit();
-          }
-
+          leaveStep();
           return;
         }
 
-        if (navAction.confirm) {
-          if (step === 'init') {
-            void startSetup();
-          } else if (step === 'finish') {
-            void invalidatePostSetupState();
-            setShouldRunSetup(false);
-          } else if (step === 'error') {
-            retrySetup();
-          }
+        // While setup runs the only button is Exit, which back already covers.
+        if (isLoadingStep(step)) {
+          return;
+        }
+        if (navAction.up || navAction.left) {
+          moveNavFocus(-1);
+        } else if (navAction.down || navAction.right) {
+          moveNavFocus(1);
+        } else if (navAction.confirm) {
+          confirmStep();
         }
       },
-      [invalidatePostSetupState, retrySetup, setShouldRunSetup, shouldRunSetup, startSetup, step],
+      [confirmStep, leaveStep, moveNavFocus, shouldRunSetup, step],
     ),
   );
 
@@ -494,17 +571,7 @@ export const Setup = () => {
 
     switch (step) {
       case 'init':
-        return (
-          <InitialStep
-            toNextStep={() => {
-              if (dataPathPinned) {
-                void startSetup();
-                return;
-              }
-              setSetupProgress({ ...setupProgress, step: 'changedatafolder' });
-            }}
-          />
-        );
+        return <InitialStep toNextStep={toDataFolderStep} />;
       case 'changedatafolder':
         return (
           <ChangeDataFolderStep
@@ -546,18 +613,18 @@ export const Setup = () => {
     setOverrideFolder,
     setSeparateCacheFolders,
     startSetup,
-    dataPathPinned,
+    toDataFolderStep,
     invalidatePostSetupState,
     retrySetup,
     setShouldRunSetup,
-    setupProgress,
   ]);
 
   return (
     <AlertDialog open={shouldRunSetup}>
       <AlertDialogContent
+        ref={contentRef}
         data-nav-passthrough
-        className="max-h-[calc(100svh-var(--titlebar-offset)-2rem)] overflow-y-auto"
+        className="max-h-[calc(100svh-var(--titlebar-offset)-2rem)] overflow-y-auto [&_[data-setup-focused=true]]:ring-2 [&_[data-setup-focused=true]]:ring-primary"
         onEscapeKeyDown={(e) => e.preventDefault()}
       >
         <img src={logoSrc} width={80} height={80} alt="Nightingale" />

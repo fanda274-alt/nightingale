@@ -9,11 +9,12 @@ import {
   useRemoveSongJob,
   useRetrySongJob,
 } from '@/features/song-finder/queries/use-song-finder-actions';
-import { t } from '@/i18n';
+import { t, useLocale } from '@/i18n';
 import { FailureLog } from '@/shared/components/shared/failure-log';
 import { Button } from '@/shared/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/shared/components/ui/popover';
 import { cn } from '@/shared/utils/cn';
+import { failureSummary } from '@/shared/utils/failure-summary';
 import type { SongFinderJobView } from '@/types/SongFinderJobView';
 
 const canReplace = (job: SongFinderJobView): boolean =>
@@ -118,6 +119,8 @@ type JobRowProps = {
 export const JobRow = ({ job }: JobRowProps) => {
   const [replaceOpen, setReplaceOpen] = useState(false);
   const failureLog = analysisFailureLog(job);
+  const preferKorean = useLocale() === 'ko';
+  const failureReason = failureLog === null ? undefined : failureSummary(failureLog, preferKorean);
 
   return (
     <li className="border-b py-2 last:border-b-0">
@@ -131,6 +134,9 @@ export const JobRow = ({ job }: JobRowProps) => {
           )}
           {job.status === 'done' && job.musicVideoMissing && (
             <p className="text-xs text-muted-foreground">{t('songFinder.jobs.savedAsAudio')}</p>
+          )}
+          {failureReason !== undefined && (
+            <p className="text-xs text-muted-foreground">{failureReason}</p>
           )}
         </div>
 
