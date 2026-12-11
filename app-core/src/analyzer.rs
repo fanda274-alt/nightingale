@@ -19,7 +19,10 @@ use crate::library_db;
 use crate::library_model::{LibraryMenuFilters, SongTarget};
 use crate::lyrics::{fetch_lrclib_lyrics, lyrics_file_language, write_lyrics_file};
 use crate::process_tree::ChildTree;
-use crate::song::{Song, SongOrigin, TranscriptSource, compute_file_hash, read_transcript_meta};
+use crate::song::{
+    Song, SongOrigin, TranscriptSource, compute_file_hash, read_transcript_meta,
+    try_read_transcript_meta,
+};
 use crate::source::{remote_media_path, source_for_song};
 
 // ─── Analysis queue (persisted to disk) ──────────────────────────────
@@ -1217,7 +1220,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     let stems_only = {
         let mut set = lock_unpoisoned(&STEMS_ONLY);
         set.remove(file_hash) || set.remove(initial_hash)
-    };
+    } || lrc_awaiting_stems(cache, song.is_analyzed, initial_hash, file_hash);
     if stems_only && file_hash != initial_hash {
         // Move the pre-written transcript to the rekeyed hash so the pass can
         // patch it in place.
@@ -1468,6 +1471,26 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
             }
         }
     }
+}
+
+/// Whether the song's transcript is provided LRC still waiting for its stems:
+/// the stems-only pass queued with it was cancelled, failed, or cut off by
+/// closing the app (its mark lives only in memory). Analyzed like any other
+/// song, the analyzer found the transcript and skipped the song as already
+/// analyzed; with no stems it then failed with "Transcript file not found"
+/// every time, and only discarding the provided lyrics got it analyzed.
+fn lrc_awaiting_stems(
+    cache: &CacheDir,
+    is_analyzed: bool,
+    initial_hash: &str,
+    file_hash: &str,
+) -> bool {
+    if is_analyzed {
+        return false;
+    }
+    try_read_transcript_meta(cache, file_hash)
+        .or_else(|| try_read_transcript_meta(cache, initial_hash))
+        .is_some_and(|meta| meta.source == TranscriptSource::Lrc && !meta.no_stems)
 }
 
 /// Lyrics saved for a remote song before its first download are kept under
@@ -2233,6 +2256,41 @@ mod tests {
         // Already analyzed: the analyzer skips it, so no lookup either.
         std::fs::write(cache.transcript_path("h"), "{}").expect("transcript");
         assert!(!wanted(true, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provided_lrc_without_its_stems_pass_gets_one_on_the_next_analysis() {
+        let dir = std::env::temp_dir().join(format!(
+            "ng-lrc-stems-{}-{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cache = CacheDir { path: dir.clone() };
+        let write = |hash: &str, json: &str| {
+            std::fs::write(cache.transcript_path(hash), json).expect("transcript");
+        };
+        assert!(
+            !lrc_awaiting_stems(&cache, false, "h", "h"),
+            "no transcript"
+        );
+
+        // provide_lrc with stems, then the pass was cancelled or the app closed.
+        write(
+            "h",
+            r#"{"source":"lrc","no_stems":false,"key":null,"segments":[]}"#,
+        );
+        assert!(lrc_awaiting_stems(&cache, false, "h", "h"));
+        assert!(!lrc_awaiting_stems(&cache, true, "h", "h"), "already ready");
+        // A remote song not rekeyed yet keeps it under its placeholder hash.
+        assert!(lrc_awaiting_stems(&cache, false, "h", "content"));
+
+        // Played over the original mix, or analyzed lyrics: nothing to separate.
+        write("h", r#"{"source":"lrc","no_stems":true,"segments":[]}"#);
+        assert!(!lrc_awaiting_stems(&cache, false, "h", "h"));
+        write("h", r#"{"source":"lyrics","timing":"tj","segments":[]}"#);
+        assert!(!lrc_awaiting_stems(&cache, false, "h", "h"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
