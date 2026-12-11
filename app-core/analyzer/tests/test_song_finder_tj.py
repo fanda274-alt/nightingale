@@ -16,7 +16,8 @@ from pathlib import Path
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+from _stubs import stubbed  # noqa: E402
 
 import song_finder as sf  # noqa: E402
 
@@ -234,7 +235,7 @@ class DownloadTest(unittest.TestCase):
     def test_small_format_and_atomic_save(self):
         fake = types.ModuleType("yt_dlp")
         fake.YoutubeDL = FakeYoutubeDL
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, {"yt_dlp": fake}):
+        with tempfile.TemporaryDirectory() as tmp, stubbed({"yt_dlp": fake}):
             out = Path(tmp) / "sub" / "h_tj.mp4"
             seen = []
             sf.download_tj_video("https://www.youtube.com/watch?v=abc", out,

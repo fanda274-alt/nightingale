@@ -10,42 +10,22 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import types
 import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ANALYZER = os.path.dirname(HERE)
-sys.path.insert(0, ANALYZER)
+sys.path.insert(0, HERE)
+from _stubs import load  # noqa: E402
 
 import audio  # noqa: E402
 
 FFMPEG = os.environ.get("FFMPEG_PATH", "ffmpeg")
 
-
-def _stub(name, *attrs):
-    """Import ``name`` or stand in an empty module; make sure ``attrs`` exist."""
-    if name not in sys.modules:
-        try:
-            __import__(name)
-        except ImportError:
-            sys.modules[name] = types.ModuleType(name)
-    module = sys.modules[name]
-    for attr in attrs:
-        if not hasattr(module, attr):
-            setattr(module, attr, None)
-    return module
-
-
-_stub("gpu", "hard_free_gpu", "log_vram", "gpu_model")
-_stub("language", "detect_language_multiwindow")
-_stub("whisper_compat", "progress", "align_device_for", "compute_type_for", "align_with_fallback",
-      "get_align_backend", "load_whisper_model")
-_stub("key_detect", "detect_key")
-_stub("stems", "separate_stems", "separate_stems_uvr")
-_stub("transcribe", "transcribe_vocals")
-_stub("align", "align_lyrics")
-import pipeline  # noqa: E402
+# pipeline imports the speech/GPU stages at module level: give it fakes.
+pipeline = load("pipeline", fakes={
+    name: {} for name in ("gpu", "language", "whisper_compat", "key_detect", "stems", "transcribe", "align")
+})
 
 
 class RunFfmpegDecodingTest(unittest.TestCase):
@@ -103,7 +83,7 @@ class AtomicWriteTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "t.json")
-            with mock.patch("audio.os.replace", flaky), mock.patch("audio.time.sleep"):
+            with mock.patch.object(audio.os, "replace", flaky), mock.patch.object(audio.time, "sleep"):
                 audio.write_json_atomic(path, {"ok": True})
             self.assertEqual(len(calls), 3)
             self.assertEqual(os.listdir(tmp), ["t.json"])
@@ -191,17 +171,9 @@ class StaleTempSweepTest(unittest.TestCase):
 
 class EnsureWavTest(unittest.TestCase):
     def test_mono_wav_is_converted_to_stereo_44k(self):
-        import importlib.util
         import wave
 
-        stubs = {name: types.ModuleType(name) for name in ("torch", "soundfile", "gpu", "whisper_compat")}
-        stubs["torch"].Tensor = object
-        stubs["gpu"].gpu_model = None
-        stubs["whisper_compat"].progress = None
-        spec = importlib.util.spec_from_file_location("stems_real", os.path.join(ANALYZER, "stems.py"))
-        stems = importlib.util.module_from_spec(spec)
-        with mock.patch.dict(sys.modules, stubs):
-            spec.loader.exec_module(stems)
+        stems = load("stems", fakes={"gpu": {}, "whisper_compat": {}})
 
         with tempfile.TemporaryDirectory() as tmp:
             src = os.path.join(tmp, "녹음 (모노).wav")
@@ -214,24 +186,7 @@ class EnsureWavTest(unittest.TestCase):
 
 
 def _load_server():
-    import importlib.util
-
-    stubs = {}
-    for name, attrs in {
-        "gpu": ("end_of_song_cleanup", "hard_free_gpu", "log_vram", "reset_peak_stats", "vram_snapshot"),
-        "whisper_compat": ("detect_device", "is_oom", "set_align_backend", "set_progress_sink"),
-        "pipeline": ("run_pipeline",),
-        "huggingface_hub": (),
-        "huggingface_hub.file_download": (),
-    }.items():
-        stubs[name] = types.ModuleType(name)
-        for attr in attrs:
-            setattr(stubs[name], attr, None)
-    spec = importlib.util.spec_from_file_location("server_real", os.path.join(ANALYZER, "server.py"))
-    server = importlib.util.module_from_spec(spec)
-    with mock.patch.dict(sys.modules, stubs):
-        spec.loader.exec_module(server)
-    return server
+    return load("server", fakes={"gpu": {}, "whisper_compat": {}, "pipeline": {}})
 
 
 class HeartbeatTest(unittest.TestCase):
@@ -271,20 +226,8 @@ class HeartbeatTest(unittest.TestCase):
 
 
 def _load_real_whisper_compat():
-    """whisper_compat itself, with torch and gpu stood in (neither is installed here)."""
-    import importlib.util
-
-    torch = types.ModuleType("torch")
-    torch.load = lambda *a, **k: None
-    gpu = types.ModuleType("gpu")
-    for name in ("hard_free_gpu", "log_vram", "reset_peak_stats", "vram_snapshot", "gpu_model"):
-        setattr(gpu, name, None)
-    spec = importlib.util.spec_from_file_location(
-        "whisper_compat_real", os.path.join(ANALYZER, "whisper_compat.py"))
-    module = importlib.util.module_from_spec(spec)
-    with mock.patch.dict(sys.modules, {"torch": torch, "gpu": gpu}):
-        spec.loader.exec_module(module)
-    return module
+    """whisper_compat itself, with torch (a stub) and gpu (a fake) stood in."""
+    return load("whisper_compat", fakes={"gpu": {}})
 
 
 class CpuOutOfMemoryTest(unittest.TestCase):

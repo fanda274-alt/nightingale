@@ -9,29 +9,17 @@ import os
 import sys
 import types
 import unittest
+from unittest import mock
 
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+from _stubs import load, stubbed  # noqa: E402
 
-for name, attrs in {
-    "gpu": {"gpu_model": None},
-    "language": {"detect_language_multiwindow": None},
-    "whisper_compat": {
-        name: None
-        for name in (
-            "progress", "align_device_for", "compute_type_for", "align_with_fallback",
-            "get_align_backend", "load_whisper_model",
-        )
-    },
-}.items():
-    if name not in sys.modules:
-        module = types.ModuleType(name)
-        module.__dict__.update(attrs)
-        sys.modules[name] = module
+# align imports the GPU/Whisper helpers at module level: give it fakes.
+align = load("align", fakes={"gpu": {}, "language": {}, "whisper_compat": {}})
 
-import align  # noqa: E402
 import lrc_sync  # noqa: E402
 from audio import ALIGNMENT_SAMPLE_RATE as SR, VOICE_HOP_SECONDS as HOP  # noqa: E402
 
@@ -407,31 +395,16 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
         whisperx.load_audio = lambda path: audio
         qwen = types.ModuleType("qwen_align")
         qwen.is_supported = lambda lang: False
-        saved = {k: getattr(align, k) for k in ("align_with_fallback", "get_align_backend", "progress",
-                                                  "align_device_for", "compute_type_for")}
-        saved_modules = {k: sys.modules.get(k) for k in ("whisperx", "qwen_align")}
-        try:
-            sys.modules["whisperx"] = whisperx
-            sys.modules["qwen_align"] = qwen
-            align.align_with_fallback = fake_align
-            align.get_align_backend = lambda: "whisperx"
-            align.progress = lambda *a: None
-            align.align_device_for = lambda d: "cpu"
-            align.compute_type_for = lambda d: "int8"
-            with tempfile.TemporaryDirectory() as tmp:
-                path = os.path.join(tmp, "lyrics.json")
-                lrc = [{"start": s - lrc_shift, "end": e - lrc_shift} for s, e in windows]
-                with open(path, "w", encoding="utf-8") as f:
-                    json.dump({"lines": ["작사 : 누구"] + texts, "windows": [{"start": 0.0, "end": 5.0}] + lrc}, f)
-                result = align.align_lyrics(path, "vocals.wav", "cpu", language_override="ko")
-        finally:
-            for k, v in saved.items():
-                setattr(align, k, v)
-            for k, v in saved_modules.items():
-                if v is None:
-                    sys.modules.pop(k, None)
-                else:
-                    sys.modules[k] = v
+        with stubbed({"whisperx": whisperx, "qwen_align": qwen}), \
+                mock.patch.multiple(align, align_with_fallback=fake_align,
+                                    get_align_backend=lambda: "whisperx", progress=lambda *a: None,
+                                    align_device_for=lambda d: "cpu", compute_type_for=lambda d: "int8"), \
+                tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "lyrics.json")
+            lrc = [{"start": s - lrc_shift, "end": e - lrc_shift} for s, e in windows]
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"lines": ["작사 : 누구"] + texts, "windows": [{"start": 0.0, "end": 5.0}] + lrc}, f)
+            result = align.align_lyrics(path, "vocals.wav", "cpu", language_override="ko")
         return result, truth, texts, calls
 
     def test_offset_lrc_is_corrected_before_aligning(self):

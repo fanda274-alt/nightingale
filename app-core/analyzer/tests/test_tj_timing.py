@@ -13,8 +13,8 @@ import unittest
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _stubs  # noqa: E402,F401  (puts the analyzer on sys.path)
 
 import tj_timing as T  # noqa: E402
 

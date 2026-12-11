@@ -13,7 +13,8 @@ from pathlib import Path
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+from _stubs import stubbed  # noqa: E402
 
 import song_finder  # noqa: E402
 
@@ -68,7 +69,7 @@ class DownloadTest(unittest.TestCase):
     def test_download_moves_file_and_leaves_no_temp(self):
         with tempfile.TemporaryDirectory() as tmp_root, tempfile.TemporaryDirectory() as music:
             logs = []
-            with mock.patch.dict(sys.modules, {"yt_dlp": fake_yt_dlp()}), \
+            with stubbed({"yt_dlp": fake_yt_dlp()}), \
                     mock.patch.object(song_finder.tempfile, "tempdir", tmp_root):
                 dest, info = song_finder.download_song(
                     "https://example.invalid/v", "audio", Path(music, "노래 폴더"),

@@ -7,31 +7,17 @@ numpy is needed; the GPU/Whisper modules are stubbed.
 
 import os
 import sys
-import types
 import unittest
 
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+from _stubs import load  # noqa: E402
 
-for name, attrs in {
-    "gpu": {"gpu_model": None},
-    "language": {"detect_language_multiwindow": None},
-    "whisper_compat": {
-        name: None
-        for name in (
-            "progress", "align_device_for", "compute_type_for", "align_with_fallback",
-            "get_align_backend", "load_whisper_model",
-        )
-    },
-}.items():
-    if name not in sys.modules:
-        module = types.ModuleType(name)
-        module.__dict__.update(attrs)
-        sys.modules[name] = module
+# align imports the GPU/Whisper helpers at module level: give it fakes.
+align = load("align", fakes={"gpu": {}, "language": {}, "whisper_compat": {}})
 
-import align  # noqa: E402
 import cjk  # noqa: E402
 from audio import ALIGNMENT_SAMPLE_RATE as SR, vocal_activity  # noqa: E402
 
