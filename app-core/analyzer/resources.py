@@ -44,9 +44,18 @@ MINIMAL_TOTAL_GB = 6.0
 # If less than this is free when a song starts, step one tier down.
 LOW_AVAILABLE_GB = 2.5
 
-# Whisper models whose CPU int8 footprint (~1.6 GB weights, 32 decoder layers)
-# is replaced with large-v3-turbo (~0.8 GB, 4 decoder layers) in the minimal tier.
+# Whisper models replaced with large-v3-turbo on low-memory CPU machines.
+# CTranslate2 reads the whole float16 model.bin into RAM before converting it
+# to int8 (models/model.cc: Model::load reads every variable, then calls
+# set_compute_type), so loading large-v3 peaks at ~3.1 GB for the file alone,
+# on top of the ~1.6 GB int8 result being built. large-v3-turbo's file is
+# ~1.6 GB (4 decoder layers instead of 32) and decodes several times faster.
 _LARGE_WHISPER = {"large", "large-v1", "large-v2", "large-v3"}
+TURBO_WHISPER = "large-v3-turbo"
+# In the low tier, keep a large Whisper model only with this much RAM free:
+# the ~3.1 GB load peak plus the analyzer process itself (~1 GB with torch,
+# whisperx and the VAD model) and some room for the app and Windows.
+LARGE_WHISPER_MIN_AVAILABLE_GB = 6.0
 
 # audio-separator's default mdxc_params; only "overlap" is changed on CPU.
 MDXC_DEFAULTS = {
@@ -315,12 +324,19 @@ def select_profile(
         )
 
     if tier == "low":
-        # Whisper int8 on CPU: large-v3 ~2 GB, turbo ~1 GB peak, both fit when
-        # loaded alone. Beam > 5 barely helps accuracy and costs decoder time;
-        # batching windows only adds memory on 4 cores.
+        # A large Whisper model only loads with room to spare (see
+        # LARGE_WHISPER_MIN_AVAILABLE_GB); an 8 GB PC typically has 3-4.5 GB
+        # free and gets turbo. Beam > 5 barely helps accuracy and costs decoder
+        # time; batching windows adds encoder activations per window.
+        whisper = model_name
+        if model_name in _LARGE_WHISPER and (
+            machine.available_gb is None
+            or machine.available_gb < LARGE_WHISPER_MIN_AVAILABLE_GB
+        ):
+            whisper = TURBO_WHISPER
         return ResourceProfile(
             tier=tier, device=device, threads=threads,
-            whisper_model=model_name,
+            whisper_model=whisper,
             beam_size=min(beam_size, 5),
             batch_size=min(batch_size, 2),
             separator=separator,
@@ -332,7 +348,7 @@ def select_profile(
 
     return ResourceProfile(
         tier="minimal", device=device, threads=threads,
-        whisper_model="large-v3-turbo" if model_name in _LARGE_WHISPER else model_name,
+        whisper_model=TURBO_WHISPER if model_name in _LARGE_WHISPER else model_name,
         beam_size=min(beam_size, 2),
         batch_size=1,
         # htdemucs peaks ~1.5 GB on CPU; the Roformer karaoke model ~2.5 GB.
@@ -374,11 +390,17 @@ def demucs_shifts() -> int:
     return _active.demucs_shifts if _active else 1
 
 
-def mdxc_params() -> dict | None:
-    """Full ``mdxc_params`` dict for audio-separator, or None for its defaults."""
+def mdxc_params(defaults: dict | None = None) -> dict | None:
+    """Full ``mdxc_params`` dict for audio-separator, or None for its defaults.
+
+    audio-separator uses the dict as given (no merge with its own defaults),
+    so pass the installed ``Separator``'s default as ``defaults``: only the
+    overlap changes and keys added by newer versions are kept.
+    """
     if not _active or _active.mdxc_overlap is None:
         return None
-    return {**MDXC_DEFAULTS, "overlap": _active.mdxc_overlap}
+    base = defaults if isinstance(defaults, dict) and defaults else MDXC_DEFAULTS
+    return {**MDXC_DEFAULTS, **base, "overlap": _active.mdxc_overlap}
 
 
 def qwen_batch(default: int) -> int:
@@ -426,11 +448,78 @@ def lower_process_priority() -> bool:
     try:
         import ctypes
 
+        from ctypes import wintypes
+
         below_normal = 0x00004000
-        kernel32 = ctypes.windll.kernel32
-        return bool(kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), below_normal))
+        current_process = wintypes.HANDLE(-1)  # GetCurrentProcess()'s pseudo handle
+        return bool(ctypes.windll.kernel32.SetPriorityClass(current_process, below_normal))
     except Exception:
         return False
+
+
+# ─── Process memory (for the logs) ───────────────────────────────────
+
+
+def _process_memory_windows() -> dict:
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
+    counters = PROCESS_MEMORY_COUNTERS()
+    counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+    psapi = ctypes.WinDLL("psapi")
+    process = wintypes.HANDLE(-1)  # GetCurrentProcess()'s pseudo handle, pointer-sized
+    if not psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+        return {}
+    mib = 1024 * 1024
+    return {
+        "rss": counters.WorkingSetSize // mib,
+        "peak_rss": counters.PeakWorkingSetSize // mib,
+        # Private commit: what "paging file is too small" errors run out of.
+        "commit": counters.PagefileUsage // mib,
+        "peak_commit": counters.PeakPagefileUsage // mib,
+    }
+
+
+def _process_memory_proc_status(text: str) -> dict:
+    out = {}
+    for key, name in (("VmRSS", "rss"), ("VmHWM", "peak_rss")):
+        for line in text.splitlines():
+            if line.startswith(key + ":"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    out[name] = int(parts[1]) // 1024
+    return out
+
+
+def process_memory() -> dict:
+    """This process's current and peak memory in MiB (empty if unknown).
+
+    Peaks are since the process started, so the step between two log lines
+    where ``peak_*`` grows is the stage that set the high-water mark.
+    """
+    try:
+        if os.name == "nt":
+            return _process_memory_windows()
+        if os.path.exists("/proc/self/status"):
+            with open("/proc/self/status", encoding="ascii", errors="ignore") as f:
+                return _process_memory_proc_status(f.read())
+    except Exception:
+        pass
+    return {}
 
 
 # ─── Out-of-memory detection ─────────────────────────────────────────

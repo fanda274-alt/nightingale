@@ -48,7 +48,8 @@ class SelectProfileTest(unittest.TestCase):
         )
         self.assertEqual(p.tier, "low")
         self.assertEqual(p.threads, 4)  # physical cores, not 8 hyper-threads
-        self.assertEqual(p.whisper_model, "large-v3")
+        # Loading large-v3 reads its 3.1 GB float16 file whole: not with 4 GB free.
+        self.assertEqual(p.whisper_model, "large-v3-turbo")
         self.assertEqual(p.beam_size, 5)
         self.assertEqual(p.batch_size, 2)
         self.assertEqual(p.separator, "karaoke")
@@ -56,6 +57,21 @@ class SelectProfileTest(unittest.TestCase):
         self.assertEqual(p.mdxc_overlap, 2)
         self.assertEqual(p.align_chunk_secs, 30.0)
         self.assertEqual(p.qwen_batch, 2)
+
+    def test_low_tier_turbo_across_typical_free_memory(self):
+        # Windows 10 with the app open on an 8 GB PC: ~3-4.5 GB available.
+        for free in (2.6, 3.0, 3.5, 4.0, 4.5, 5.9, None):
+            machine = MachineInfo(total_gb=7.7, available_gb=free, physical_cores=4, logical_cores=8)
+            p = resources.select_profile("cpu", model_name="large-v3", machine=machine)
+            self.assertEqual((p.tier, p.whisper_model), ("low", "large-v3-turbo"), free)
+
+    def test_low_tier_keeps_large_model_with_room(self):
+        roomy = MachineInfo(total_gb=11.7, available_gb=7.5, physical_cores=4, logical_cores=8)
+        for name in ("large-v3", "large-v2"):
+            p = resources.select_profile("cpu", model_name=name, machine=roomy)
+            self.assertEqual((p.tier, p.whisper_model), ("low", name))
+        p = resources.select_profile("cpu", model_name="medium", machine=I3_8GB)
+        self.assertEqual(p.whisper_model, "medium")
 
     def test_light_defaults_are_kept(self):
         p = resources.select_profile(
@@ -172,6 +188,19 @@ class DetectionParsingTest(unittest.TestCase):
             resources.configure_thread_env(4)
             self.assertEqual(os.environ["OMP_NUM_THREADS"], "3")
             self.assertEqual(os.environ["MKL_NUM_THREADS"], "4")
+
+
+class ProcessMemoryTest(unittest.TestCase):
+    def test_proc_status_parsing(self):
+        text = "Name:\tpython\nVmHWM:\t 3145728 kB\nVmRSS:\t  1048576 kB\n"
+        self.assertEqual(resources._process_memory_proc_status(text),
+                         {"rss": 1024, "peak_rss": 3072})
+
+    def test_this_process(self):
+        mem = resources.process_memory()
+        if os.name == "nt" or os.path.exists("/proc/self/status"):
+            self.assertGreater(mem["rss"], 0)
+            self.assertGreaterEqual(mem["peak_rss"], mem["rss"])
 
 
 class MemoryErrorTest(unittest.TestCase):
@@ -387,7 +416,7 @@ class ServerRetryTest(unittest.TestCase):
         self.assertEqual([tier for _, tier in calls], ["low", "minimal"])
         first, second = calls[0][0], calls[1][0]
         self.assertEqual((first["model_name"], first["batch_size"], first["separator"]),
-                         ("large-v3", 2, "karaoke"))
+                         ("large-v3-turbo", 2, "karaoke"))
         self.assertEqual((second["model_name"], second["batch_size"], second["separator"]),
                          ("large-v3-turbo", 1, "demucs"))
         self.assertIsNone(resources.active_profile())
@@ -406,6 +435,21 @@ class ServerRetryTest(unittest.TestCase):
         self._run(lambda *a, **k: tiers.append(resources.active_profile().tier),
                   dict(self.cmd, memory_retry=True))
         self.assertEqual(tiers, ["minimal"])
+
+    def test_error_kinds_sent_to_the_app(self):
+        def payload(err):
+            return self.server._error_payload(err, "cpu", "Traceback ...\nboom")
+
+        # Out of memory at the first settings: the app retries in a fresh
+        # process with memory_retry.
+        self.assertEqual(payload(RuntimeError("DefaultCPUAllocator: not enough memory"))["kind"], "oom")
+        # Already out of memory at the lightest settings: no third attempt,
+        # and the readable line comes first.
+        final = payload(self.server.AnalysisMemoryError(resources.memory_error_message(I3_8GB)))
+        self.assertEqual(final["kind"], "oom_final")
+        self.assertTrue(final["msg"].startswith("Not enough memory"))
+        self.assertIn("boom", final["msg"])
+        self.assertEqual(payload(ValueError("bad lyrics"))["kind"], "generic")
 
     def test_other_errors_are_not_retried(self):
         calls = []
@@ -443,6 +487,22 @@ class SeparatorKwargsTest(unittest.TestCase):
             kwargs = self.stems._separator_kwargs(Separator, "models", "work")
         self.assertEqual(kwargs["mdxc_params"]["overlap"], 2)
         self.assertTrue(kwargs["use_soundfile"])
+
+    def test_keeps_installed_defaults_and_new_keys(self):
+        # audio-separator 0.49 defaults: batch_size/overlap None (from the
+        # model's YAML); a key unknown to us must survive.
+        default = {"segment_size": 256, "override_model_segment_size": False,
+                   "batch_size": None, "overlap": None, "pitch_shift": 0, "new_knob": 7}
+
+        class Separator:
+            def __init__(self, model_file_dir=None, output_dir=None, use_soundfile=False,
+                         mdxc_params=default):
+                pass
+
+        with resources.using_profile(resources.select_profile("cpu", machine=I3_8GB)):
+            kwargs = self.stems._separator_kwargs(Separator, "models", "work")
+        self.assertEqual(kwargs["mdxc_params"], dict(default, overlap=2))
+        self.assertIsNone(default["overlap"])  # the library's default is not mutated
 
     def test_full_tier_and_old_versions_unchanged(self):
         class OldSeparator:

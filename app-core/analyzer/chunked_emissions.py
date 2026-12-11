@@ -11,9 +11,21 @@ That is far beyond what an 8 GB PC has left.
 windows with some context on each side, keeping only each window's centre
 frames. wav2vec2's feature encoder has a 400-sample receptive field and a
 320-sample stride, so with window starts on a 320-sample grid the stitched
-frames line up exactly with the frames of a single pass and the total frame
-count is identical. Windows of 20-30 s match what the transcription path
-already feeds the aligner (Whisper's <=30 s segments).
+frames sit on exactly the frame grid of a single pass and the total frame
+count is identical (CTC alignment needs both).
+
+The emission *values* are close to, not identical with, a single pass:
+- the transformer attends over the whole input, so frames see 2 s of
+  context past the kept centre instead of the whole song (its convolutional
+  position embedding reaches ~1.3 s, inside that context);
+- the "base" models (torchaudio WAV2VEC2_ASR_BASE_960H for English, the
+  VoxPopuli base models) normalise the first conv layer with GroupNorm
+  over the time axis, so each window uses its own statistics. The xlsr
+  "large" models (Korean, Japanese, ...) use per-frame LayerNorm instead.
+Both models were trained on utterances of up to ~30 s, so 20-30 s windows
+are closer to their training conditions than a 4-minute pass, and they match
+what the transcription path already feeds the aligner (Whisper's <=30 s
+segments).
 """
 
 from __future__ import annotations
