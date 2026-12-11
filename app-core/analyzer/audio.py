@@ -1,6 +1,7 @@
 """Audio analysis utilities: vocal region detection, silence splitting, normalization."""
 
 import json
+import math
 import os
 import re
 import shutil
@@ -56,16 +57,32 @@ def _remove_quietly(path) -> None:
         pass
 
 
+def finite_json(obj):
+    """``obj`` with every NaN/Infinity float replaced by ``None``.
+
+    Python writes them as bare ``NaN``/``Infinity``, which is not JSON: the
+    app (serde_json) could not read such a transcript at all.
+    """
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: finite_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [finite_json(v) for v in obj]
+    return obj
+
+
 def write_json_atomic(path, obj) -> None:
     """Write ``obj`` as JSON so ``path`` is either the old file or the whole new one.
 
     A plain write cut short (power lost in the car, the process killed) left a
-    truncated file that still counted as a finished analysis.
+    truncated file that still counted as a finished analysis. NaN/Infinity
+    are written as ``null`` (see :func:`finite_json`).
     """
     part = f"{path}.part"
     try:
         with open(part, "w", encoding="utf-8") as f:
-            json.dump(obj, f, ensure_ascii=False, indent=2)
+            json.dump(finite_json(obj), f, ensure_ascii=False, indent=2, allow_nan=False)
             f.flush()
             os.fsync(f.fileno())
         replace_file(part, path)

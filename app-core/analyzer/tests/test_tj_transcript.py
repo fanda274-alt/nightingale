@@ -299,7 +299,7 @@ class PipelineTest(Base):
             return tj_result
 
         model_factory = mock.Mock(return_value="model")
-        with mock.patch.object(pipeline, "detect_key", return_value="C"), \
+        with mock.patch.object(pipeline, "detect_key_or_none", return_value="C"), \
                 mock.patch.object(pipeline, "separate_and_cache", return_value="vocals.mp3"), \
                 mock.patch.object(pipeline, "hard_free_gpu"), mock.patch.object(pipeline, "log_vram"), \
                 mock.patch.object(pipeline, "try_tj_transcript", side_effect=fake_tj) as tj, \

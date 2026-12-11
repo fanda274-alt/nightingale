@@ -167,9 +167,13 @@ _send_lock = threading.Lock()
 
 
 def _send(wfile, payload):
+    # A lone surrogate (a file name decoded with surrogateescape, a broken
+    # library message) cannot be encoded as UTF-8: the strict socket writer
+    # would raise, and the app could not read it either. Send "?" instead.
+    line = json.dumps(payload, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8")
     with _send_lock:
         try:
-            wfile.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            wfile.write(line + "\n")
             wfile.flush()
         except (BrokenPipeError, OSError) as e:
             print(f"[nightingale:LOG] Failed to send message: {e}", file=sys.stderr, flush=True)
