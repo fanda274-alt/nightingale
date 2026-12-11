@@ -92,12 +92,21 @@ def _finite(x) -> bool:
 
 
 def _assign_lines(segments: list[dict], lines: list[str]) -> dict[int, dict]:
-    """Which lyric line each TJ segment is (they come in line order, text unchanged)."""
+    """Which lyric line each TJ segment is (they come in line order, text unchanged).
+
+    The segment's own ``_line`` index is used when it fits: by text alone, a
+    line sung twice in a row whose first time was not on screen would take
+    the second one's timing.
+    """
     by_line: dict[int, dict] = {}
     cursor = 0
     for seg in segments:
         text = seg.get("text")
-        index = next((i for i in range(cursor, len(lines)) if lines[i] == text), None)
+        own = seg.pop("_line", None)
+        if isinstance(own, int) and cursor <= own < len(lines) and lines[own] == text:
+            index = own
+        else:
+            index = next((i for i in range(cursor, len(lines)) if lines[i] == text), None)
         if index is None:
             raise TjTranscriptError(f"segment text not in the lyrics: {str(text)[:40]!r}")
         by_line[index] = seg

@@ -187,6 +187,21 @@ class CoverageTest(Base):
         self.assertGreaterEqual(first["start"], 0.0)
         self.assertLessEqual(first["end"], out["segments"][1]["start"])
 
+    def test_repeated_line_keeps_its_own_place(self):
+        # The song opens with one line sung twice; the first time is not on
+        # screen. Its second time must not be taken for the first.
+        lines = [LINES[1]] + LINES
+        self.lyrics = self.write_lyrics(lines)
+        segs = tj_segments(lines, skip={0})
+        for li, seg in enumerate(segs, start=1):
+            seg["_line"] = li
+        out, _ = self.run_tj(segs, lines=lines)
+        first, second = out["segments"][0], out["segments"][1]
+        self.assertEqual(second["start"], segs[0]["start"])
+        self.assertTrue(all(w.get("estimated") for w in first["words"]))
+        self.assertLessEqual(first["end"], second["start"])
+        self.assertTrue(all("_line" not in seg for seg in out["segments"]))
+
     def test_too_few_lines_falls_back(self):
         out, _ = self.run_tj(tj_segments(LINES, skip={2, 7}))
         self.assertIsNone(out)

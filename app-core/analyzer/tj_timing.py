@@ -140,10 +140,19 @@ def iter_frames(path: str, fps: float, out_w: int, out_h: int, crop: tuple[int, 
         proc.wait()
 
 
-def load_audio(path: str, sr: int = 22050) -> np.ndarray:
-    """Mono float32 audio through ffmpeg."""
-    cmd = [_ffmpeg(), "-v", "error", "-nostdin", "-i", path, "-vn", "-ac", "1", "-ar", str(sr),
-           "-f", "f32le", "-"]
+def load_audio(path: str, sr: int = 22050, on_video_clock: bool = False) -> np.ndarray:
+    """Mono float32 audio through ffmpeg.
+
+    ``on_video_clock``: sample 0 is time 0 of the file, as frame 0 of
+    :func:`iter_frames` is. ffmpeg pads the video to that time (constant frame
+    rate output) but starts the audio at its own first sample, so a soundtrack
+    whose stream starts later (an edit list, a muxer delay) would otherwise
+    sit that much early against the picture.
+    """
+    cmd = [_ffmpeg(), "-v", "error", "-nostdin", "-i", path, "-vn", "-ac", "1", "-ar", str(sr)]
+    if on_video_clock:
+        cmd += ["-af", "aresample=async=1:first_pts=0"]
+    cmd += ["-f", "f32le", "-"]
     proc = subprocess.run(cmd, capture_output=True)
     if proc.returncode != 0 or not proc.stdout:
         raise TjTimingError(f"could not read audio from {os.path.basename(path)}")
@@ -1839,7 +1848,7 @@ def time_lyrics(video_path: str, audio_path: str, lines: list[str], *,
     t0 = time.perf_counter()
     # Both soundtracks are only needed for the sync at the end: decode them
     # while the video is read.
-    tj_audio_job = _Background(load_audio, video_path, SYNC_SR)
+    tj_audio_job = _Background(load_audio, video_path, SYNC_SR, True)
     orig_job = _Background(load_audio, audio_path, SYNC_SR) if sync_audio is None else None
     info = probe_video(video_path)
     palette = learn_palette(video_path, info)
@@ -2008,7 +2017,9 @@ def _segments(lines: list[str], lyric_words: list[LyricWord], timings: list[dict
         for w in words:
             if w["end"] < w["start"]:
                 w["end"] = w["start"]
-        segments.append({"text": text, "start": words[0]["start"], "end": words[-1]["end"], "words": words})
+        # "_line": the index in ``lines`` (repeated lines have the same text).
+        segments.append({"text": text, "start": words[0]["start"], "end": words[-1]["end"], "words": words,
+                         "_line": li})
     return segments
 
 
