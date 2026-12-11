@@ -56,8 +56,10 @@ export function wordFill(word: Word, time: number, isActive: boolean): number {
     return 0;
   }
 
-  const wStart = word.start - WORD_HIGHLIGHT_LEAD;
-  const wEnd = word.end - WORD_HIGHLIGHT_LEAD;
+  const lead =
+    typeof word.lead === 'number' && Number.isFinite(word.lead) ? word.lead : WORD_HIGHLIGHT_LEAD;
+  const wStart = word.start - lead;
+  const wEnd = word.end - lead;
 
   if (time >= wEnd) {
     return 1;
