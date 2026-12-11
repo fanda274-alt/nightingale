@@ -39,6 +39,28 @@ export function findCurrentSegment(segments: Segment[], time: number, hint: numb
   return Math.max(0, segments.length - 1);
 }
 
+/**
+ * Where "previous/next lyric line" jumps from `time`: the shown line's index
+ * (to reuse as the next `hint`) and the target line, or -1 when there is none.
+ * Before a line's lead-in (the intro or a long break) the shown line is still
+ * upcoming, so "next" goes to it rather than past it.
+ */
+export function lineJumpTarget(
+  segments: Segment[],
+  time: number,
+  hint: number,
+  delta: 1 | -1,
+): { index: number; target: number } {
+  if (segments.length === 0) {
+    return { index: -1, target: -1 };
+  }
+  const index = findCurrentSegment(segments, time, hint);
+  const upcoming = time < segments[index].start - LYRICS_LEAD;
+  const step = delta > 0 && upcoming ? 0 : delta;
+  const target = index + step;
+  return { index, target: target >= 0 && target < segments.length ? target : -1 };
+}
+
 export function computeLyricGapCaption(
   segments: Segment[],
   time: number,
