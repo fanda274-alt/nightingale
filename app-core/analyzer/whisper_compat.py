@@ -115,7 +115,7 @@ def free_gpu():
     hard_free_gpu()
 
 
-def _run_align(raw_segments, audio, language, device, model_name=None):
+def _run_align(raw_segments, audio, language, device, model_name=None, return_chars=False):
     import whisperx
     key_suffix = model_name or language
     with gpu_model(f"wav2vec2:{key_suffix}:{device}") as held:
@@ -144,6 +144,7 @@ def _run_align(raw_segments, audio, language, device, model_name=None):
                 )
                 return ctc_align.ctc_align(
                     raw_segments, align_model, metadata, audio, device,
+                    return_char_alignments=return_chars,
                 )
             except Exception as e:
                 if is_oom(e):
@@ -157,17 +158,25 @@ def _run_align(raw_segments, audio, language, device, model_name=None):
                     flush=True,
                 )
 
-        return whisperx.align(raw_segments, align_model, metadata, audio, device)
+        return whisperx.align(
+            raw_segments, align_model, metadata, audio, device,
+            return_char_alignments=return_chars,
+        )
 
 
-def align_with_fallback(raw_segments, audio, language, device, pre_align_cleanup=None, model_name=None):
+def align_with_fallback(
+    raw_segments, audio, language, device, pre_align_cleanup=None, model_name=None,
+    return_chars=False,
+):
     """Run whisperx.align with OOM fallback: retry after cleanup, then CPU.
 
     ``model_name`` overrides the default WhisperX align model for the given
-    language (e.g. swap in slplab's hiragana CTC for ``ja``).
+    language (e.g. swap in slplab's hiragana CTC for ``ja``). ``return_chars``
+    also returns each segment's per-character timings under ``"chars"`` (used
+    for Korean, where every Hangul block is one sung syllable).
     """
     try:
-        return _run_align(raw_segments, audio, language, device, model_name=model_name)
+        return _run_align(raw_segments, audio, language, device, model_name=model_name, return_chars=return_chars)
     except Exception as e:
         if not is_oom(e):
             raise
@@ -183,11 +192,11 @@ def align_with_fallback(raw_segments, audio, language, device, pre_align_cleanup
         except Exception:
             pass
         try:
-            return _run_align(raw_segments, audio, language, device, model_name=model_name)
+            return _run_align(raw_segments, audio, language, device, model_name=model_name, return_chars=return_chars)
         except Exception as e2:
             if not is_oom(e2):
                 raise
             log_vram("oom:align_attempt2")
 
     print("[nightingale:LOG] Alignment OOM, falling back to CPU", flush=True)
-    return _run_align(raw_segments, audio, language, "cpu", model_name=model_name)
+    return _run_align(raw_segments, audio, language, "cpu", model_name=model_name, return_chars=return_chars)

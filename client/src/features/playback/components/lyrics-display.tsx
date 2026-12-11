@@ -11,30 +11,13 @@ import {
   GAP_THRESHOLD_SEC,
   LYRICS_LEAD,
   SEGMENT_LINGER,
-  WORD_HIGHLIGHT_LEAD,
 } from '@/features/playback/utils/lyrics-gap';
+import { wordFill } from '@/features/playback/utils/word-fill';
 import { cn } from '@/shared/utils/cn';
 import type { AppConfig } from '@/types/AppConfig';
 import type { Segment, Word } from '@/types/Transcript';
 
 // --- Per-frame DOM updates (called via rAF subscriber, no React re-renders) ---
-
-function wordFill(word: Word, time: number, isActive: boolean): number {
-  if (!isActive) {
-    return 0;
-  }
-
-  const wStart = word.start - WORD_HIGHLIGHT_LEAD;
-  const wEnd = word.end - WORD_HIGHLIGHT_LEAD;
-
-  if (time >= wEnd) {
-    return 1;
-  }
-  if (time <= wStart) {
-    return 0;
-  }
-  return (time - wStart) / (wEnd - wStart);
-}
 
 function updateWordSpans(
   spans: (HTMLSpanElement | null)[],

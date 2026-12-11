@@ -17,7 +17,8 @@ default). Only its reading differs — Jyutping instead of pinyin.
 Korean ("ko") uses ``kresnik/wav2vec2-large-xlsr-korean`` and is *not* in
 WhisperX's ``LANGUAGES_WITHOUT_SPACES`` list, so its alignment output is
 already per-eojeol (whitespace chunks) and bypasses the char-level
-retokenization path entirely; only :func:`reading` is involved for ko.
+retokenization path entirely. Its per-character (per-syllable) timings only
+feed :func:`syllable_fill_marks`, which shapes how each eojeol's colour fills.
 
 Reading systems used: pykakasi Hepburn (ja), pypinyin tone-mark pinyin
 (zh), ToJyutping Jyutping (yue), hangul-romanize academic Revised
@@ -659,6 +660,41 @@ def attribute_chars_to_tokens(
             entry["estimated"] = True
         out.append(entry)
     return out
+
+
+def _is_hangul_syllable(ch: str) -> bool:
+    return 0xAC00 <= ord(ch) <= 0xD7A3
+
+
+def syllable_fill_marks(word: str, chars: list[dict]) -> list[tuple[float, float]] | None:
+    """Absolute ``(time, fill)`` knots for a Korean word from its char timings.
+
+    Every Hangul block is one sung syllable and takes about the same width on
+    screen, so the fill reaches ``i / len(word)`` when the syllable at index
+    ``i`` starts. ``chars`` is the aligner's per-character output for exactly
+    ``word`` (one entry per character, in order). Returns ``None`` when the
+    timings don't line up with the word or fewer than two syllables are timed,
+    leaving the word to fill evenly.
+    """
+    if not word or len(chars) != len(word):
+        return None
+    if any(c.get("char") != ch for c, ch in zip(chars, word)):
+        return None
+    marks: list[tuple[float, float]] = []
+    for index, (ch, c) in enumerate(zip(word, chars)):
+        start = c.get("start")
+        if not _is_hangul_syllable(ch) or start is None:
+            continue
+        try:
+            start = float(start)
+        except (TypeError, ValueError):
+            continue
+        if start != start:  # NaN
+            continue
+        if marks and start <= marks[-1][0]:
+            continue
+        marks.append((start, index / len(word)))
+    return marks if len(marks) >= 2 else None
 
 
 def merge_punct(entries: list[dict]) -> list[dict]:

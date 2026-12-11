@@ -6,7 +6,7 @@ import math
 import re
 
 import cjk
-from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, silent_gaps
+from audio import ALIGNMENT_SAMPLE_RATE, VOICE_HOP_SECONDS, detect_vocal_region, silent_gaps, vocal_activity
 from gpu import gpu_model
 from language import detect_language_multiwindow
 from whisper_compat import progress, align_device_for, compute_type_for, align_with_fallback, get_align_backend, load_whisper_model
@@ -100,6 +100,7 @@ def align_lyrics(
             line_windows,
         )
         if qwen_segments is not None:
+            _settle_word_ends(qwen_segments, audio)
             _trim_words_to_vocals(qwen_segments, audio)
             progress(90, f"Alignment complete: {len(qwen_segments)} segments, lang={language}")
             if qwen_segments:
@@ -146,6 +147,7 @@ def align_lyrics(
                 pass2_segments = _map_words_to_lines(pass2_result, clean_lines, line_spans, language, None)
                 segments = wav2vec2_bert_2pass.merge_with_pass1(pass1_segments, pass2_segments)
 
+            _settle_word_ends(segments, audio)
             _trim_words_to_vocals(segments, audio)
             progress(90, f"Alignment complete: {len(segments)} segments, lang={language}")
             if segments:
@@ -185,6 +187,7 @@ def align_lyrics(
     align_result = align_with_fallback(
         raw_segments, audio, cjk.align_lang_code(language), a_device, pre_align_cleanup,
         model_name=cjk.align_model_for(language),
+        return_chars=cjk.is_korean(language),
     )
 
     if cjk.is_cjk(language):
@@ -196,7 +199,9 @@ def align_lyrics(
             align_result, clean_lines, line_spans, language, line_windows,
         )
 
+    _settle_word_ends(segments, audio)
     _trim_words_to_vocals(segments, audio)
+    _finalize_fill_marks(segments)
 
     progress(90, f"Alignment complete: {len(segments)} segments, lang={language}")
     if segments:
@@ -249,20 +254,6 @@ def _window_segments(
     ]
 
 
-def _hold_words_in_window(words: list[dict], window_end: float) -> None:
-    """Keep each word lit until the next one starts, and the line's last word
-    until its LRC end.
-
-    CTC aligners often end a word right after its onset, which makes the player
-    drop a line long before it is sung out. Holds that cross a long vocal
-    silence are cut back afterwards by :func:`_trim_words_to_vocals`.
-    """
-    for word, following in zip(words, words[1:]):
-        word["end"] = round(max(word["end"], following["start"]), 3)
-    if words:
-        words[-1]["end"] = round(max(words[-1]["end"], window_end), 3)
-
-
 def _chars_per_window_line(align_result: dict, counts: list[int]) -> list[list[dict]]:
     """Aligned chars of each line when every line was its own alignment segment.
 
@@ -281,6 +272,98 @@ def _chars_per_window_line(align_result: dict, counts: list[int]) -> list[list[d
         )
         lines.append(chars)
     return lines
+
+
+# A vocal-stem pause at least this long ends a word; shorter dips are the
+# closures of stop consonants (ㅂ, ㄷ, ㄱ, p, t, k) inside a sung word.
+WORD_END_SILENCE_SECONDS = 0.15
+
+
+def _settle_word_ends(segments: list[dict], audio) -> None:
+    """End each word where the singer actually stops, from the vocal stem.
+
+    The player fills a word's colour linearly from its start to its end, so the
+    end decides how fast the colour moves. CTC aligners end a word right after
+    its onset (the colour races ahead of a held note), and line-timed lyrics
+    used to hold each word until the next one (the colour crawled through the
+    pause after a line). Here a word ends at the first pause in the vocal stem
+    after it starts sounding, or at the next word's start when the singing
+    runs straight on. Words with no sound before the next word keep their
+    aligner end. Starts are left alone: onsets are what CTC places best.
+    """
+    words = [
+        w
+        for seg in segments
+        for w in (seg.get("words") or [])
+        if w.get("start") is not None and w.get("end") is not None
+    ]
+    if not words:
+        return
+    active = vocal_activity(audio)
+    if not active.size or not active.any():
+        return
+    hop = VOICE_HOP_SECONDS
+    frames = len(active)
+    duration = len(audio) / ALIGNMENT_SAMPLE_RATE
+    min_silence = max(1, round(WORD_END_SILENCE_SECONDS / hop))
+
+    # silence_after[f]: first frame >= f that starts a pause of min_silence frames.
+    silence_after = [frames] * (frames + 1)
+    run = 0
+    for f in range(frames - 1, -1, -1):
+        run = run + 1 if not active[f] else 0
+        silence_after[f] = f if run >= min_silence else silence_after[f + 1]
+
+    changed = 0
+    for index, word in enumerate(words):
+        start, end = word["start"], word["end"]
+        limit = words[index + 1]["start"] if index + 1 < len(words) else duration
+        if limit <= start:
+            continue
+        first = int(start / hop)
+        last = min(frames, int(math.ceil(limit / hop)))
+        voiced = next((f for f in range(first, last) if active[f]), None)
+        if voiced is None:
+            continue
+        pause = silence_after[voiced]
+        sung_end = min(limit, pause * hop) if pause < last else limit
+        sung_end = round(max(start, sung_end), 3)
+        if sung_end != end:
+            word["end"] = sung_end
+            changed += 1
+
+    for seg in segments:
+        seg_words = seg.get("words") or []
+        if seg_words and seg_words[-1].get("end") is not None:
+            seg["end"] = max(seg["start"], seg_words[-1]["end"])
+    if changed:
+        print(f"[nightingale:LOG] Set {changed} word ends from the vocal stem", flush=True)
+
+
+def _finalize_fill_marks(segments: list[dict]) -> None:
+    """Turn absolute syllable knots into the ``fill`` curve the player reads.
+
+    ``fill`` is a list of ``[time_fraction, fill_fraction]`` pairs relative to
+    the word's final start/end, so tempo changes (which rescale start/end) keep
+    it valid. Knots outside the final span are dropped.
+    """
+    for seg in segments:
+        for word in seg.get("words") or []:
+            marks = word.pop("_syl", None)
+            start, end = word.get("start"), word.get("end")
+            if not marks or start is None or end is None or end <= start:
+                continue
+            span = end - start
+            curve: list[list[float]] = []
+            for t, f in marks:
+                frac = round((t - start) / span, 3)
+                if frac < 0 or frac >= 1:
+                    continue
+                if curve and (frac <= curve[-1][0] or f < curve[-1][1]):
+                    continue
+                curve.append([frac, round(f, 3)])
+            if any(f > 0 for _, f in curve):
+                word["fill"] = curve
 
 
 def _trim_words_to_vocals(segments: list[dict], audio) -> None:
@@ -339,18 +422,49 @@ def _collect_aligned(align_result: dict) -> list[dict]:
     """
     out: list[dict] = []
     for seg in align_result.get("segments", []):
-        for w in seg.get("words", []):
-            text = w.get("word", "").strip()
-            if not text:
-                continue
-            out.append({
+        words = [w for w in seg.get("words", []) if w.get("word", "").strip()]
+        groups = _char_groups(seg, words)
+        for index, w in enumerate(words):
+            text = w["word"].strip()
+            entry = {
                 "word": text,
                 "norm": _normalize(text),
                 "start": w.get("start"),
                 "end": w.get("end"),
                 "score": w.get("score"),
-            })
+            }
+            if groups is not None:
+                entry["chars"] = groups[index]
+            out.append(entry)
     return out
+
+
+def _char_groups(segment: dict, words: list[dict]) -> list[list[dict]] | None:
+    """Split a segment's per-character timings into one group per word.
+
+    Only present when alignment ran with char output. Returns ``None`` unless
+    the space-separated groups spell exactly the segment's words.
+    """
+    chars = segment.get("chars")
+    if not chars:
+        return None
+    groups: list[list[dict]] = []
+    current: list[dict] = []
+    for c in chars:
+        if not str(c.get("char", "")).strip():
+            if current:
+                groups.append(current)
+                current = []
+            continue
+        current.append(c)
+    if current:
+        groups.append(current)
+    if len(groups) != len(words):
+        return None
+    for group, w in zip(groups, words):
+        if "".join(c["char"] for c in group) != w["word"].strip():
+            return None
+    return groups
 
 
 def _map_chars_to_lines_cjk(
@@ -436,8 +550,6 @@ def _map_chars_to_lines_cjk(
                 e["score"] = round(e["score"], 3)
 
         cjk.attach_reading(valid, language, line=original, spans=spans)
-        if line_windows is not None:
-            _hold_words_in_window(valid, line_windows[index][1])
 
         seg_start = valid[0]["start"]
         seg_end = valid[-1]["end"]
@@ -610,8 +722,6 @@ def _map_qwen_units_to_lines(
 
         if cjk.is_supported_lang(language) or spans:
             cjk.attach_reading(words, language, line=line_text, spans=spans)
-        if line_windows is not None:
-            _hold_words_in_window(words, line_windows[index][1])
 
         seg_start = words[0]["start"]
         seg_end = words[-1]["end"]
@@ -744,6 +854,10 @@ def _map_words_to_lines(
                     }
                     if a["score"] is not None:
                         entry["score"] = round(a["score"], 3)
+                    if cjk.is_korean(language) and a.get("chars") and a["word"] == word_text:
+                        marks = cjk.syllable_fill_marks(word_text, a["chars"])
+                        if marks:
+                            entry["_syl"] = marks
                 else:
                     entry = {"word": word_text, "start": None, "end": None, "estimated": True}
                     interpolated_drops += 1
@@ -765,8 +879,6 @@ def _map_words_to_lines(
             continue
         if cjk.is_supported_lang(language) or spans:
             cjk.attach_reading(valid_words, language, line=line_text, spans=spans)
-        if line_windows is not None:
-            _hold_words_in_window(valid_words, line_windows[index][1])
 
         seg_start = valid_words[0]["start"]
         seg_end = valid_words[-1]["end"]

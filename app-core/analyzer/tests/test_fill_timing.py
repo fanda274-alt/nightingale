@@ -1,0 +1,174 @@
+"""Tests for lyric fill timing: word ends from the vocal stem and Korean
+syllable fill curves.
+
+Run from ``app-core/analyzer``: ``python -m unittest discover tests``. Only
+numpy is needed; the GPU/Whisper modules are stubbed.
+"""
+
+import os
+import sys
+import types
+import unittest
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+for name, attrs in {
+    "gpu": {"gpu_model": None},
+    "language": {"detect_language_multiwindow": None},
+    "whisper_compat": {
+        name: None
+        for name in (
+            "progress", "align_device_for", "compute_type_for", "align_with_fallback",
+            "get_align_backend", "load_whisper_model",
+        )
+    },
+}.items():
+    if name not in sys.modules:
+        module = types.ModuleType(name)
+        module.__dict__.update(attrs)
+        sys.modules[name] = module
+
+import align  # noqa: E402
+import cjk  # noqa: E402
+from audio import ALIGNMENT_SAMPLE_RATE as SR, vocal_activity  # noqa: E402
+
+
+def voice(duration: float, sung: list[tuple[float, float]], level: float = 0.3) -> np.ndarray:
+    """A vocal stem: 220 Hz tone during each ``(start, end)``, faint noise elsewhere."""
+    rng = np.random.default_rng(0)
+    audio = rng.normal(0, 0.001, int(duration * SR)).astype(np.float32)
+    t = np.arange(len(audio)) / SR
+    for start, end in sung:
+        mask = (t >= start) & (t < end)
+        audio[mask] += (level * np.sin(2 * np.pi * 220 * t[mask])).astype(np.float32)
+    return audio
+
+
+def seg(*words):
+    ws = [dict(word=w, start=s, end=e) for w, s, e in words]
+    return {"text": " ".join(w["word"] for w in ws), "start": ws[0]["start"], "end": ws[-1]["end"], "words": ws}
+
+
+class VocalActivityTest(unittest.TestCase):
+    def test_flags_sung_frames_only(self):
+        active = vocal_activity(voice(3.0, [(1.0, 2.0)]))
+        self.assertFalse(active[: int(0.9 / 0.02)].any())
+        self.assertTrue(active[int(1.1 / 0.02): int(1.9 / 0.02)].all())
+        self.assertFalse(active[int(2.1 / 0.02):].any())
+
+    def test_silent_audio(self):
+        self.assertFalse(vocal_activity(np.zeros(SR, dtype=np.float32)).any())
+
+
+class SettleWordEndsTest(unittest.TestCase):
+    def test_spiky_ctc_end_is_extended_to_the_held_note(self):
+        segments = [seg(("사랑해", 1.0, 1.1)), seg(("너를", 3.0, 3.2))]
+        align._settle_word_ends(segments, voice(5.0, [(1.0, 1.8), (3.0, 3.6)]))
+        self.assertAlmostEqual(segments[0]["words"][0]["end"], 1.8, delta=0.03)
+        self.assertAlmostEqual(segments[0]["end"], 1.8, delta=0.03)
+        self.assertAlmostEqual(segments[1]["words"][0]["end"], 3.6, delta=0.03)
+
+    def test_line_end_held_to_next_line_is_cut_at_the_pause(self):
+        # What the old hold produced for LRC lines: the last word lasting until
+        # the next line starts, though the singer stopped at 2.0.
+        segments = [seg(("보고", 1.0, 1.5), ("싶어", 1.5, 4.0)), seg(("오늘도", 4.0, 4.5))]
+        align._settle_word_ends(segments, voice(6.0, [(1.0, 2.0), (4.0, 4.6)]))
+        self.assertEqual(segments[0]["words"][0]["end"], 1.5)
+        self.assertAlmostEqual(segments[0]["words"][1]["end"], 2.0, delta=0.03)
+
+    def test_legato_word_runs_until_the_next_word(self):
+        segments = [seg(("우린", 1.0, 1.2), ("함께", 2.0, 2.3))]
+        align._settle_word_ends(segments, voice(4.0, [(1.0, 2.8)]))
+        self.assertEqual(segments[0]["words"][0]["end"], 2.0)
+        self.assertAlmostEqual(segments[0]["words"][1]["end"], 2.8, delta=0.03)
+
+    def test_stop_consonant_closure_does_not_end_the_word(self):
+        segments = [seg(("합니다", 1.0, 1.1))]
+        align._settle_word_ends(segments, voice(4.0, [(1.0, 1.4), (1.48, 2.2)]))
+        self.assertAlmostEqual(segments[0]["words"][0]["end"], 2.2, delta=0.03)
+
+    def test_word_with_no_sound_keeps_its_end(self):
+        segments = [seg(("음", 0.2, 0.4)), seg(("다음", 3.0, 3.2))]
+        align._settle_word_ends(segments, voice(4.0, [(3.0, 3.5)]))
+        self.assertEqual(segments[0]["words"][0]["end"], 0.4)
+
+    def test_never_runs_into_the_next_word(self):
+        segments = [seg(("하나", 1.0, 1.2), ("둘", 1.5, 1.7))]
+        align._settle_word_ends(segments, voice(3.0, [(1.0, 2.0)]))
+        self.assertEqual(segments[0]["words"][0]["end"], 1.5)
+
+
+class SyllableMarksTest(unittest.TestCase):
+    def chars(self, word, starts):
+        # Like WhisperX: an untimed char has no start/end keys.
+        return [
+            {"char": c} if s is None else {"char": c, "start": s, "end": s + 0.05}
+            for c, s in zip(word, starts)
+        ]
+
+    def test_each_syllable_reached_when_it_starts(self):
+        marks = cjk.syllable_fill_marks("사랑해", self.chars("사랑해", [1.0, 1.3, 1.6]))
+        self.assertEqual(marks, [(1.0, 0.0), (1.3, 1 / 3), (1.6, 2 / 3)])
+
+    def test_punctuation_and_untimed_chars_are_skipped(self):
+        chars = self.chars("사랑해,", [1.0, None, 1.6, 1.7])
+        marks = cjk.syllable_fill_marks("사랑해,", chars)
+        self.assertEqual(marks, [(1.0, 0.0), (1.6, 0.5)])
+
+    def test_mismatched_chars_give_none(self):
+        self.assertIsNone(cjk.syllable_fill_marks("사랑해", self.chars("사랑", [1.0, 1.3])))
+        self.assertIsNone(cjk.syllable_fill_marks("사랑", self.chars("사람", [1.0, 1.3])))
+
+    def test_single_syllable_gives_none(self):
+        self.assertIsNone(cjk.syllable_fill_marks("너", self.chars("너", [1.0])))
+
+
+class KoreanAlignmentMappingTest(unittest.TestCase):
+    def align_result(self):
+        chars = []
+        for text, starts in (("사랑해", [1.0, 1.3, 1.6]), (" ", [2.4]), ("너를", [2.5, 2.7])):
+            for c, s in zip(text, starts):
+                chars.append({"char": c, "start": s, "end": s + 0.05})
+        return {"segments": [{
+            "text": "사랑해 너를",
+            "words": [
+                {"word": "사랑해", "start": 1.0, "end": 1.65},
+                {"word": "너를", "start": 2.5, "end": 2.75},
+            ],
+            "chars": chars,
+        }]}
+
+    def test_char_groups_follow_words(self):
+        collected = align._collect_aligned(self.align_result())
+        self.assertEqual(["".join(c["char"] for c in w["chars"]) for w in collected], ["사랑해", "너를"])
+
+    def test_char_groups_dropped_when_they_do_not_spell_the_words(self):
+        result = self.align_result()
+        result["segments"][0]["words"][1]["word"] = "너랑"
+        self.assertNotIn("chars", align._collect_aligned(result)[0])
+
+    def test_korean_words_get_a_fill_curve(self):
+        segments = align._map_words_to_lines(self.align_result(), ["사랑해 너를"], [[]], "ko")
+        segments[0]["words"][0]["end"] = 2.2  # as if the note were held to 2.2
+        align._finalize_fill_marks(segments)
+        first, second = segments[0]["words"]
+        self.assertEqual(first["fill"], [[0.0, 0.0], [0.25, 0.333], [0.5, 0.667]])
+        self.assertEqual(second["fill"], [[0.0, 0.0], [0.8, 0.5]])
+        self.assertNotIn("_syl", first)
+
+    def test_other_languages_get_no_curve(self):
+        segments = align._map_words_to_lines(self.align_result(), ["사랑해 너를"], [[]], "en")
+        align._finalize_fill_marks(segments)
+        self.assertNotIn("fill", segments[0]["words"][0])
+
+    def test_knots_outside_a_trimmed_word_are_dropped(self):
+        words = [{"word": "사랑해", "start": 1.3, "end": 2.0, "_syl": [(1.0, 0.0), (1.3, 1 / 3), (1.6, 2 / 3)]}]
+        align._finalize_fill_marks([{"words": words}])
+        self.assertEqual(words[0]["fill"], [[0.0, 0.333], [0.429, 0.667]])
+
+
+if __name__ == "__main__":
+    unittest.main()

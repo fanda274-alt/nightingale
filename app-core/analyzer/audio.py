@@ -206,6 +206,41 @@ def silent_gaps(audio, sr: int = ALIGNMENT_SAMPLE_RATE, win_secs: float = 0.5,
     return gaps
 
 
+VOICE_HOP_SECONDS = 0.02
+"""Frame length (s) of :func:`vocal_activity`, fine enough to place a word's
+sung edges within a frame or two."""
+
+
+def vocal_activity(audio, sr: int = ALIGNMENT_SAMPLE_RATE, hop_secs: float = VOICE_HOP_SECONDS,
+                   threshold_pct=None, sensitivity: float = 3.0):
+    """Per-frame "is the singer sounding" flags for the vocal stem.
+
+    The threshold is the vocal-detection one (a share of the loudest 0.5 s
+    window, see :func:`silent_gaps`) divided by ``sensitivity``: a single word's
+    tail is quieter than the loudest half-second of the song, and the stem's
+    leftover bleed sits far below either. Returns a bool numpy array, one entry
+    per ``hop_secs`` frame.
+    """
+    if threshold_pct is None:
+        threshold_pct = _vocal_threshold_pct
+    samples = np.asarray(audio, dtype=np.float64)
+    hop = max(1, int(hop_secs * sr))
+    frames = len(samples) // hop
+    if frames == 0:
+        return np.zeros(0, dtype=bool)
+    framed = samples[: frames * hop].reshape(frames, hop)
+    rms = np.sqrt(np.mean(framed ** 2, axis=1))
+    window = max(1, int(0.5 * sr) // hop)
+    usable = (frames // window) * window
+    if usable:
+        peak = float(np.sqrt(np.mean(rms[:usable].reshape(-1, window) ** 2, axis=1)).max())
+    else:
+        peak = float(np.sqrt(np.mean(rms ** 2)))
+    if peak <= 0:
+        return np.zeros(frames, dtype=bool)
+    return rms >= peak * threshold_pct / sensitivity
+
+
 def highpass_filter(audio, sr: int = ALIGNMENT_SAMPLE_RATE, cutoff_hz: float = 80.0):
     """Apply a simple highpass filter to remove sub-bass rumble from stems."""
     from scipy.signal import butter, sosfilt

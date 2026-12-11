@@ -5,6 +5,11 @@ export type Word = {
   score?: number;
   estimated?: boolean;
   reading?: string;
+  /**
+   * Syllable fill curve: `[timeFraction, fillFraction]` pairs within the word's
+   * start..end, rising in both. Absent means the word fills evenly.
+   */
+  fill?: [number, number][];
 };
 
 export type Segment = {
