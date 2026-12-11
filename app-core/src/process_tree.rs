@@ -1,4 +1,5 @@
-//! Stopping a child process together with everything it started.
+//! Stopping a child process together with everything it started, and keeping
+//! it from competing with playback.
 //!
 //! Killing `python.exe` on Windows leaves its own children (ffmpeg, yt-dlp)
 //! running, and when the app itself is killed (the car PC losing power, a
@@ -8,24 +9,137 @@
 //! Windows itself ends them when the app's handle closes, however the app
 //! exits. On other platforms the callers already stop process groups, so this
 //! is a no-op there.
+//!
+//! The analyzer and the song finder are background work: separating the next
+//! songs uses every core, and the singer's audio, video and pitch scoring must
+//! not wait for it. [`run_in_background`] starts them below normal priority
+//! (their children inherit it), and while a song plays
+//! [`set_playback_active`] drops every running tree to idle priority, so they
+//! only get the CPU time playback leaves over.
 
-use std::process::Child;
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// How much CPU a background process tree may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum BackgroundPriority {
+    /// Below normal: the UI and other apps go first, but the work still gets
+    /// any core they leave free.
+    Low,
+    /// Idle: runs only when nothing else wants the CPU (while a song plays).
+    Idle,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl BackgroundPriority {
+    fn for_playback(playback_active: bool) -> Self {
+        if playback_active {
+            Self::Idle
+        } else {
+            Self::Low
+        }
+    }
+}
+
+/// Niceness the background processes start with on Unix (0 is normal, 19
+/// the lowest). An unprivileged process cannot lower its niceness again, so
+/// Unix stays at this level during playback too; only Windows switches.
+#[cfg(unix)]
+const BACKGROUND_NICENESS: i32 = 10;
+
+static PLAYBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether a song is playing, as last reported by [`set_playback_active`].
+pub fn playback_active() -> bool {
+    PLAYBACK_ACTIVE.load(Ordering::SeqCst)
+}
+
+/// Tells the background process trees whether a song is playing: while it
+/// is, the analyzer and the song finder run at idle priority; afterwards they
+/// go back to below normal. Only a change does any work. Trees started later
+/// pick the current level up when they attach.
+pub fn set_playback_active(active: bool) {
+    #[cfg(windows)]
+    {
+        // Under the registry lock, so a tree attaching at the same time ends
+        // up at the newest level.
+        let mut trees = windows::registry();
+        if PLAYBACK_ACTIVE.swap(active, Ordering::SeqCst) == active {
+            return;
+        }
+        let priority = BackgroundPriority::for_playback(active);
+        tracing::info!("[process] background work priority: {priority:?}");
+        trees.retain(|tree| match tree.upgrade() {
+            Some(tree) => {
+                tree.apply(priority);
+                true
+            }
+            None => false,
+        });
+    }
+    #[cfg(not(windows))]
+    PLAYBACK_ACTIVE.store(active, Ordering::SeqCst);
+}
+
+/// Makes `command` start as background work: hidden and below normal
+/// priority on Windows, niceness 10 on Unix. The processes it starts inherit
+/// the priority. On Windows this replaces the command's creation flags, and
+/// keeps the hidden window `silent_command` asks for.
+pub(crate) fn run_in_background(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{
+            BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
+        };
+        command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    #[cfg(unix)]
+    {
+        nice::lower_on_exec(command, BACKGROUND_NICENESS);
+    }
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+mod nice {
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    unsafe extern "C" {
+        // POSIX, in the C library std already links.
+        fn nice(increment: std::ffi::c_int) -> std::ffi::c_int;
+    }
+
+    pub(super) fn lower_on_exec(command: &mut Command, increment: i32) {
+        // SAFETY: the closure runs in the forked child before exec and only
+        // makes the `nice` system call, which is async-signal-safe; it
+        // touches no memory of the parent. A failure (already at the lowest
+        // level) is not worth failing the start for, so it is ignored.
+        unsafe {
+            command.pre_exec(move || {
+                nice(increment);
+                Ok(())
+            });
+        }
+    }
+}
 
 pub(crate) struct ChildTree {
     #[cfg(windows)]
-    job: Option<job::Job>,
-    #[cfg(windows)]
-    pid: u32,
+    tree: std::sync::Arc<windows::Tree>,
 }
 
 impl ChildTree {
-    /// Puts `child` (and what it starts from now on) in a job of its own.
-    /// Call it right after spawning.
+    /// Puts `child` (and what it starts from now on) in a job of its own,
+    /// at the background priority playback currently allows. Call it right
+    /// after spawning.
     #[cfg_attr(not(windows), allow(unused_variables))]
     pub(crate) fn attach(child: &Child) -> Self {
         #[cfg(windows)]
         {
-            let job = match job::Job::for_child(child) {
+            let job = match windows::Job::for_child(child) {
                 Ok(job) => Some(job),
                 Err(error) => {
                     tracing::warn!(
@@ -35,10 +149,17 @@ impl ChildTree {
                     None
                 }
             };
-            Self {
+            let tree = std::sync::Arc::new(windows::Tree {
                 job,
                 pid: child.id(),
+            });
+            let mut trees = windows::registry();
+            trees.retain(|weak| weak.strong_count() > 0);
+            if playback_active() {
+                tree.apply(BackgroundPriority::Idle);
             }
+            trees.push(std::sync::Arc::downgrade(&tree));
+            Self { tree }
         }
         #[cfg(not(windows))]
         {
@@ -51,13 +172,13 @@ impl ChildTree {
     pub(crate) fn kill(&self) {
         #[cfg(windows)]
         {
-            if self.job.as_ref().is_some_and(job::Job::terminate) {
+            if self.tree.job.as_ref().is_some_and(windows::Job::terminate) {
                 return;
             }
             // No job (it could not be created or assigned): taskkill /T walks
             // the parent links instead.
             let _ = crate::vendor::silent_command("taskkill")
-                .args(["/PID", &self.pid.to_string(), "/T", "/F"])
+                .args(["/PID", &self.tree.pid.to_string(), "/T", "/F"])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status();
@@ -67,16 +188,92 @@ impl ChildTree {
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
-mod job {
+mod windows {
     use std::os::windows::io::AsRawHandle;
     use std::process::Child;
+    use std::sync::{Mutex, MutexGuard, Weak};
 
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, GetLastError, HANDLE};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, TerminateJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+        TerminateJobObject,
     };
+    use windows_sys::Win32::System::Threading::{
+        BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, OpenProcess, PROCESS_SET_INFORMATION,
+        SetPriorityClass,
+    };
+
+    use super::BackgroundPriority;
+
+    /// The trees alive now, for [`super::set_playback_active`]. Weak, so a
+    /// dropped `ChildTree` still closes its job at once.
+    static TREES: Mutex<Vec<Weak<Tree>>> = Mutex::new(Vec::new());
+
+    pub(super) fn registry() -> MutexGuard<'static, Vec<Weak<Tree>>> {
+        TREES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) struct Tree {
+        pub(super) job: Option<Job>,
+        pub(super) pid: u32,
+    }
+
+    impl Tree {
+        /// Sets the priority class of every process in the tree. Lowering a
+        /// class, or raising it back up to below normal, needs no privilege.
+        /// Processes started afterwards inherit their parent's class, as
+        /// Windows does for idle and below-normal parents.
+        pub(super) fn apply(&self, priority: BackgroundPriority) {
+            let class = match priority {
+                BackgroundPriority::Low => BELOW_NORMAL_PRIORITY_CLASS,
+                BackgroundPriority::Idle => IDLE_PRIORITY_CLASS,
+            };
+            let pids = self
+                .job
+                .as_ref()
+                .and_then(Job::process_ids)
+                .unwrap_or_else(|| vec![self.pid]);
+            for pid in pids {
+                if let Err(error) = set_priority_class(pid, class) {
+                    // Most likely the process has just exited.
+                    tracing::debug!("[process] could not set priority of {pid}: {error}");
+                }
+            }
+        }
+    }
+
+    fn set_priority_class(pid: u32, class: u32) -> std::io::Result<()> {
+        // SAFETY: plain call; a null handle is checked below.
+        let process = unsafe { OpenProcess(PROCESS_SET_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `process` is a valid handle opened above, closed right after.
+        let ok = unsafe { SetPriorityClass(process, class) };
+        let result = if ok == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+        // SAFETY: owned here and closed once.
+        unsafe {
+            CloseHandle(process);
+        }
+        result
+    }
+
+    /// `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for more than one id:
+    /// the same two counts followed by the `ULONG_PTR` ids.
+    #[repr(C)]
+    struct ProcessIdList {
+        _assigned: u32,
+        listed: u32,
+        ids: [usize; 64],
+    }
 
     /// An owned job handle, kept as an integer so the owner stays `Send`.
     /// Closing it ends every process still in the job.
@@ -122,6 +319,39 @@ mod job {
             self.0 as HANDLE
         }
 
+        /// The processes in the job now; `None` if the job cannot be read.
+        fn process_ids(&self) -> Option<Vec<u32>> {
+            let mut list = ProcessIdList {
+                _assigned: 0,
+                listed: 0,
+                ids: [0; 64],
+            };
+            // SAFETY: `job` is a valid job handle (with all access rights,
+            // as created), and the pointer and size describe `list`, which
+            // has the layout of `JOBOBJECT_BASIC_PROCESS_ID_LIST`.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.handle(),
+                    JobObjectBasicProcessIdList,
+                    std::ptr::from_mut(&mut list).cast(),
+                    size_of::<ProcessIdList>() as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            // More processes than fit still fills the list: use those.
+            // SAFETY: plain call.
+            if ok == 0 && unsafe { GetLastError() } != ERROR_MORE_DATA {
+                return None;
+            }
+            let listed = (list.listed as usize).min(list.ids.len());
+            Some(
+                list.ids[..listed]
+                    .iter()
+                    .filter_map(|&id| u32::try_from(id).ok())
+                    .collect(),
+            )
+        }
+
         /// Ends every process in the job; false if that failed.
         pub(super) fn terminate(&self) -> bool {
             // SAFETY: the handle is valid until `drop`.
@@ -136,5 +366,76 @@ mod job {
                 CloseHandle(self.handle());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_asks_for_idle_and_the_rest_for_low() {
+        assert_eq!(
+            BackgroundPriority::for_playback(true),
+            BackgroundPriority::Idle
+        );
+        assert_eq!(
+            BackgroundPriority::for_playback(false),
+            BackgroundPriority::Low
+        );
+    }
+
+    #[test]
+    fn playback_state_follows_the_last_report() {
+        set_playback_active(true);
+        assert!(playback_active());
+        // Repeating a report changes nothing.
+        set_playback_active(true);
+        assert!(playback_active());
+        set_playback_active(false);
+        assert!(!playback_active());
+    }
+
+    #[cfg(unix)]
+    fn niceness_seen_by(mut command: Command) -> i32 {
+        let output = command.output().expect("run nice");
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .expect("nice prints a number")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn background_commands_and_their_children_run_nicer() {
+        // `nice` without arguments prints its own niceness; run through
+        // `sh` it shows what a grandchild inherits.
+        let mut normal = Command::new("sh");
+        normal.args(["-c", "nice"]);
+        let base = niceness_seen_by(normal);
+
+        let mut background = Command::new("sh");
+        background.args(["-c", "nice"]);
+        run_in_background(&mut background);
+        let lowered = niceness_seen_by(background);
+
+        assert_eq!(lowered, (base + BACKGROUND_NICENESS).min(19));
+    }
+
+    #[test]
+    fn attaching_and_dropping_a_tree_leaves_the_child_running() {
+        let mut command = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+        if cfg!(windows) {
+            command.args(["/C", "exit 0"]);
+        } else {
+            command.args(["-c", "exit 0"]);
+        }
+        run_in_background(&mut command);
+        let mut child = command.spawn().expect("spawn");
+        {
+            let _tree = ChildTree::attach(&child);
+        }
+        assert!(child.wait().expect("wait").success());
     }
 }

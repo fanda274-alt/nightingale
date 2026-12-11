@@ -402,6 +402,8 @@ fn spawn_server(should_stop: &dyn Fn() -> bool) -> Result<ServerProcess, Nightin
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Background work: playback, the UI and the mic come first.
+    crate::process_tree::run_in_background(&mut cmd);
 
     let mut child = cmd
         .spawn()
