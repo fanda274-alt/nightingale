@@ -40,3 +40,17 @@ void test('a single-language first paragraph is kept as written', () => {
   );
   assert.equal(failureSummary('a / b\n\ntrace', true), 'a / b');
 });
+
+void test('only an "English / 한국어" line is split, never a title or an error line', () => {
+  assert.equal(
+    failureSummary('Could not read 아이유 / IU\n\nTraceback (most recent call last)', false),
+    'Could not read 아이유 / IU',
+  );
+  assert.equal(
+    failureSummary('아이유 / IU failed\n\nTraceback (most recent call last)', false),
+    '아이유 / IU failed',
+  );
+  const trace =
+    'Traceback (most recent call last):\n  File "a.py", line 3, in f\nValueError: line 사랑해 / love you\n';
+  assert.equal(failureSummary(trace, true), 'ValueError: line 사랑해 / love you');
+});
