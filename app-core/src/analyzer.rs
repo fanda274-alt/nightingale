@@ -117,7 +117,8 @@ impl AnalysisQueue {
 /// queues the song), which an in-memory mark said; a full analysis would
 /// overwrite the provided timing, so the mark is set again.
 pub(crate) fn resume_interrupted_analysis(hashes: Vec<String>) -> usize {
-    if hashes.is_empty() {
+    // Without a finished setup every song would only fail to start.
+    if hashes.is_empty() || !crate::vendor::is_ready() {
         return 0;
     }
     let cache = CacheDir::new();
