@@ -40,3 +40,117 @@ export function outputDelaySec(context: LatencyReport): number {
 export function audibleTime(renderTime: number, startOffset: number, delaySec: number): number {
   return Math.max(startOffset, renderTime - delaySec);
 }
+
+/** Render position `pos` was reached at context time `ctxTime`. */
+type Anchor = {
+  readonly pos: number;
+  readonly ctxTime: number;
+};
+
+/**
+ * Playback clock across start, pause, resume, seek and song end, kept free of
+ * Web Audio so every transition can be unit tested. Times are
+ * `AudioContext.currentTime` values; `delaySec` is the output delay now.
+ *
+ * The audible position is the song position of the sample rendered `delaySec`
+ * ago:
+ * - after a start or seek it holds at the target until the new audio arrives;
+ * - after a pause (or the song end) it keeps moving while the samples already
+ *   sent to the device play out, and stops where rendering stopped;
+ * - a resume continues from there, so nothing jumps and nothing is replayed;
+ * - between seeks it never goes backwards: a growing output delay is heard as
+ *   a stall, not as a rewind.
+ */
+export class AudioClock {
+  /** Where the next start begins; the start offset of the running sources. */
+  private position = 0;
+  /** Set while sources run. */
+  private running: Anchor | null = null;
+  /** Where and when rendering last stopped, unless a seek or reset followed. */
+  private tail: Anchor | null = null;
+  /** Last audible position reported (monotonic between seeks). */
+  private floor = 0;
+
+  /** Back to a stopped clock at `pos`, as on a fresh song load. */
+  reset(pos = 0): void {
+    this.position = pos;
+    this.running = null;
+    this.tail = null;
+    this.floor = pos;
+  }
+
+  isRunning(): boolean {
+    return this.running !== null;
+  }
+
+  /** Start offset of the running sources, or where the next start begins. */
+  startOffset(): number {
+    return this.position;
+  }
+
+  /** Sources started at `pos` at context time `ctxNow`. */
+  start(ctxNow: number, pos: number = this.position): void {
+    if (pos !== this.position) {
+      this.seek(pos);
+    }
+    this.running = { pos: this.position, ctxTime: ctxNow };
+  }
+
+  /** Sources stopped at `ctxNow` (pause). Returns the render position reached. */
+  stop(ctxNow: number): number {
+    if (this.running !== null) {
+      this.stopAt({ pos: this.renderTime(ctxNow), ctxTime: ctxNow });
+    }
+    return this.position;
+  }
+
+  /** The sources played to the end of a buffer `endPos` seconds long. */
+  finish(endPos: number): void {
+    const running = this.running;
+    if (running === null) {
+      return;
+    }
+    this.stopAt({ pos: endPos, ctxTime: running.ctxTime + (endPos - running.pos) });
+  }
+
+  /** Jump to `pos`; the caller restarts the sources when playback continues. */
+  seek(pos: number): void {
+    this.reset(pos);
+  }
+
+  /** Song position being rendered now (the mic scoring clock). */
+  renderTime(ctxNow: number): number {
+    const running = this.running;
+    return running === null ? this.position : running.pos + (ctxNow - running.ctxTime);
+  }
+
+  /** Song position being heard now. */
+  audibleTime(ctxNow: number, delaySec: number): number {
+    const heardAt = ctxNow - delaySec;
+    const running = this.running;
+    const tail = this.tail;
+
+    let time: number;
+    if (running !== null && heardAt >= running.ctxTime) {
+      time = running.pos + (heardAt - running.ctxTime);
+    } else if (tail !== null) {
+      time = Math.min(tail.pos, tail.pos + (heardAt - tail.ctxTime));
+    } else {
+      time = this.position;
+    }
+
+    this.floor = Math.max(this.floor, time);
+    return this.floor;
+  }
+
+  /** Stopped, but samples rendered before the stop are still being heard. */
+  isDraining(): boolean {
+    return this.running === null && this.tail !== null && this.floor < this.tail.pos;
+  }
+
+  private stopAt(tail: Anchor): void {
+    this.tail = tail;
+    this.position = tail.pos;
+    this.running = null;
+  }
+}

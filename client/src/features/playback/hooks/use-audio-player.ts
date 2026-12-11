@@ -4,8 +4,9 @@
  * The returned API object is referentially stable across renders when its fields are unchanged.
  *
  * Graph: instrumental buffer → master gain → destination; vocals buffer → guide gain → master gain.
- * Playback position is derived from AudioContext.currentTime and a (offset, contextTimeAtStart)
- * pair because BufferSourceNode is one-shot: pause/seek recreate sources rather than mutating time.
+ * Playback position is derived from AudioContext.currentTime by an AudioClock (start offset and
+ * context time at start) because BufferSourceNode is one-shot: pause/seek recreate sources rather
+ * than mutating time.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -13,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PlaybackAdapter } from '@/bridge/playback';
 import { playbackAdapter } from '@/bridge/playback';
 import {
-  audibleTime,
+  AudioClock,
   OUTPUT_DELAY_REFRESH_MS,
   outputDelaySec,
 } from '@/features/playback/lib/audio-clock';
@@ -72,12 +73,9 @@ export function useAudioPlayer(
   const vocalsGainRef = useRef<GainNode | null>(null);
   const masterGainRef = useRef<GainNode | null>(null);
   const rafRef = useRef<number>(0);
-  const currentTimeRef = useRef(0);
   const subscribersRef = useRef<Set<TimeSubscriber>>(new Set());
-  /** Logical playback position (seconds) when the current sources were started. */
-  const startOffsetRef = useRef(0);
-  /** ctx.currentTime at the moment the current sources started (anchors wall-clock math). */
-  const startContextTimeRef = useRef(0);
+  /** Render and audible position across start, pause, resume, seek and song end. */
+  const [clock] = useState(() => new AudioClock());
   const playingRef = useRef(false);
   /** Seconds between rendering and hearing a sample, as the context reports it. */
   const outputDelayRef = useRef(0);
@@ -104,13 +102,12 @@ export function useAudioPlayer(
 
   const getCurrentTime = useCallback(() => {
     const ctx = ctxRef.current;
-    if (!ctx || !playingRef.current) {
-      return currentTimeRef.current;
+    if (!ctx) {
+      return clock.startOffset();
     }
 
-    const renderTime = startOffsetRef.current + (ctx.currentTime - startContextTimeRef.current);
-    return audibleTime(renderTime, startOffsetRef.current, outputDelayRef.current);
-  }, []);
+    return clock.audibleTime(ctx.currentTime, outputDelayRef.current);
+  }, [clock]);
 
   const subscribe = useCallback((fn: TimeSubscriber) => {
     subscribersRef.current.add(fn);
@@ -128,6 +125,11 @@ export function useAudioPlayer(
 
   const stopSources = useCallback(() => {
     playingRef.current = false;
+    const ctx = ctxRef.current;
+    if (ctx) {
+      // Samples already sent to the device still play out; the clock follows them.
+      clock.stop(ctx.currentTime);
+    }
 
     try {
       instrumentalSrcRef.current?.stop();
@@ -142,7 +144,7 @@ export function useAudioPlayer(
 
     instrumentalSrcRef.current = null;
     vocalsSrcRef.current = null;
-  }, []);
+  }, [clock]);
 
   const startSources = useCallback(
     (offset: number) => {
@@ -173,6 +175,7 @@ export function useAudioPlayer(
             instrumentalSrcRef.current === instSrc
           ) {
             playingRef.current = false;
+            clock.finish(instBuf.duration);
 
             setIsFinished(true);
             setIsPlaying(false);
@@ -181,8 +184,7 @@ export function useAudioPlayer(
         { once: true },
       );
 
-      startOffsetRef.current = clamped;
-      startContextTimeRef.current = ctx.currentTime;
+      clock.start(ctx.currentTime, clamped);
 
       instSrc.start(0, clamped);
       instrumentalSrcRef.current = instSrc;
@@ -199,7 +201,7 @@ export function useAudioPlayer(
 
       playingRef.current = true;
     },
-    [stopSources],
+    [clock, stopSources],
   );
 
   useEffect(() => {
@@ -212,9 +214,7 @@ export function useAudioPlayer(
     cancelledRef.current = false;
     playingRef.current = false;
 
-    startOffsetRef.current = 0;
-    startContextTimeRef.current = 0;
-    currentTimeRef.current = 0;
+    clock.reset(0);
     outputDelayRef.current = 0;
 
     const ctx = new AudioContext();
@@ -305,19 +305,22 @@ export function useAudioPlayer(
         return;
       }
 
-      if (playingRef.current && ctxRef.current) {
+      const tickCtx = ctxRef.current;
+      // Keep ticking after a pause or the song end until the samples already
+      // sent to the device have played out, so lyrics stop where the audio does.
+      if (tickCtx && (clock.isRunning() || clock.isDraining())) {
         const now = performance.now();
         if (now - lastDelayRead >= OUTPUT_DELAY_REFRESH_MS) {
           // Re-read now and then: the device (and its latency) can change mid-song.
           lastDelayRead = now;
-          outputDelayRef.current = outputDelaySec(ctxRef.current);
+          outputDelayRef.current = outputDelaySec(tickCtx);
         }
-        const renderTime =
-          startOffsetRef.current + (ctxRef.current.currentTime - startContextTimeRef.current);
-        const currentTime = audibleTime(renderTime, startOffsetRef.current, outputDelayRef.current);
-        currentTimeRef.current = currentTime;
+        const renderTime = clock.renderTime(tickCtx.currentTime);
+        const currentTime = clock.audibleTime(tickCtx.currentTime, outputDelayRef.current);
+        // Always deliver the last drained position, whatever the throttle says.
+        const drained = !clock.isRunning() && !clock.isDraining();
 
-        if (now - lastNotify >= NOTIFY_INTERVAL) {
+        if (drained || now - lastNotify >= NOTIFY_INTERVAL) {
           lastNotify = now;
           for (const fn of subscribersRef.current) {
             fn(currentTime, renderTime);
@@ -341,39 +344,34 @@ export function useAudioPlayer(
       void ctx.close();
       ctxRef.current = null;
     };
-  }, [adapter, enabled, fileHash, initialGuideVolume, initialMasterVolume, stopSources]);
+  }, [adapter, clock, enabled, fileHash, initialGuideVolume, initialMasterVolume, stopSources]);
 
   const play = useCallback(() => {
     if (playingRef.current) {
       return;
     }
-    startSources(startOffsetRef.current);
+    startSources(clock.startOffset());
     setIsPlaying(playingRef.current);
-  }, [startSources]);
+  }, [clock, startSources]);
 
+  // The clock keeps the render position where the sources stopped and lets the
+  // audible position drain up to it; resume restarts from that same position.
   const pause = useCallback(() => {
-    const ctx = ctxRef.current;
-    if (ctx && playingRef.current) {
-      startOffsetRef.current += ctx.currentTime - startContextTimeRef.current;
-    }
-
     stopSources();
     setIsPlaying(false);
   }, [stopSources]);
 
   const resume = useCallback(() => {
-    startSources(startOffsetRef.current);
+    startSources(clock.startOffset());
     setIsPlaying(true);
-  }, [startSources]);
+  }, [clock, startSources]);
 
   const seek = useCallback(
     (time: number) => {
       const wasPlaying = playingRef.current;
 
       stopSources();
-
-      startOffsetRef.current = time;
-      currentTimeRef.current = time;
+      clock.seek(time);
 
       if (wasPlaying) {
         startSources(time);
@@ -383,7 +381,7 @@ export function useAudioPlayer(
       notifySubscribers(time);
       setIsFinished(false);
     },
-    [stopSources, startSources, notifySubscribers],
+    [clock, stopSources, startSources, notifySubscribers],
   );
 
   const setGuideVolume = useCallback((v: number) => {
