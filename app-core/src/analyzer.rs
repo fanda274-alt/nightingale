@@ -17,8 +17,8 @@ use crate::config::AppConfig;
 use crate::error::NightingaleError;
 use crate::library_db;
 use crate::library_model::{LibraryMenuFilters, SongTarget};
-use crate::process_tree::ChildTree;
 use crate::lyrics::{fetch_lrclib_lyrics, lyrics_file_language, write_lyrics_file};
+use crate::process_tree::ChildTree;
 use crate::song::{Song, SongOrigin, TranscriptSource, compute_file_hash, read_transcript_meta};
 use crate::source::{remote_media_path, source_for_song};
 
@@ -541,21 +541,83 @@ fn stop_idle_server() -> Option<u32> {
 
 // ─── Queue state ─────────────────────────────────────────────────────
 
+/// A request for the song being analyzed, run with the hash the song ends
+/// up under once its analysis is over.
+type WaitingRequest = Box<dyn FnOnce(&str) + Send>;
+
 struct AnalyzerState {
     queue: VecDeque<String>,
     active_hash: Option<String>,
+    /// The content hash a remote active song was rekeyed to after download.
+    active_rekeyed: Option<String>,
+    /// Requests (reanalyze, realign, new lyrics) that came for the active
+    /// song. Done at once, their changes were overwritten by the running
+    /// job's old result, and queueing the song again was skipped while it ran.
+    waiting: Vec<WaitingRequest>,
     cancelled: HashSet<String>,
     worker_running: bool,
 }
 
-static ANALYZER: LazyLock<Mutex<AnalyzerState>> = LazyLock::new(|| {
-    Mutex::new(AnalyzerState {
-        queue: VecDeque::new(),
-        active_hash: None,
-        cancelled: HashSet::new(),
-        worker_running: false,
-    })
-});
+impl AnalyzerState {
+    fn new() -> Self {
+        Self {
+            queue: VecDeque::new(),
+            active_hash: None,
+            active_rekeyed: None,
+            waiting: Vec::new(),
+            cancelled: HashSet::new(),
+            worker_running: false,
+        }
+    }
+
+    /// Whether `hash` names the song being analyzed, under either hash.
+    fn is_active(&self, hash: &str) -> bool {
+        self.active_hash.as_deref() == Some(hash) || self.active_rekeyed.as_deref() == Some(hash)
+    }
+
+    /// Keeps `request` for after the running job when `hash` is its song;
+    /// otherwise hands it back to be done now.
+    fn hold_for_active(&mut self, hash: &str, request: WaitingRequest) -> Option<WaitingRequest> {
+        if self.is_active(hash) {
+            self.waiting.push(request);
+            None
+        } else {
+            Some(request)
+        }
+    }
+
+    /// Ends the running job: the hash its song ended up under and the
+    /// requests that waited for it, in the order they came.
+    fn finish_active(&mut self) -> Option<(String, Vec<WaitingRequest>)> {
+        let initial = self.active_hash.take()?;
+        let hash = self.active_rekeyed.take().unwrap_or(initial);
+        Some((hash, std::mem::take(&mut self.waiting)))
+    }
+
+    /// The running job's hashes (`initial_hash` and, once rekeyed, the
+    /// content hash), with their cancel marks taken off.
+    fn clear_cancel_marks(&mut self, initial_hash: &str) -> Vec<String> {
+        let mut hashes = vec![initial_hash.to_string()];
+        hashes.extend(self.active_rekeyed.clone());
+        for hash in &hashes {
+            self.cancelled.remove(hash);
+        }
+        hashes
+    }
+}
+
+static ANALYZER: LazyLock<Mutex<AnalyzerState>> =
+    LazyLock::new(|| Mutex::new(AnalyzerState::new()));
+
+/// Does `request` with `file_hash` now, or, while that song is being
+/// analyzed, once its analysis is over, with the hash the song ends up under.
+pub(crate) fn when_not_analyzing(file_hash: &str, request: impl FnOnce(&str) + Send + 'static) {
+    let request = lock_unpoisoned(&ANALYZER).hold_for_active(file_hash, Box::new(request));
+    match request {
+        Some(request) => request(file_hash),
+        None => info!("[analyzer] {file_hash} is being analyzed; the request runs after it"),
+    }
+}
 
 static FORCE_TRANSCRIBE: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -774,6 +836,10 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
         if active || persisted_analyzing {
             state.cancelled.insert(hash.clone());
         }
+        if state.is_active(&hash) {
+            // A request that waited for this analysis would start it again.
+            state.waiting.clear();
+        }
         if persisted_analyzing || (active && has_active_row) {
             interrupt = true;
         }
@@ -833,12 +899,14 @@ fn reanalyze_transcript_one(file_hash: &str, language: Option<String>) -> bool {
         return false;
     }
 
-    if let Some(lang) = language
-        && !lang.is_empty()
-    {
-        AppConfig::update(|config| config.set_language_override(file_hash.to_string(), lang));
-    }
-    reanalyze(file_hash, false);
+    when_not_analyzing(file_hash, move |file_hash| {
+        if let Some(lang) = language
+            && !lang.is_empty()
+        {
+            AppConfig::update(|config| config.set_language_override(file_hash.to_string(), lang));
+        }
+        reanalyze_now(file_hash, false);
+    });
     true
 }
 
@@ -872,6 +940,13 @@ fn realign_one(file_hash: &str, language: Option<String>, use_tj: bool) -> bool 
         return false;
     }
 
+    when_not_analyzing(file_hash, move |file_hash| {
+        realign_now(file_hash, language, use_tj);
+    });
+    true
+}
+
+fn realign_now(file_hash: &str, language: Option<String>, use_tj: bool) {
     if let Some(lang) = language.as_ref().filter(|lang| !lang.is_empty()) {
         AppConfig::update(|config| {
             config.set_language_override(file_hash.to_string(), lang.clone());
@@ -896,7 +971,6 @@ fn realign_one(file_hash: &str, language: Option<String>, use_tj: bool) -> bool 
         None,
     );
     enqueue_one(file_hash);
-    true
 }
 
 /// Rebuild the timing of the current lyrics. `use_tj` false means AI
@@ -920,9 +994,10 @@ fn reanalyze_force_transcribe_one(file_hash: &str) -> bool {
         return false;
     }
 
-    lock_unpoisoned(&FORCE_TRANSCRIBE).insert(file_hash.to_string());
-
-    reanalyze(file_hash, false);
+    when_not_analyzing(file_hash, |file_hash| {
+        lock_unpoisoned(&FORCE_TRANSCRIBE).insert(file_hash.to_string());
+        reanalyze_now(file_hash, false);
+    });
     true
 }
 
@@ -961,6 +1036,10 @@ pub fn refresh_metadata(target: SongTarget) -> Result<usize, String> {
 }
 
 fn reanalyze(file_hash: &str, full: bool) {
+    when_not_analyzing(file_hash, move |file_hash| reanalyze_now(file_hash, full));
+}
+
+fn reanalyze_now(file_hash: &str, full: bool) {
     let cache = CacheDir::new();
     if full {
         cache.delete_song_cache(file_hash);
@@ -1044,8 +1123,14 @@ fn spawn_worker() {
                 recover_from_panic(&file_hash, &message);
             }
 
-            let mut state = lock_unpoisoned(&ANALYZER);
-            state.active_hash = None;
+            let finished = lock_unpoisoned(&ANALYZER).finish_active();
+            if let Some((hash, waiting)) = finished {
+                for request in waiting {
+                    if let Err(message) = run_guarded(|| request(&hash)) {
+                        warn!("[analyzer] A request for {hash} stopped by a panic: {message}");
+                    }
+                }
+            }
         }
     });
 }
@@ -1069,12 +1154,11 @@ fn recover_from_panic(initial_hash: &str, message: &str) {
     // The request may have been cut off mid-stream; a fresh server never
     // hands its leftover events to the next song.
     lock_unpoisoned(&ANALYZER_SERVER).take();
-    {
-        let mut state = lock_unpoisoned(&ANALYZER);
-        state.cancelled.remove(initial_hash);
+    let hashes = lock_unpoisoned(&ANALYZER).clear_cancel_marks(initial_hash);
+    for hash in &hashes {
+        lock_unpoisoned(&FORCE_TRANSCRIBE).remove(hash);
+        lock_unpoisoned(&STEMS_ONLY).remove(hash);
     }
-    lock_unpoisoned(&FORCE_TRANSCRIBE).remove(initial_hash);
-    lock_unpoisoned(&STEMS_ONLY).remove(initial_hash);
     // Only one song analyzes at a time, so an `Analyzing` row is this song
     // (possibly under the hash it was rekeyed to).
     let failure = format!("analysis stopped by an internal error: {message}");
@@ -1107,6 +1191,10 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         }
     };
     let file_hash = file_hash_owned.as_str();
+    if file_hash != initial_hash {
+        lock_unpoisoned(&ANALYZER).active_rekeyed = Some(file_hash.to_string());
+        adopt_placeholder_lyrics(cache, initial_hash, file_hash);
+    }
 
     if discard_cancelled_job(initial_hash, file_hash) {
         return;
@@ -1375,6 +1463,18 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                 }
             }
         }
+    }
+}
+
+/// Lyrics saved for a remote song before its first download are kept under
+/// its placeholder hash; the lyrics lookup reads them under the content hash
+/// the song was just rekeyed to.
+fn adopt_placeholder_lyrics(cache: &CacheDir, placeholder: &str, file_hash: &str) {
+    let saved = cache.lyrics_path(placeholder);
+    if saved.is_file()
+        && let Err(error) = std::fs::rename(&saved, cache.lyrics_path(file_hash))
+    {
+        warn!("[analyzer] Could not keep the lyrics saved for {placeholder}: {error}");
     }
 }
 
@@ -1883,6 +1983,94 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    #[test]
+    fn a_request_for_the_song_being_analyzed_waits_for_its_analysis() {
+        let mut state = AnalyzerState::new();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let request = |tag: &'static str| -> WaitingRequest {
+            let log = Arc::clone(&log);
+            Box::new(move |hash: &str| log.lock().expect("log").push(format!("{tag}:{hash}")))
+        };
+
+        // Nothing analyzing: done at once.
+        assert!(state.hold_for_active("a", request("now")).is_some());
+        state.active_hash = Some("placeholder".to_string());
+        assert!(state.hold_for_active("other", request("other")).is_some());
+        // The song asked for under its placeholder, then under the content
+        // hash it was rekeyed to: both wait and run under the final hash.
+        assert!(
+            state
+                .hold_for_active("placeholder", request("first"))
+                .is_none()
+        );
+        state.active_rekeyed = Some("content".to_string());
+        assert!(
+            state
+                .hold_for_active("content", request("second"))
+                .is_none()
+        );
+
+        let (hash, waiting) = state.finish_active().expect("a job was running");
+        assert_eq!(hash, "content");
+        for request in waiting {
+            request(&hash);
+        }
+        assert_eq!(
+            *log.lock().expect("log"),
+            ["first:content", "second:content"]
+        );
+        assert!(state.active_hash.is_none() && state.active_rekeyed.is_none());
+        assert!(state.waiting.is_empty());
+        assert!(state.finish_active().is_none());
+
+        // A local song keeps its hash.
+        state.active_hash = Some("local".to_string());
+        assert!(state.hold_for_active("local", request("again")).is_none());
+        let (hash, waiting) = state.finish_active().expect("a job was running");
+        assert_eq!((hash.as_str(), waiting.len()), ("local", 1));
+    }
+
+    #[test]
+    fn a_panic_clears_the_cancel_marks_of_both_hashes() {
+        let mut state = AnalyzerState::new();
+        state.active_hash = Some("placeholder".to_string());
+        state.active_rekeyed = Some("content".to_string());
+        for hash in ["placeholder", "content", "queued"] {
+            state.cancelled.insert(hash.to_string());
+        }
+        assert_eq!(
+            state.clear_cancel_marks("placeholder"),
+            ["placeholder", "content"]
+        );
+        assert_eq!(
+            state.cancelled,
+            HashSet::from(["queued".to_string()]),
+            "a mark left behind drops the song's next analysis at once"
+        );
+    }
+
+    #[test]
+    fn lyrics_saved_under_the_placeholder_follow_the_rekey() {
+        let dir = std::env::temp_dir().join(format!(
+            "ng-rekey-lyrics-{}-{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cache = CacheDir { path: dir.clone() };
+        adopt_placeholder_lyrics(&cache, "placeholder", "content");
+        assert!(!cache.lyrics_path("content").exists(), "nothing saved");
+
+        std::fs::write(cache.lyrics_path("placeholder"), r#"{"lines":["a"]}"#).expect("lyrics");
+        adopt_placeholder_lyrics(&cache, "placeholder", "content");
+        assert!(!cache.lyrics_path("placeholder").exists());
+        assert_eq!(
+            std::fs::read_to_string(cache.lyrics_path("content")).expect("moved"),
+            r#"{"lines":["a"]}"#
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn drain_keeps_reading_after_bytes_that_are_not_utf8() {
