@@ -54,6 +54,7 @@ class SelectProfileTest(unittest.TestCase):
         self.assertEqual(p.batch_size, 2)
         self.assertEqual(p.separator, "karaoke")
         self.assertEqual(p.demucs_shifts, 0)
+        self.assertEqual(p.demucs_overlap, 0.1)
         self.assertEqual(p.mdxc_overlap, 2)
         self.assertEqual(p.align_chunk_secs, 30.0)
         self.assertEqual(p.qwen_batch, 2)
@@ -92,6 +93,7 @@ class SelectProfileTest(unittest.TestCase):
         self.assertEqual(p.whisper_model, "large-v3-turbo")
         self.assertEqual((p.beam_size, p.batch_size), (2, 1))
         self.assertEqual(p.separator, "demucs")
+        self.assertEqual(p.demucs_overlap, 0.1)
         self.assertEqual(p.align_chunk_secs, 20.0)
         self.assertEqual(p.qwen_batch, 1)
 
@@ -116,6 +118,7 @@ class SelectProfileTest(unittest.TestCase):
         )
         self.assertIsNone(p.align_chunk_secs)
         self.assertIsNone(p.mdxc_overlap)
+        self.assertEqual(p.demucs_overlap, 0.25)
         self.assertEqual(p.threads, 8)
 
     def test_gpu_keeps_settings_even_on_retry(self):
@@ -146,12 +149,14 @@ class SelectProfileTest(unittest.TestCase):
 
     def test_module_knobs_follow_active_profile(self):
         self.assertEqual(resources.demucs_shifts(), 1)
+        self.assertEqual(resources.demucs_overlap(), 0.25)
         self.assertIsNone(resources.mdxc_params())
         self.assertIsNone(resources.align_chunk_secs())
         self.assertEqual(resources.qwen_batch(8), 8)
         p = resources.select_profile("cpu", machine=I3_8GB)
         with resources.using_profile(p):
             self.assertEqual(resources.demucs_shifts(), 0)
+            self.assertEqual(resources.demucs_overlap(), 0.1)
             params = resources.mdxc_params()
             self.assertEqual(params["overlap"], 2)
             self.assertEqual(params["segment_size"], 256)

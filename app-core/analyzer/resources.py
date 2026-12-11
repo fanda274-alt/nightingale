@@ -57,6 +57,13 @@ TURBO_WHISPER = "large-v3-turbo"
 # whisperx and the VAD model) and some room for the app and Windows.
 LARGE_WHISPER_MIN_AVAILABLE_GB = 6.0
 
+# Demucs ``apply_model`` default overlap between its 7.8 s windows.
+DEMUCS_OVERLAP = 0.25
+# CPU tiers: the stride grows from 5.85 s to 7.02 s, so a 4-minute song runs
+# 36 instead of 43 windows (~16% less work, same peak memory). Demucs' own
+# README suggests 0.1 for speed; the 0.78 s crossfade still hides the seams.
+DEMUCS_OVERLAP_CPU = 0.1
+
 # audio-separator's default mdxc_params; only "overlap" is changed on CPU.
 MDXC_DEFAULTS = {
     "segment_size": 256,
@@ -98,6 +105,9 @@ class ResourceProfile:
     align_chunk_secs: float | None
     # Segments per Qwen forced-aligner forward pass.
     qwen_batch: int
+    # Demucs ``apply_model(overlap=...)``: fraction of each 7.8 s window
+    # shared with the next; CPU time scales with 1 / (1 - overlap).
+    demucs_overlap: float = DEMUCS_OVERLAP
 
     def describe(self) -> str:
         return (
@@ -341,6 +351,7 @@ def select_profile(
             batch_size=min(batch_size, 2),
             separator=separator,
             demucs_shifts=0,
+            demucs_overlap=DEMUCS_OVERLAP_CPU,
             mdxc_overlap=2,
             align_chunk_secs=30.0,
             qwen_batch=2,
@@ -354,6 +365,7 @@ def select_profile(
         # htdemucs peaks ~1.5 GB on CPU; the Roformer karaoke model ~2.5 GB.
         separator="demucs",
         demucs_shifts=0,
+        demucs_overlap=DEMUCS_OVERLAP_CPU,
         mdxc_overlap=2,
         align_chunk_secs=20.0,
         qwen_batch=1,
@@ -388,6 +400,10 @@ def align_chunk_secs() -> float | None:
 
 def demucs_shifts() -> int:
     return _active.demucs_shifts if _active else 1
+
+
+def demucs_overlap() -> float:
+    return _active.demucs_overlap if _active else DEMUCS_OVERLAP
 
 
 def mdxc_params(defaults: dict | None = None) -> dict | None:

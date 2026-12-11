@@ -76,10 +76,11 @@ def separate_stems(audio_path: str, work_dir: str, device: str) -> tuple[str, st
         progress(15, "Separating vocals from instrumentals...")
         # shifts=1 is one randomly offset pass, not an average; shifts=0 gives
         # the same quality without padding/copying the whole song again, which
-        # matters on low-memory CPU machines (see resources.py).
+        # matters on low-memory CPU machines (see resources.py). CPU tiers
+        # also overlap the windows less, which saves ~16% of the work.
         sources = apply_model(
             model, wav_scaled[None], device=actual_device,
-            shifts=resources.demucs_shifts(), overlap=0.25,
+            shifts=resources.demucs_shifts(), overlap=resources.demucs_overlap(),
         )[0]
 
         source_names = model.sources
