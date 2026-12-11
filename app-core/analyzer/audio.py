@@ -1,7 +1,12 @@
 """Audio analysis utilities: vocal region detection, silence splitting, normalization."""
 
+import json
 import os
+import re
+import shutil
 import subprocess
+import tempfile
+import time
 
 import numpy as np
 
@@ -13,13 +18,119 @@ def run_ffmpeg(args, what):
     proc = subprocess.run(
         [os.environ.get("FFMPEG_PATH", "ffmpeg"), "-v", "error", *args],
         capture_output=True,
-        text=True,
+        # ffmpeg writes UTF-8 (file names included). Without an explicit
+        # codec Python decodes with the locale's (cp949 on Korean Windows), so a
+        # Korean file name in the error turned the real failure into a
+        # UnicodeDecodeError.
+        encoding="utf-8",
+        errors="replace",
     )
     if proc.returncode != 0:
         detail = (proc.stderr or "").strip()[-MAX_FFMPEG_STDERR_CHARS:]
         raise RuntimeError(
             f"{what} failed (ffmpeg exit {proc.returncode})" + (f":\n{detail}" if detail else "")
         )
+
+
+def replace_file(src, dest, attempts: int = 20, delay: float = 0.25) -> None:
+    """``os.replace`` that waits out a short-lived lock on the target.
+
+    On Windows replacing a file fails with PermissionError while another
+    process has it open (the app reading the previous transcript, an antivirus
+    scan of a new file); those locks clear within moments.
+    """
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dest)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(delay)
+
+
+def _remove_quietly(path) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def write_json_atomic(path, obj) -> None:
+    """Write ``obj`` as JSON so ``path`` is either the old file or the whole new one.
+
+    A plain write cut short (power lost in the car, the process killed) left a
+    truncated file that still counted as a finished analysis.
+    """
+    part = f"{path}.part"
+    try:
+        with open(part, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        replace_file(part, path)
+    except BaseException:
+        _remove_quietly(part)
+        raise
+
+
+def run_ffmpeg_atomic(args, dest, what, fmt) -> None:
+    """Run ffmpeg writing ``dest`` (muxer ``fmt``) only once the output is complete.
+
+    ffmpeg writes to ``dest.part`` first, so an interrupted run never leaves a
+    half-written file under the final name for later runs to treat as done.
+    """
+    part = f"{dest}.part"
+    try:
+        run_ffmpeg([*args, "-f", fmt, part], what)
+        replace_file(part, dest)
+    except BaseException:
+        _remove_quietly(part)
+        raise
+
+
+ANALYZER_TEMP_PREFIXES = ("nightingale_", "nightingale_parakeet_")
+"""``tempfile.TemporaryDirectory`` prefixes of the analyzer's work folders."""
+
+STALE_TEMP_SECONDS = 3 * 3600
+_TEMP_NAME_TAIL = re.compile(r"[a-z0-9_]{8}")
+
+
+def sweep_stale_temp_dirs(prefixes=ANALYZER_TEMP_PREFIXES, max_age=STALE_TEMP_SECONDS,
+                          root=None, now=None) -> int:
+    """Delete our own temp work folders that a killed run left behind.
+
+    Cancelling an analysis ends the process without running its cleanup, and
+    each such folder holds hundreds of MB of decoded WAV stems. Only folders
+    named exactly like ``TemporaryDirectory(prefix=...)`` makes them and untouched
+    for ``max_age`` seconds are removed. Returns how many were removed.
+    """
+    root = root or tempfile.gettempdir()
+    now = time.time() if now is None else now
+    removed = 0
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return 0
+    for entry in entries:
+        if not any(
+            entry.name.startswith(prefix) and _TEMP_NAME_TAIL.fullmatch(entry.name[len(prefix):])
+            for prefix in prefixes
+        ):
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            if now - entry.stat(follow_symlinks=False).st_mtime < max_age:
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(entry.path, ignore_errors=True)
+        if not os.path.exists(entry.path):
+            removed += 1
+    if removed:
+        print(f"[nightingale:LOG] Removed {removed} leftover temp folder(s) from {root}", flush=True)
+    return removed
 
 
 ALIGNMENT_SAMPLE_RATE = 16000

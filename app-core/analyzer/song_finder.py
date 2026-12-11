@@ -30,6 +30,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -519,6 +520,42 @@ def song_meta(info: dict, mode: str) -> tuple[str, str, str]:
     return derive_meta(info)
 
 
+FETCH_TEMP_PREFIX = "nightingale-fetch-"
+STALE_FETCH_SECONDS = 3 * 3600
+_TEMP_NAME_TAIL = re.compile(r"[a-z0-9_]{8}")
+
+
+def sweep_stale_fetch_dirs(root: str | None = None, now: float | None = None) -> int:
+    """취소(강제 종료)된 받기가 남긴 임시 폴더를 지웁니다.
+
+    취소하면 프로세스가 바로 끝나 정리 코드가 돌지 않아, 받다 만 영상(수백 MB)이
+    임시 폴더에 쌓였어요. 이름이 우리 TemporaryDirectory 형식이고 몇 시간 동안
+    손대지 않은 폴더만 지웁니다 (동시에 받는 중인 폴더는 건드리지 않음).
+    """
+    root = root or tempfile.gettempdir()
+    now = time.time() if now is None else now
+    removed = 0
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return 0
+    for entry in entries:
+        name = entry.name
+        if not name.startswith(FETCH_TEMP_PREFIX) or not _TEMP_NAME_TAIL.fullmatch(name[len(FETCH_TEMP_PREFIX):]):
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            if now - entry.stat(follow_symlinks=False).st_mtime < STALE_FETCH_SECONDS:
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(entry.path, ignore_errors=True)
+        if not os.path.exists(entry.path):
+            removed += 1
+    return removed
+
+
 def download_song(
     url: str,
     mode: str,
@@ -553,7 +590,14 @@ def download_song(
             else:
                 progress(finished_share[0] * 100, "받는 중")
 
-    with tempfile.TemporaryDirectory(prefix="nightingale-fetch-") as tmp:
+    try:
+        if sweep_stale_fetch_dirs():
+            log("(참고) 이전에 취소된 받기의 임시 파일을 지웠어요.")
+    except Exception:
+        pass
+    # ignore_cleanup_errors: 윈도우에서는 백신 검사 등이 방금 만든 파일을 잠깐
+    # 잡고 있어 임시 폴더 삭제가 실패할 수 있어요. 곡은 이미 옮겼으니 실패로 치지 않아요.
+    with tempfile.TemporaryDirectory(prefix=FETCH_TEMP_PREFIX, ignore_cleanup_errors=True) as tmp:
         opts = ydl_base_opts(tools, log) | download_formats(mode) | {
             "outtmpl": {"default": str(Path(tmp) / "%(id)s.%(ext)s")},
             "progress_hooks": [hook],

@@ -105,9 +105,32 @@ def load_whisper_model(model_name, device, compute_type, **kwargs):
     return whisperx.load_model(model_name, device, compute_type=compute_type, **kwargs)
 
 
+_OOM_MARKERS = (
+    "out of memory",
+    "outofmemoryerror",
+    # torch's CPU allocator: "not enough memory" on Windows, "can't allocate
+    # memory" elsewhere; numpy: "unable to allocate"; C++ (ctranslate2, onnx).
+    "not enough memory",
+    "can't allocate memory",
+    "cannot allocate memory",
+    "unable to allocate",
+    "failed to allocate memory",
+    "bad_alloc",
+    "bad allocation",
+)
+
+
 def is_oom(err):
+    """True when ``err`` (an exception or its message) means memory ran out.
+
+    Covers system RAM as well as GPU memory: on a CPU-only 8 GB PC running out
+    of RAM is the common case, and it raises ``MemoryError`` (whose message can
+    be empty) or allocator errors that never say "out of memory".
+    """
+    if isinstance(err, MemoryError):
+        return True
     lower = str(err).lower()
-    return "out of memory" in lower or "outofmemoryerror" in lower
+    return any(marker in lower for marker in _OOM_MARKERS)
 
 
 def free_gpu():
