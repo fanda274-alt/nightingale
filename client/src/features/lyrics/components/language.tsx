@@ -103,7 +103,7 @@ export const SelectLanguageDialog = () => {
                 }
               >
                 <SelectTrigger
-                  id="lyrics.language.languageSelect"
+                  id="language-select"
                   className={focusRing(focusedIndex, 0)}
                 >
                   <SelectValue placeholder={t('lyrics.language.selectLanguage2')} />
@@ -131,7 +131,7 @@ export const SelectLanguageDialog = () => {
                 }}
               >
                 <SelectTrigger
-                  id="lyrics.language.analysisModeSelect"
+                  id="analysis-mode-select"
                   className={focusRing(focusedIndex, 1)}
                 >
                   <SelectValue />

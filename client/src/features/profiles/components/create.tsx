@@ -58,9 +58,9 @@ export const CreateProfileDialog = () => {
           </DialogHeader>
           <FieldGroup>
             <Field>
-              <Label htmlFor="name-1">{t('profiles.create.name')}</Label>
+              <Label htmlFor="profile-name">{t('profiles.create.name')}</Label>
               <Input
-                id="profiles.create.name1"
+                id="profile-name"
                 name="name"
                 onChange={({ target: { value } }) => setName(value)}
                 className={cn(
