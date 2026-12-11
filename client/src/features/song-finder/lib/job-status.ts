@@ -1,3 +1,4 @@
+import { analysisProgressLabel } from '@/features/library/components/song/song-status';
 import { errorLabelKey } from '@/features/song-finder/lib/labels';
 import { t, type TranslationKey } from '@/i18n';
 import type { JobAnalysis } from '@/types/JobAnalysis';
@@ -22,9 +23,7 @@ const STATUS_KEYS: Record<Exclude<JobStatus, 'downloading' | 'done' | 'failed'>,
 
 const analysisLabel = ({ state, percent }: JobAnalysis): string => {
   if (state === 'analyzing') {
-    return percent === null
-      ? t('songFinder.status.analyzing')
-      : t('songFinder.status.analyzingPercent', { percent });
+    return percent === null ? t('songFinder.status.analyzing') : analysisProgressLabel(percent);
   }
   if (state === 'failed') {
     return t('songFinder.status.analysisFailed');

@@ -1,5 +1,6 @@
+import { analysisStage } from '@/features/library/lib/analysis-stage';
 import { ANALYSIS_STATUS_STYLES } from '@/features/library/lib/analysis-status-styles';
-import { t } from '@/i18n';
+import { t, type TranslationKey } from '@/i18n';
 import type { QueuedStatus } from '@/types/QueuedStatus';
 import type { Song } from '@/types/Song';
 
@@ -11,6 +12,18 @@ export type SongStatusInfo = {
   isReady?: boolean;
   failureMessage?: string;
 };
+
+const STAGE_KEYS = {
+  preparing: 'library.songStatus.stage.preparing',
+  separating: 'library.songStatus.stage.separating',
+  lyrics: 'library.songStatus.stage.lyrics',
+  finishing: 'library.songStatus.stage.finishing',
+} as const satisfies Record<ReturnType<typeof analysisStage>, TranslationKey>;
+
+/** "Separating vocals 32%": the analyzer's step and its percent. */
+export function analysisProgressLabel(progress: number): string {
+  return t(STAGE_KEYS[analysisStage(progress)], { progress });
+}
 
 export function formatTranscriptSource(source: Song['transcript_source']): string {
   if (source === 'Lyrics') {
@@ -40,7 +53,7 @@ export function getSongStatusInfo(isAnalyzed: boolean, queueStatus?: QueuedStatu
   if (typeof queueStatus === 'object') {
     if ('Analyzing' in queueStatus) {
       return {
-        label: t('library.songStatus.analyzing', { progress: queueStatus.Analyzing }),
+        label: analysisProgressLabel(queueStatus.Analyzing),
         variant: 'default',
         className: `${ANALYSIS_STATUS_STYLES.analysing} animate-pulse`,
         isAnalyzing: true,
