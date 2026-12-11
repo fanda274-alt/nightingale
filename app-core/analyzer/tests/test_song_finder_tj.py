@@ -120,6 +120,97 @@ class PickTest(unittest.TestCase):
         self.assertIn("artist_in_title", m.notes)
 
 
+class TitleMatchTest(unittest.TestCase):
+    """The whole title must match: a title that only starts the same is another song."""
+
+    def test_longer_titles_by_the_same_artist_are_other_songs(self):
+        for asked, other, artist in (("Love", "Love Me", "아무개"), ("봄날", "봄날2", "방탄소년단"),
+                                     ("사랑해", "사랑해요", "아무개"), ("봄날", "봄날 2", "방탄소년단"),
+                                     ("좋은날", "좋은날이야", "아이유")):
+            with self.subTest(asked=asked, other=other):
+                self.assertFalse(sf.title_matches(asked, other))
+                cands = ranked(entry("o", tj_title(other, artist)))
+                self.assertIsNone(sf.pick_tj_match(cands, asked, artist, 240.0))
+                self.assertIsNone(sf.pick_tj_match(cands, asked, "", 240.0))
+
+    def test_right_song_wins_over_a_longer_title(self):
+        cands = ranked(entry("o", tj_title("봄날2", "방탄소년단(BTS)")),
+                       entry("r", tj_title("봄날", "방탄소년단(BTS)")))
+        m = sf.pick_tj_match(cands, "봄날", "BTS", 240.0)
+        self.assertTrue(m.candidate.id.startswith("r"))
+
+    def test_harmless_differences_still_match(self):
+        for asked, tj in (("좋은 날", "좋은날"), ("HYPE BOY", "Hype Boy"), ("Love wins all", "Love Wins All"),
+                          ("Ｌｏｖｅ ｗｉｎｓ ａｌｌ", "Love wins all"), ("밤양갱!", "밤양갱"),
+                          ("Love & Peace", "Love and Peace"), ("Hype-Boy", "Hype Boy"),
+                          ("Good Day", "좋은날(Good Day)"), ("좋은 날", "좋은날(Good Day)"),
+                          ("밤양갱 (feat. 누구)", "밤양갱"), ("Hype Boy", "Hype Boy (Live)")):
+            with self.subTest(asked=asked, tj=tj):
+                self.assertTrue(sf.title_matches(asked, tj))
+
+    def test_tj_decorations_are_ignored(self):
+        for tj in (tj_title("밤양갱(MR)", "비비(BIBI)"), tj_title("밤양갱(Inst.)", "비비(BIBI)"),
+                   tj_title("밤양갱", "비비(BIBI)", " / 남자키"), "[TJ노래방] 밤양갱 / 여자키 - 비비(BIBI) / TJ Karaoke",
+                   "[TJ노래방] 밤양갱 MR - 비비(BIBI) / TJ Karaoke", tj_title("밤양갱(2024 Ver.)", "비비(BIBI)"),
+                   tj_title("밤양갱(Feat. 누구)", "비비(BIBI)")):
+            with self.subTest(tj=tj):
+                self.assertIsNotNone(sf.pick_tj_match(ranked(entry("a", tj)), "밤양갱", "BIBI", 230.0))
+
+    def test_same_script_brackets_are_part_of_the_name(self):
+        # 'Love (Me)' is not 'Love' with another name in brackets.
+        self.assertFalse(sf.title_matches("Love", "Love (Me)"))
+        self.assertFalse(sf.title_matches("봄날", "봄날 (2)"))
+        self.assertTrue(sf.title_matches("Love (Me)", "Love(Me)"))
+
+    def test_mr_chu_is_a_title(self):
+        self.assertTrue(sf.title_matches("Mr. Chu", "Mr.Chu"))
+        self.assertFalse(sf.title_matches("Chu", "Mr. Chu"))
+
+
+class ArtistTest(unittest.TestCase):
+    def test_both_forms_on_either_side_confirm_the_artist(self):
+        # TJ line has both forms; the user's tag has one of them.
+        for asked in ("IU", "아이유", "아이유(IU)"):
+            m = sf.pick_tj_match(ranked(entry("a", tj_title("좋은날", "아이유(IU)"))), "좋은날", asked, None)
+            self.assertIsNotNone(m, asked)
+            self.assertEqual(m.artist_sim, 1.0)
+        # The user's tag has both forms; the TJ line only one.
+        for tj_artist in ("IU", "아이유"):
+            m = sf.pick_tj_match(ranked(entry("a", tj_title("좋은날", tj_artist))), "좋은날", "아이유 (IU)", None)
+            self.assertIsNotNone(m, tj_artist)
+            self.assertEqual(m.artist_sim, 1.0)
+
+    def test_other_script_only_needs_a_close_duration(self):
+        cands = ranked(entry("a", tj_title("봄날", "방탄소년단"), duration=278.0))
+        m = sf.pick_tj_match(cands, "봄날", "BTS", 274.0)
+        self.assertIsNotNone(m)
+        self.assertIn("artist_unconfirmed", m.notes)
+        self.assertIsNone(sf.pick_tj_match(cands, "봄날", "BTS", None))  # no duration to check
+        self.assertIsNone(sf.pick_tj_match(cands, "봄날", "BTS", 240.0))  # 38 s off
+        self.assertIsNone(sf.pick_tj_match(ranked(entry("a", tj_title("봄날2", "방탄소년단"), duration=278.0)),
+                                           "봄날", "BTS", 274.0))
+
+    def test_same_script_different_artist_is_rejected(self):
+        self.assertIsNone(sf.pick_tj_match(ranked(entry("a", tj_title("좋은날", "다른가수"), duration=240.0)),
+                                           "좋은날", "아이유", 240.0))
+        self.assertIsNone(sf.pick_tj_match(ranked(entry("a", tj_title("Love", "Other Band"), duration=240.0)),
+                                           "Love", "IU", 240.0))
+        # The TJ line gives both forms and neither is the asked artist.
+        self.assertIsNone(sf.pick_tj_match(ranked(entry("a", tj_title("좋은날", "다른가수(OTHER)"), duration=240.0)),
+                                           "좋은날", "아이유", 240.0))
+
+    def test_confirmed_artist_beats_unconfirmed(self):
+        cands = ranked(entry("u", tj_title("봄날", "방탄소년단"), duration=240.0),
+                       entry("c", tj_title("봄날", "BTS"), duration=250.0))
+        m = sf.pick_tj_match(cands, "봄날", "BTS", 240.0)
+        self.assertTrue(m.candidate.id.startswith("c"))
+
+    def test_two_unconfirmed_artists_are_ambiguous(self):
+        cands = ranked(entry("a", tj_title("봄날", "방탄소년단"), duration=240.0),
+                       entry("b", tj_title("봄날", "다른가수"), duration=242.0))
+        self.assertIsNone(sf.pick_tj_match(cands, "봄날", "BTS", 240.0))
+
+
 class FindTest(unittest.TestCase):
     def test_retries_with_title_only(self):
         queries = []

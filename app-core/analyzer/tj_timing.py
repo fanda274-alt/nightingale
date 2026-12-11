@@ -956,7 +956,8 @@ SYNC_SR = 22050
 SYNC_HOP = 0.1
 SYNC_WIN = 4096
 MAX_SYNC_COST = 0.4  # mean chroma distance along the sync path
-MAX_SYNC_CONTRAST = 0.8  # ... relative to the typical distance (unrelated music sits near 0.5-1)
+MAX_SYNC_CONTRAST = 0.5  # ... relative to the typical distance (made-up TJ tracks 0.08-0.2, unrelated 0.52-0.6)
+SYNC_SPEED_RANGE = (0.75, 1.33)  # local tempo (10th, 90th percentile) the sync must stay within
 
 
 def chroma(audio: np.ndarray, sr: int = SYNC_SR, hop_s: float = SYNC_HOP) -> np.ndarray:
@@ -972,7 +973,7 @@ def chroma(audio: np.ndarray, sr: int = SYNC_SR, hop_s: float = SYNC_HOP) -> np.
     proj[np.arange(len(pc)), pc] = 1.0
     window = np.hanning(SYNC_WIN).astype(np.float32)
     out = np.zeros((n, 12), dtype=np.float32)
-    step = 512
+    step = 128  # frames per FFT batch: about 15 MB of scratch whatever the song length
     for s0 in range(0, n, step):
         idx = np.arange(s0, min(n, s0 + step))
         frames = np.stack([audio[i * hop:i * hop + SYNC_WIN] for i in idx])
@@ -1027,6 +1028,128 @@ def dtw_path(cost: np.ndarray) -> np.ndarray:
     return np.array(path, dtype=np.int64)
 
 
+SYNC_COARSE = 10  # chroma frames pooled into one for the first, coarse alignment (1 s)
+MAX_COARSE_CELLS = 1_500_000  # the coarse pass pools more frames for very long songs
+SYNC_BAND_S = 10.0  # the fine path is searched this far (s) either side of the coarse one
+
+
+def _pool_chroma(X: np.ndarray, f: int) -> np.ndarray:
+    """Mean of every ``f`` frames, unit length again (silent stays zero)."""
+    n = len(X)
+    pad = (-n) % f
+    if pad:
+        X = np.concatenate([X, np.zeros((pad, X.shape[1]), dtype=X.dtype)])
+    P = X.reshape(-1, f, X.shape[1]).mean(axis=1)
+    norm = np.linalg.norm(P, axis=1, keepdims=True)
+    P = P / np.maximum(norm, 1e-9)
+    P[norm[:, 0] < 1e-6] = 0.0
+    return P.astype(np.float32)
+
+
+def _chroma_cost(X: np.ndarray, Y: np.ndarray) -> np.ndarray:
+    """1 - cosine, with 0.5 wherever either side is silent."""
+    cost = 1.0 - X @ Y.T
+    cost[~X.any(axis=1), :] = 0.5
+    cost[:, ~Y.any(axis=1)] = 0.5
+    return cost
+
+
+def _band_from_path(path: np.ndarray, f: int, n: int, m: int, radius: int) -> tuple[np.ndarray, np.ndarray]:
+    """Per fine row ``i``, the columns ``[lo[i], hi[i])`` within ``radius`` frames of a coarse path."""
+    nc = int(path[:, 0].max()) + 1
+    jmin = np.full(nc, np.iinfo(np.int64).max, dtype=np.int64)
+    jmax = np.full(nc, -1, dtype=np.int64)
+    np.minimum.at(jmin, path[:, 0], path[:, 1])
+    np.maximum.at(jmax, path[:, 0], path[:, 1])
+    rows = np.arange(n) // f
+    lo = np.clip(jmin[rows] * f - radius, 0, m)
+    hi = np.clip((jmax[rows] + 1) * f + radius, 0, m)
+    lo[0] = 0
+    hi[-1] = m
+    lo = np.maximum.accumulate(lo)
+    hi = np.maximum.accumulate(hi)
+    # every row must reach the one before it, or no path could pass
+    lo[1:] = np.minimum(lo[1:], hi[:-1])
+    return lo, hi
+
+
+def dtw_path_banded(X: np.ndarray, Y: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    """``dtw_path`` of the chroma cost between ``X`` and ``Y``, only inside a band.
+
+    Row ``i`` keeps the columns ``[lo[i], hi[i])``; cells outside cost infinity.
+    Memory grows with the band's area, not with both lengths.
+    """
+    n, m = len(X), len(Y)
+    silent_x = ~X.any(axis=1)
+    silent_y = ~Y.any(axis=1)
+    width = hi - lo
+    off = np.concatenate(([0], np.cumsum(width)))
+    D = np.empty(int(off[-1]), dtype=np.float64)
+    inf = np.inf
+    for i in range(n):
+        l, h = int(lo[i]), int(hi[i])
+        if silent_x[i]:
+            c = np.full(h - l, 0.5)
+        else:
+            c = 1.0 - (Y[l:h] @ X[i]).astype(np.float64)
+            c[silent_y[l:h]] = 0.5
+        S = np.cumsum(c)
+        if i == 0:
+            D[off[0]:off[1]] = S
+            continue
+        pl, ph = int(lo[i - 1]), int(hi[i - 1])
+        prev = D[off[i - 1]:off[i]]
+        ext = np.full(h - l + 1, inf)  # previous row at columns l-1 .. h-1
+        a0, a1 = max(pl, l - 1), min(ph, h)
+        if a1 > a0:
+            ext[a0 - (l - 1):a1 - (l - 1)] = prev[a0 - pl:a1 - pl]
+        a = np.minimum(ext[1:], ext[:-1])
+        S_prev = np.concatenate(([0.0], S[:-1]))
+        D[off[i]:off[i + 1]] = S + np.minimum.accumulate(a - S_prev)
+
+    def at(i: int, j: int) -> float:
+        if lo[i] <= j < hi[i]:
+            return float(D[off[i] + j - lo[i]])
+        return inf
+
+    i, j = n - 1, m - 1
+    path = [(i, j)]
+    while i > 0 or j > 0:
+        if i == 0:
+            j -= 1
+        elif j == 0:
+            i -= 1
+        else:
+            choices = (at(i - 1, j - 1), at(i - 1, j), at(i, j - 1))
+            k = int(np.argmin(choices))
+            if k == 0:
+                i, j = i - 1, j - 1
+            elif k == 1:
+                i -= 1
+            else:
+                j -= 1
+        path.append((i, j))
+    path.reverse()
+    return np.array(path, dtype=np.int64)
+
+
+def sync_path(X: np.ndarray, Y: np.ndarray) -> np.ndarray:
+    """DTW path between two chroma sequences in bounded memory.
+
+    A coarse pass over 1 s means of the chroma finds the overall alignment
+    (the full cost matrix is small there); the fine pass then only looks
+    ``SYNC_BAND_S`` either side of it. A 10-minute song against a 10-minute
+    video needs a few tens of MB instead of about 0.7 GB.
+    """
+    n, m = len(X), len(Y)
+    f = max(SYNC_COARSE, int(math.ceil(math.sqrt(n * m / MAX_COARSE_CELLS))))
+    if n <= 2 * f or m <= 2 * f:
+        return dtw_path(_chroma_cost(X, Y).astype(np.float64))
+    coarse = dtw_path(_chroma_cost(_pool_chroma(X, f), _pool_chroma(Y, f)).astype(np.float64))
+    lo, hi = _band_from_path(coarse, f, n, m, int(round(SYNC_BAND_S / SYNC_HOP)))
+    return dtw_path_banded(X, Y, lo, hi)
+
+
 @dataclass
 class SyncMap:
     knots_tj: np.ndarray
@@ -1043,35 +1166,56 @@ class SyncMap:
                                right=self.knots_orig[-1] + (t - self.knots_tj[-1]) * self.tempo))
 
 
+def _key_shift(X: np.ndarray, Y: np.ndarray) -> int:
+    """Semitones to roll the karaoke chroma by so it lines up with the song.
+
+    The overall chroma profiles alone can look alike two semitones apart, so
+    the few best-looking shifts are each aligned coarsely (1 s frames, cheap)
+    and the one with the closest path wins; no shift is kept unless another
+    is clearly closer.
+    """
+    mx, my = X.mean(axis=0), Y.mean(axis=0)
+    scores = np.array([float(np.dot(np.roll(mx, r), my)) for r in range(12)])
+    cands = [int(r) for r in np.argsort(-scores)[:4]]
+    if 0 not in cands:
+        cands.append(0)
+    n, m = len(X), len(Y)
+    f = max(SYNC_COARSE, int(math.ceil(math.sqrt(n * m / MAX_COARSE_CELLS))))
+    Yc = _pool_chroma(Y, f)
+    costs = {}
+    for r in cands:
+        cost = _chroma_cost(_pool_chroma(np.roll(X, r, axis=1), f), Yc)
+        path = dtw_path(cost.astype(np.float64))
+        costs[r] = float(cost[path[:, 0], path[:, 1]].mean())
+    best = min(costs, key=lambda r: costs[r])
+    return 0 if costs[0] <= costs[best] + 0.01 else best
+
+
 def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
              region: tuple[float, float] | None = None) -> SyncMap:
     """Map times in the karaoke video's soundtrack onto the original recording."""
     X = chroma(tj_audio, sr)
     Y = chroma(orig_audio, sr)
-    mx, my = X.mean(axis=0), Y.mean(axis=0)
-    scores = [float(np.dot(np.roll(mx, r), my)) for r in range(12)]
-    shift = int(np.argmax(scores))
-    if scores[0] >= 0.97 * scores[shift]:
-        shift = 0
+    shift = _key_shift(X, Y)
     if shift:
         X = np.roll(X, shift, axis=1)
-    cost = 1.0 - X @ Y.T
     silent_x = ~X.any(axis=1)
     silent_y = ~Y.any(axis=1)
-    cost[silent_x, :] = 0.5
-    cost[:, silent_y] = 0.5
-    path = dtw_path(cost.astype(np.float64))
+    path = sync_path(X, Y)
     pi, pj = path[:, 0], path[:, 1]
     tt, to = pi * SYNC_HOP, pj * SYNC_HOP
+    path_cost = 1.0 - np.einsum("ij,ij->i", X[pi], Y[pj])
+    path_cost[silent_x[pi] | silent_y[pj]] = 0.5
 
     lo, hi = (region if region else (0.0, len(X) * SYNC_HOP))
     in_region = (tt >= lo) & (tt <= hi)
-    mean_cost = float(cost[pi[in_region], pj[in_region]].mean()) if in_region.any() else 1.0
+    mean_cost = float(path_cost[in_region].mean()) if in_region.any() else 1.0
     # DTW always finds some cheap path; compare it with how far apart the two
     # soundtracks are on average, which unrelated music also has to beat.
     rows = np.unique(pi[in_region]) if in_region.any() else np.arange(len(X))
     sound_x = rows[~silent_x[rows]]
-    typical = float(np.median(cost[np.ix_(sound_x[::5], np.nonzero(~silent_y)[0][::5])])) if sound_x.size else 1.0
+    typical = (float(np.median(1.0 - X[sound_x[::5]] @ Y[np.nonzero(~silent_y)[0][::5]].T))
+               if sound_x.size else 1.0)
     contrast = mean_cost / max(1e-6, typical)
 
     # Local straight-line fits over +-8 s give the overall tempo (and a
@@ -1102,7 +1246,7 @@ def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
                             f"{contrast:.2f} of typical)")
     if reg.any():
         s = slopes[reg]
-        if np.percentile(s, 10) < 0.75 or np.percentile(s, 90) > 1.33:
+        if np.percentile(s, 10) < SYNC_SPEED_RANGE[0] or np.percentile(s, 90) > SYNC_SPEED_RANGE[1]:
             raise TjTimingError("the karaoke soundtrack runs at a very different speed")
     return SyncMap(grid, vals, shift, mean_cost, offset, tempo, contrast)
 
@@ -1348,6 +1492,7 @@ def time_lyrics(video_path: str, audio_path: str, lines: list[str], *,
                  sync_contrast=smap.contrast)
 
     _check_line_spans(reading, matches, smap)
+    _check_repeat_choice(reading, lyric_words, matches, smap)
     timings = word_timings(reading, lyric_words, matches, unit_px, smap)
     segments = _segments(lines, lyric_words, timings)
     stats["total_s"] = time.perf_counter() - t0
@@ -1376,6 +1521,58 @@ def _check_line_spans(reading: WipeReading, matches: list[LineMatch], smap) -> N
             raise TjTimingError(
                 f"the karaoke arrangement differs from the song around {ln.start:.0f}s of the video "
                 f"(a line lasting {d_tj:.1f}s there maps to {ratio * d_tj * tempo:.1f}s of the song)")
+
+
+SKIP_MIN_S = 3.0  # the sync skipping this much of the song (within a few seconds of video)...
+SKIP_WINDOW_S = 3.0  # ...counts as a part of the song the karaoke arrangement leaves out
+
+
+def _skipped_song(reading: WipeReading, smap) -> float:
+    """Longest stretch of the song (s) the karaoke video jumps over while its lyrics run."""
+    kt = np.asarray(getattr(smap, "knots_tj", []), dtype=float)
+    ko = np.asarray(getattr(smap, "knots_orig", []), dtype=float)
+    if kt.size < 2 or not reading.lines:
+        return 0.0
+    tempo = float(getattr(smap, "tempo", 1.0)) or 1.0
+    sel = (kt >= reading.lines[0].start - 1.0) & (kt <= reading.lines[-1].end + 1.0)
+    kt, off = kt[sel], ko[sel] - tempo * kt[sel]
+    if kt.size < 2:
+        return 0.0
+    step = max(1, int(round(SKIP_WINDOW_S / max(1e-6, float(np.median(np.diff(kt)))))))
+    if kt.size <= step:
+        return float(off[-1] - off[0])
+    return float(np.max(off[step:] - off[:-step]))
+
+
+def _check_repeat_choice(reading: WipeReading, lyric_words: list[LyricWord], matches: list[LineMatch],
+                         smap) -> None:
+    """Reject when a repeated part may have been matched to the wrong repetition.
+
+    When the karaoke arrangement plays a repeated part (a chorus sung again
+    with the same music and words) fewer times than the song, the lyrics have
+    a copy that is not on screen, and the sync jumps over one repetition of
+    the song. Nothing ties the copy the screen lines were matched to to the
+    repetition the sync kept: the copies are the same text and the same music.
+    If they disagree, a whole chorus is timed one repetition off and its own
+    words are squeezed in elsewhere, so this combination is not trusted.
+    """
+    shown = np.zeros(len(lyric_words), dtype=bool)
+    for m in matches:
+        shown[m.w0:m.w1] = True
+    texts: dict[int, list[str]] = {}
+    line_shown: dict[int, bool] = {}
+    for w, on in zip(lyric_words, shown):
+        texts.setdefault(w.line, []).append(w.text)
+        line_shown[w.line] = line_shown.get(w.line, False) or bool(on)
+    key = {li: re.sub(r"[\W_]+", "", " ".join(ws).lower()) for li, ws in texts.items()}
+    on_screen = {key[li] for li, on in line_shown.items() if on and key[li]}
+    if not any(key[li] in on_screen for li, on in line_shown.items() if not on and key[li]):
+        return
+    skipped = _skipped_song(reading, smap)
+    if skipped >= SKIP_MIN_S:
+        raise TjTimingError(
+            f"the karaoke video leaves out {skipped:.0f}s of the song while the lyrics repeat lines it does "
+            "not show: cannot tell which repetition it plays")
 
 
 MIN_EST_UNITS = 4.0  # estimated words wider than this (in syllables)...
