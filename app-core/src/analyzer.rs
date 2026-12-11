@@ -149,6 +149,16 @@ fn analyzer_stopping() -> bool {
     SHUTTING_DOWN.load(Ordering::SeqCst) || setup_running()
 }
 
+/// Sleeps in `poll` steps while `busy` holds, unless `stop` says to give up.
+/// The queue worker waits out a setup run this way, without holding the
+/// server lock that `pause_for_setup` takes; otherwise every queued song
+/// failed one after another with "setup is running" while setup ran.
+fn wait_while(busy: impl Fn() -> bool, stop: impl Fn() -> bool, poll: Duration) {
+    while busy() && !stop() {
+        std::thread::sleep(poll);
+    }
+}
+
 /// Keeps the analyzer server stopped while setup changes the venv; dropping
 /// it lets analysis start again.
 pub(crate) struct SetupPause(());
@@ -1207,6 +1217,11 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     let mut oom_message: Option<String> = None;
 
     loop {
+        wait_while(
+            setup_running,
+            || SHUTTING_DOWN.load(Ordering::SeqCst) || is_cancelled(initial_hash, file_hash),
+            STARTUP_POLL,
+        );
         let mut guard = lock_unpoisoned(&ANALYZER_SERVER);
 
         if let Err(e) = ensure_server(&mut guard, &|| is_cancelled(initial_hash, file_hash)) {
@@ -1906,6 +1921,25 @@ mod tests {
         assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_secs(5));
         drop(writer);
+    }
+
+    #[test]
+    fn the_worker_waits_out_setup_and_stops_on_cancel() {
+        use std::sync::atomic::AtomicU32;
+
+        // Setup "runs" for the first three polls: the wait lasts until then.
+        let polls = AtomicU32::new(0);
+        wait_while(
+            || polls.fetch_add(1, Ordering::SeqCst) < 3,
+            || false,
+            Duration::from_millis(1),
+        );
+        assert_eq!(polls.load(Ordering::SeqCst), 4);
+
+        // A cancel ends the wait even while setup still runs.
+        let started = Instant::now();
+        wait_while(|| true, || true, Duration::from_secs(60));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
