@@ -1414,6 +1414,8 @@ class TjMatch:
     title_sim: float
     artist_sim: float
     notes: list[str] = field(default_factory=list)
+    # 이 영상의 가수 이름 표기들 (영상끼리 같은 가수인지 볼 때 씀)
+    artists: frozenset[str] = frozenset()
 
 
 def _words_in(text: str, words: tuple[str, ...]) -> list[str]:
@@ -1486,21 +1488,45 @@ def judge_tj_candidate(cand: Candidate, title: str, artist: str, duration: float
         if diff > max(45.0, 0.3 * float(duration)):
             return None
         score -= diff / 5.0
-    return TjMatch(cand, round(score, 1), title_sim, artist_sim, notes)
+    return TjMatch(cand, round(score, 1), title_sim, artist_sim, notes, frozenset(tj_artist_variants(c_artist)))
+
+
+def _artist_groups(names: list[frozenset[str]]) -> int:
+    """서로 다른 가수가 몇 명인지. 표기 하나라도 같으면('아이유' ↔ '아이유(IU)') 같은 가수예요.
+    가수를 모르는 영상(빈 표기)은 따로 셉니다."""
+    groups: list[set[str]] = []
+    for name in names:
+        hits = [g for g in groups if g & name]
+        groups = [g for g in groups if not g & name] + [set(name).union(*hits)]
+    return len(groups)
 
 
 def pick_tj_match(cands: list[Candidate], title: str, artist: str, duration: float | None) -> TjMatch | None:
     matches = [m for m in (judge_tj_candidate(c, title, artist, duration) for c in cands if c.id) if m is not None]
     if not matches:
         return None
+    if not tj_artist_variants(artist):
+        # 가수를 모르면 제목만 보는데, 같은 제목을 다른 가수가 불렀다면('봄날' 방탄소년단 ↔ 김연자)
+        # 어느 쪽인지 알 수 없어요. 다른 곡의 타이밍이 그럴듯하게 들어가느니 AI 정렬에 맡겨요.
+        if _artist_groups([m.artists for m in matches]) > 1:
+            return None
+        return max(matches, key=lambda m: m.score)
     confirmed = [m for m in matches if "artist_unconfirmed" not in m.notes]
     if confirmed:
+        # 'IU'로 찾을 때 '아이유(IU)' 영상으로 가수가 확인되면, 같은 가수의 '아이유'만 적힌
+        # 영상도 확인된 것으로 봐요. 그러지 않으면 확인된 쪽이 라이브·MR 판뿐일 때 원곡 판을 두고
+        # 그 판을 골라요.
+        known = frozenset().union(*(m.artists for m in confirmed))
+        for m in matches:
+            if "artist_unconfirmed" in m.notes and m.artists & known:
+                confirmed.append(TjMatch(m.candidate, round(m.score + 30 * (1.0 - m.artist_sim), 1),
+                                         m.title_sim, 1.0,
+                                         [n for n in m.notes if n != "artist_unconfirmed"] + ["artist_via_other_video"],
+                                         m.artists))
         return max(confirmed, key=lambda m: m.score)
     # 가수를 확인하지 못한 영상뿐이면, 그 가수가 한 명일 때만 고릅니다
     # (같은 제목을 다른 가수 둘이 불렀다면 어느 쪽인지 알 수 없어요).
-    artists = {frozenset(tj_artist_variants(m.candidate.artist or karaoke_meta(m.candidate.title)[0]))
-               for m in matches}
-    if len(artists) > 1:
+    if _artist_groups([m.artists for m in matches]) > 1:
         return None
     return max(matches, key=lambda m: m.score)
 
