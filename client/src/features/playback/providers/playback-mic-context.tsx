@@ -21,7 +21,7 @@ import {
 import { usePlaybackConfigPersist } from '@/features/playback/hooks/use-playback-config-persist';
 import { DEFAULT_MIC_LATENCY_COMPENSATION_SEC } from '@/features/playback/lib/pitch/constants';
 import type { ScoreBreakdown } from '@/features/playback/lib/pitch/rhythm';
-import type { PitchSeries } from '@/features/playback/lib/pitch/state';
+import type { PitchSeriesSource } from '@/features/playback/lib/pitch/series-store';
 import { t } from '@/i18n';
 import { defaultPlayerColor, type PlayerColor } from '@/shared/player-colors';
 import type { AppConfig } from '@/types/AppConfig';
@@ -39,7 +39,8 @@ export type PlaybackPlayerMicState = {
   micName: string;
   liveScores: ScoreBreakdown | null;
   scores: ScoreBreakdown;
-  series: PitchSeries;
+  /** Live pitch series; subscribe to it instead of reading it during render. */
+  pitchSeries: PitchSeriesSource;
   micCaptureActive: boolean;
   micPitchActive: boolean;
   micReady: boolean;
@@ -56,7 +57,8 @@ export type PlaybackMicState = {
   micName: string;
   liveScores: ScoreBreakdown | null;
   scores: ScoreBreakdown;
-  series: PitchSeries;
+  /** Live pitch series; subscribe to it instead of reading it during render. */
+  pitchSeries: PitchSeriesSource;
   micCaptureActive: boolean;
   micPitchActive: boolean;
   micReady: boolean;
@@ -204,13 +206,13 @@ function usePlayerMic({
     options: captureOptions,
   });
   const {
-    latestPitch,
+    latestPitchRef,
     active: micPitchActive,
     error: micPitchError,
   } = useMicPitch(player.id, shouldTrackPitch);
   const { series, scores } = usePitchScoring(
     { ...source, isReady: source.isReady && player.present },
-    latestPitch,
+    latestPitchRef,
     latencySec,
   );
   const micReady = micCaptureActive && micPitchActive;
@@ -220,7 +222,7 @@ function usePlayerMic({
     micName: '',
     liveScores: micReady ? scores : null,
     scores,
-    series,
+    pitchSeries: series,
     micCaptureActive,
     micPitchActive,
     micReady,
@@ -238,12 +240,47 @@ function namePlayer(player: InternalPlayerMicState, devices: readonly MicDevice[
     micName: device?.label ?? player.microphoneId ?? t('settings.microphone.default'),
     liveScores: player.liveScores,
     scores: player.scores,
-    series: player.series,
+    pitchSeries: player.pitchSeries,
     micCaptureActive: player.micCaptureActive,
     micPitchActive: player.micPitchActive,
     micReady: player.micReady,
     error: player.error,
   } satisfies PlaybackPlayerMicState;
+}
+
+const PLAYER_FIELDS = [
+  'id',
+  'profile',
+  'microphoneId',
+  'color',
+  'micName',
+  'liveScores',
+  'scores',
+  'pitchSeries',
+  'micCaptureActive',
+  'micPitchActive',
+  'micReady',
+  'error',
+] as const satisfies readonly (keyof PlaybackPlayerMicState)[];
+
+function samePlayers(a: PlaybackPlayerMicState[], b: PlaybackPlayerMicState[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((player, index) => PLAYER_FIELDS.every((key) => Object.is(player[key], b[index][key])))
+  );
+}
+
+/**
+ * Keeps the previous players array while every field is unchanged, so the
+ * state context value (and every HUD consumer) only changes with real state.
+ */
+function useStablePlayers(players: PlaybackPlayerMicState[]): PlaybackPlayerMicState[] {
+  const [stable, setStable] = useState(players);
+  if (samePlayers(stable, players)) {
+    return stable;
+  }
+  setStable(players);
+  return players;
 }
 
 function errorPrefix(multiplayer: boolean, index: number): string {
@@ -274,7 +311,7 @@ function micState(input: MicStateInput): PlaybackMicState {
       micName: primary.micName,
       liveScores: primary.liveScores,
       scores: primary.scores,
-      series: primary.series,
+      pitchSeries: primary.pitchSeries,
       micCaptureActive: primary.micCaptureActive,
       micPitchActive: primary.micPitchActive,
       micReady: primary.micReady,
@@ -290,7 +327,7 @@ function micState(input: MicStateInput): PlaybackMicState {
     micName: primary.micName,
     liveScores: primary.liveScores,
     scores: primary.scores,
-    series: primary.series,
+    pitchSeries: primary.pitchSeries,
     micCaptureActive: primary.micCaptureActive,
     micPitchActive: primary.micPitchActive,
     micReady: primary.micReady,
@@ -344,9 +381,11 @@ export function PlaybackMicProvider({
   const slotTwo = usePlayerMic(playerInput(1));
   const slotThree = usePlayerMic(playerInput(2));
   const slotFour = usePlayerMic(playerInput(3));
-  const namedPlayers = [slotOne, slotTwo, slotThree, slotFour]
-    .filter((player) => player.present)
-    .map((player) => namePlayer(player, micDevices));
+  const namedPlayers = useStablePlayers(
+    [slotOne, slotTwo, slotThree, slotFour]
+      .filter((player) => player.present)
+      .map((player) => namePlayer(player, micDevices)),
+  );
   const primary = namedPlayers[0];
   const reactiveRef = useMicReactive([
     { captureId: slotOne.id, enabled: slotOne.micReady },

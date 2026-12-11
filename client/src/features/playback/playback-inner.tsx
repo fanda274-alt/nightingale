@@ -241,7 +241,7 @@ function PlaybackLayout({
         scoring={scoring}
       />
       {scoring && !isPitchGuideTheme(theme) && (
-        <PitchGraph series={mic.series} position={hudPosition} scale={pitchGraphScale} />
+        <PitchGraph position={hudPosition} scale={pitchGraphScale} />
       )}
       <LyricsDisplay
         segments={segments}

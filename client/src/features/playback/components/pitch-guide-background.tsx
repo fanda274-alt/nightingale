@@ -60,23 +60,25 @@ export function PitchGuideBackground({
   reactiveRef,
 }: PitchGuideBackgroundProps) {
   const { ready } = useBackgroundLifecycle();
-  const { multiplayer, players, series } = usePlaybackMicState();
+  const { multiplayer, players, pitchSeries } = usePlaybackMicState();
   const lanesCanvasRef = useRef<HTMLCanvasElement>(null);
   const guideCanvasRef = useRef<HTMLCanvasElement>(null);
   const frameRef = useRef<PitchGuideFrame | null>(null);
   const needsDrawRef = useRef(true);
   const { width, height } = useWindowSize();
-  const guideTrack = useMemo(
-    () => buildPitchGuideTrack(series.referenceTrack),
-    [series.referenceTrack],
+  // The series itself changes every audio tick and is read in the frame
+  // effect below; only its reference track (set once per song) renders.
+  const [referenceTrack, setReferenceTrack] = useState(
+    () => pitchSeries.getSnapshot().referenceTrack,
   );
-  const guidePlayers = useMemo<PitchGuidePlayer[]>(
+  const guideTrack = useMemo(() => buildPitchGuideTrack(referenceTrack), [referenceTrack]);
+  const guidePlayers = useMemo(
     () =>
       multiplayer
         ? players
             .filter((player) => player.micReady)
             .map((player) => ({
-              series: player.series,
+              pitchSeries: player.pitchSeries,
               color: playerColorOption(player.color).rgb,
             }))
         : [],
@@ -91,17 +93,33 @@ export function PitchGuideBackground({
   }, [guideTrack, height, width]);
 
   useEffect(() => {
-    frameRef.current = {
-      width,
-      height,
-      track: guideTrack,
-      series,
-      players: guidePlayers,
-      isPlaying,
-      capturedAt: performance.now(),
+    const capture = () => {
+      const series = pitchSeries.getSnapshot();
+      setReferenceTrack(series.referenceTrack);
+      frameRef.current = {
+        width,
+        height,
+        track: guideTrack,
+        series,
+        players: guidePlayers.map((player) => ({
+          series: player.pitchSeries.getSnapshot(),
+          color: player.color,
+        })),
+        isPlaying,
+        capturedAt: performance.now(),
+      };
+      needsDrawRef.current = true;
     };
-    needsDrawRef.current = true;
-  }, [guidePlayers, guideTrack, height, isPlaying, series, width]);
+
+    capture();
+    const sources = new Set([pitchSeries, ...guidePlayers.map((player) => player.pitchSeries)]);
+    const unsubscribers = [...sources].map((source) => source.subscribe(capture));
+    return () => {
+      for (const unsubscribe of unsubscribers) {
+        unsubscribe();
+      }
+    };
+  }, [guidePlayers, guideTrack, height, isPlaying, pitchSeries, width]);
 
   useEffect(() => {
     let animationFrame = 0;
