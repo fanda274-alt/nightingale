@@ -73,9 +73,22 @@ pub(crate) fn transcript_source_to_db(t: Option<TranscriptSource>) -> Option<Str
 }
 
 fn deserialize_songs(payloads: Vec<String>) -> Result<Vec<Song>, NightingaleError> {
+    Ok(deserialize_songs_lossy(payloads))
+}
+
+/// One row whose payload no longer parses (a corrupt page after a power cut,
+/// or a row written by a newer version) used to fail the whole load, and the
+/// callers' `unwrap_or_default` then showed an empty library. Skip such rows.
+pub(super) fn deserialize_songs_lossy(payloads: Vec<String>) -> Vec<Song> {
     payloads
         .into_iter()
-        .map(|payload| Ok(serde_json::from_str(&payload)?))
+        .filter_map(|payload| match serde_json::from_str::<Song>(&payload) {
+            Ok(song) => Some(song),
+            Err(error) => {
+                tracing::warn!("[library_db] skipping unreadable song row: {error}");
+                None
+            }
+        })
         .collect()
 }
 
@@ -321,10 +334,22 @@ pub(crate) fn load_songs_by_hashes(file_hashes: &[String]) -> Result<Vec<Song>, 
         return Ok(Vec::new());
     }
     with_conn(|conn| {
-        let payloads = songs::table
-            .filter(songs::file_hash.eq_any(file_hashes))
-            .select(songs::payload)
-            .load::<String>(conn)?;
+        // Chunked: exporting a whole large library passed more hashes than
+        // SQLite's bound-parameter limit and failed outright.
+        let mut seen = HashSet::new();
+        let unique: Vec<&String> = file_hashes
+            .iter()
+            .filter(|hash| seen.insert(hash.as_str()))
+            .collect();
+        let mut payloads = Vec::new();
+        for chunk in unique.chunks(DELETE_CHUNK) {
+            payloads.extend(
+                songs::table
+                    .filter(songs::file_hash.eq_any(chunk))
+                    .select(songs::payload)
+                    .load::<String>(conn)?,
+            );
+        }
         deserialize_songs(payloads)
     })
 }
@@ -495,6 +520,20 @@ mod tests {
     use diesel::connection::SimpleConnection;
 
     use super::*;
+
+    #[test]
+    fn one_unreadable_row_does_not_hide_the_library() {
+        let valid = r#"{"path":"/usb/a.mp3","file_hash":"a","title":"A","artist":"",
+            "album":"","duration_secs":1.0,"album_art_path":null,"is_analyzed":false,
+            "language":null,"is_video":false}"#;
+        let songs = deserialize_songs_lossy(vec![
+            valid.to_string(),
+            "{\"path\":".to_string(),
+            valid.replace("\"a\"", "\"b\""),
+        ]);
+        let hashes: Vec<_> = songs.iter().map(|song| song.file_hash.as_str()).collect();
+        assert_eq!(hashes, ["a", "b"]);
+    }
 
     #[test]
     fn prune_handles_more_paths_than_sqlite_variables() {
