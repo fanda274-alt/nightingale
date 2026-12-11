@@ -208,6 +208,19 @@ class DetectionParsingTest(unittest.TestCase):
             self.assertEqual(os.environ["MKL_NUM_THREADS"], "4")
 
 
+class ProcessMemoryTest(unittest.TestCase):
+    def test_proc_status_parsing(self):
+        text = "Name:\tpython\nVmHWM:\t 3145728 kB\nVmRSS:\t  1048576 kB\n"
+        self.assertEqual(resources._process_memory_proc_status(text),
+                         {"rss": 1024, "peak_rss": 3072})
+
+    def test_this_process(self):
+        mem = resources.process_memory()
+        if os.name == "nt" or os.path.exists("/proc/self/status"):
+            self.assertGreater(mem["rss"], 0)
+            self.assertGreaterEqual(mem["peak_rss"], mem["rss"])
+
+
 class MemoryErrorTest(unittest.TestCase):
     def test_recognises_backends(self):
         for err in (

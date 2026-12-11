@@ -445,11 +445,78 @@ def lower_process_priority() -> bool:
     try:
         import ctypes
 
+        from ctypes import wintypes
+
         below_normal = 0x00004000
-        kernel32 = ctypes.windll.kernel32
-        return bool(kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), below_normal))
+        current_process = wintypes.HANDLE(-1)  # GetCurrentProcess()'s pseudo handle
+        return bool(ctypes.windll.kernel32.SetPriorityClass(current_process, below_normal))
     except Exception:
         return False
+
+
+# ─── Process memory (for the logs) ───────────────────────────────────
+
+
+def _process_memory_windows() -> dict:
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
+    counters = PROCESS_MEMORY_COUNTERS()
+    counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+    psapi = ctypes.WinDLL("psapi")
+    process = wintypes.HANDLE(-1)  # GetCurrentProcess()'s pseudo handle, pointer-sized
+    if not psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+        return {}
+    mib = 1024 * 1024
+    return {
+        "rss": counters.WorkingSetSize // mib,
+        "peak_rss": counters.PeakWorkingSetSize // mib,
+        # Private commit: what "paging file is too small" errors run out of.
+        "commit": counters.PagefileUsage // mib,
+        "peak_commit": counters.PeakPagefileUsage // mib,
+    }
+
+
+def _process_memory_proc_status(text: str) -> dict:
+    out = {}
+    for key, name in (("VmRSS", "rss"), ("VmHWM", "peak_rss")):
+        for line in text.splitlines():
+            if line.startswith(key + ":"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    out[name] = int(parts[1]) // 1024
+    return out
+
+
+def process_memory() -> dict:
+    """This process's current and peak memory in MiB (empty if unknown).
+
+    Peaks are since the process started, so the step between two log lines
+    where ``peak_*`` grows is the stage that set the high-water mark.
+    """
+    try:
+        if os.name == "nt":
+            return _process_memory_windows()
+        if os.path.exists("/proc/self/status"):
+            with open("/proc/self/status", encoding="ascii", errors="ignore") as f:
+                return _process_memory_proc_status(f.read())
+    except Exception:
+        pass
+    return {}
 
 
 # ─── Out-of-memory detection ─────────────────────────────────────────

@@ -56,6 +56,14 @@ def vram_snapshot() -> dict:
 def log_vram(tag: str) -> None:
     snap = vram_snapshot()
     if not snap:
+        # CPU-only: log this process's RAM instead, so the stage that sets
+        # the peak on a low-memory PC can be read from the analyzer log.
+        import resources
+
+        mem = resources.process_memory()
+        if mem:
+            parts = [f"{key}={value}MiB" for key, value in mem.items()]
+            print(f"[nightingale:LOG] [ram:{tag}] " + " ".join(parts), flush=True)
         return
     parts = [f"{key}={value}MiB" for key, value in snap.items()]
     print(f"[nightingale:LOG] [vram:{tag}] " + " ".join(parts), flush=True)
