@@ -208,6 +208,26 @@ class ProcessMemoryTest(unittest.TestCase):
             self.assertGreaterEqual(mem["peak_rss"], mem["rss"])
 
 
+class LowerPriorityTest(unittest.TestCase):
+    def _lower(self, current_class):
+        kernel32 = mock.Mock()
+        kernel32.GetPriorityClass.return_value = current_class
+        kernel32.SetPriorityClass.return_value = 1
+        windll = types.SimpleNamespace(kernel32=kernel32)
+        with mock.patch.object(resources.os, "name", "nt"), \
+                mock.patch("ctypes.windll", windll, create=True):
+            self.assertTrue(resources.lower_process_priority())
+        return kernel32
+
+    def test_normal_priority_is_lowered_to_below_normal(self):
+        kernel32 = self._lower(0x20)
+        self.assertEqual(kernel32.SetPriorityClass.call_args.args[1], 0x4000)
+
+    def test_idle_set_by_the_app_is_kept(self):
+        kernel32 = self._lower(0x40)
+        kernel32.SetPriorityClass.assert_not_called()
+
+
 class MemoryErrorTest(unittest.TestCase):
     def test_recognises_backends(self):
         for err in (

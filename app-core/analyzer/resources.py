@@ -482,9 +482,15 @@ def lower_process_priority() -> bool:
 
         from ctypes import wintypes
 
+        idle = 0x00000040
         below_normal = 0x00004000
+        kernel32 = ctypes.windll.kernel32
         current_process = wintypes.HANDLE(-1)  # GetCurrentProcess()'s pseudo handle
-        return bool(ctypes.windll.kernel32.SetPriorityClass(current_process, below_normal))
+        # The app drops its analyzer to idle while a song plays (process_tree.rs);
+        # raising it back to below normal here would compete with playback.
+        if kernel32.GetPriorityClass(current_process) == idle:
+            return True
+        return bool(kernel32.SetPriorityClass(current_process, below_normal))
     except Exception:
         return False
 
