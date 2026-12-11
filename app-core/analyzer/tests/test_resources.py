@@ -531,6 +531,38 @@ class ServerRetryTest(unittest.TestCase):
         self.assertIn("boom", final["msg"])
         self.assertEqual(payload(ValueError("bad lyrics"))["kind"], "generic")
 
+    def test_no_internet_for_a_model_gets_a_readable_line(self):
+        def payload(err):
+            return self.server._error_payload(err, "cpu", "Traceback ...\nboom")
+
+        class LocalEntryNotFoundError(OSError):
+            """huggingface_hub's error for a model that is not downloaded yet."""
+
+        class ConnectTimeout(OSError):
+            pass
+
+        def raised_from(cause):
+            try:
+                try:
+                    raise cause
+                except Exception as inner:
+                    raise RuntimeError("model load failed") from inner
+            except RuntimeError as outer:
+                return outer
+
+        for err in (LocalEntryNotFoundError("cannot find the requested files in the local cache"),
+                    raised_from(ConnectTimeout("huggingface.co timed out")),
+                    ConnectionResetError(10054, "reset")):
+            sent = payload(err)
+            self.assertEqual(sent["kind"], "generic")
+            self.assertTrue(sent["msg"].startswith(self.server.NETWORK_ERROR_MESSAGE), err)
+            self.assertIn("boom", sent["msg"])
+            # One "English / 한국어" line, as the app splits it.
+            first = sent["msg"].split("\n\n")[0]
+            self.assertEqual(len(first.split(" / ")), 2)
+        self.assertEqual(payload(ValueError("bad lyrics"))["msg"], "Traceback ...\nboom")
+        self.assertEqual(payload(FileNotFoundError("song.mp3"))["msg"], "Traceback ...\nboom")
+
     def test_other_errors_are_not_retried(self):
         calls = []
 
