@@ -33,6 +33,10 @@ export const useInitialLyrics = (fileHash: string | null) =>
     queryFn: () => fetchInitialLyrics(requireFileHash(fileHash)),
     enabled: fileHash !== null,
     staleTime: Infinity,
+    // Read again each time the editor opens: an analysis that ran since
+    // ("refetch lyrics", a new language, the first analysis) replaced the
+    // lyrics, and saving the old text from the cache would realign with it.
+    cacheTime: 0,
   });
 
 export const useLrclibCandidates = (fileHash: string | null) =>
