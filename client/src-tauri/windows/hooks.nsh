@@ -23,6 +23,16 @@
     ReadRegDWORD $R0 HKLM "SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" "Installed"
     ReadRegDWORD $R1 HKLM "SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" "Minor"
     SetRegView lastused
+    ; Some systems record the x64 runtime only under WOW6432Node (the
+    ; 32-bit view); without looking there too, every install would run the
+    ; redistributable again and ask for administrator rights.
+    ${If} $R0 != 1
+    ${OrIf} $R1 < 40
+      SetRegView 32
+      ReadRegDWORD $R0 HKLM "SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" "Installed"
+      ReadRegDWORD $R1 HKLM "SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" "Minor"
+      SetRegView lastused
+    ${EndIf}
     ${If} $R0 != 1
     ${OrIf} $R1 < 40
       DetailPrint "Installing the Microsoft Visual C++ runtime..."

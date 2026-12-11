@@ -86,14 +86,22 @@ pub fn set_playback_active(active: bool) {
 /// priority on Windows, niceness 10 on Unix. The processes it starts inherit
 /// the priority. On Windows this replaces the command's creation flags, and
 /// keeps the hidden window `silent_command` asks for.
+///
+/// On Windows the process also starts suspended, and only
+/// [`ChildTree::attach`] lets it run, so every spawn of such a command must
+/// be attached. A venv's `python.exe` is a launcher that starts the real
+/// interpreter as a child of its own; suspended, the launcher cannot start it
+/// before it is in the job, so the real interpreter (and what it starts)
+/// always ends up in the job too, with its kill-on-close and the idle
+/// priority during playback.
 pub(crate) fn run_in_background(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::{
-            BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
+            BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED,
         };
-        command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_SUSPENDED);
     }
     #[cfg(unix)]
     {
@@ -133,8 +141,9 @@ pub(crate) struct ChildTree {
 
 impl ChildTree {
     /// Puts `child` (and what it starts from now on) in a job of its own,
-    /// at the background priority playback currently allows. Call it right
-    /// after spawning.
+    /// at the background priority playback currently allows, and then lets
+    /// it run (a child of [`run_in_background`] starts suspended on
+    /// Windows). Call it right after spawning.
     #[cfg_attr(not(windows), allow(unused_variables))]
     pub(crate) fn attach(child: &Child) -> Self {
         #[cfg(windows)]
@@ -159,6 +168,15 @@ impl ChildTree {
                 tree.apply(BackgroundPriority::Idle);
             }
             trees.push(std::sync::Arc::downgrade(&tree));
+            drop(trees);
+            if let Err(error) = windows::resume(child) {
+                // A process that cannot start would only hang; ending it lets
+                // the caller see it exit.
+                tracing::warn!("[process] could not resume process {}: {error}", child.id());
+                if !tree.job.as_ref().is_some_and(windows::Job::terminate) {
+                    windows::terminate(child);
+                }
+            }
             Self { tree }
         }
         #[cfg(not(windows))]
@@ -193,7 +211,12 @@ mod windows {
     use std::process::Child;
     use std::sync::{Mutex, MutexGuard, Weak};
 
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, GetLastError, HANDLE};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_MORE_DATA, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
@@ -201,8 +224,9 @@ mod windows {
         TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::{
-        BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, OpenProcess, PROCESS_SET_INFORMATION,
-        SetPriorityClass,
+        BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, OpenProcess, OpenThread,
+        PROCESS_SET_INFORMATION, ResumeThread, SetPriorityClass, THREAD_SUSPEND_RESUME,
+        TerminateProcess,
     };
 
     use super::BackgroundPriority;
@@ -264,6 +288,68 @@ mod windows {
             CloseHandle(process);
         }
         result
+    }
+
+    /// Lets a process created suspended run: resumes its threads (a new
+    /// process has just its first one). Resuming a thread that is not
+    /// suspended does nothing, so this is safe on any process.
+    pub(super) fn resume(child: &Child) -> std::io::Result<()> {
+        let pid = child.id();
+        // SAFETY: plain call; the result is checked below.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..THREADENTRY32::default()
+        };
+        let mut resumed = 0;
+        let mut last_error = None;
+        // SAFETY: `snapshot` is valid and `entry` is a THREADENTRY32 with
+        // its size set, as the call requires.
+        let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
+        while more {
+            // `child` is borrowed, so its process (and its id) stays alive.
+            if entry.th32OwnerProcessID == pid {
+                // SAFETY: plain call; a null handle is checked below.
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+                if thread.is_null() {
+                    last_error = Some(std::io::Error::last_os_error());
+                } else {
+                    // SAFETY: `thread` is a valid handle opened above.
+                    if unsafe { ResumeThread(thread) } == u32::MAX {
+                        last_error = Some(std::io::Error::last_os_error());
+                    } else {
+                        resumed += 1;
+                    }
+                    // SAFETY: owned here and closed once.
+                    unsafe {
+                        CloseHandle(thread);
+                    }
+                }
+            }
+            // SAFETY: as for `Thread32First`.
+            more = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
+        }
+        // SAFETY: owned here and closed once.
+        unsafe {
+            CloseHandle(snapshot);
+        }
+        if resumed > 0 {
+            Ok(())
+        } else {
+            Err(last_error
+                .unwrap_or_else(|| std::io::Error::other("no thread of the process found")))
+        }
+    }
+
+    /// Ends `child` alone, for when it has no job to end it with.
+    pub(super) fn terminate(child: &Child) {
+        // SAFETY: `child` is borrowed, so its process handle is valid.
+        unsafe {
+            TerminateProcess(child.as_raw_handle(), 1);
+        }
     }
 
     /// `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for more than one id:
