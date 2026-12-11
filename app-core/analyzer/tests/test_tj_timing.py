@@ -260,6 +260,48 @@ class SyncTest(unittest.TestCase):
             self.assertLess(max(errs), 0.12, f"{name}: map errors {np.round(errs, 2)}")
 
 
+def _warped_chroma(n, seed=0, cut=None):
+    """Chroma of a made-up song (n frames) and of a version 2 % slower with
+    a short silent lead-in; ``cut`` = (start, length) frames dropped from it."""
+    rng = np.random.default_rng(seed)
+    bars = rng.random((n // 20 + 2, 12)).astype(np.float32) ** 3
+    X = np.repeat(bars, 20, axis=0)[:n] + 0.05 * rng.random((n, 12)).astype(np.float32)
+    src = np.arange(int(n * 1.02)) / 1.02
+    Y = X[np.clip(src.astype(int), 0, n - 1)] + 0.05 * rng.random((len(src), 12)).astype(np.float32)
+    Y = np.concatenate([np.zeros((30, 12), np.float32), Y])
+    if cut:
+        Y = np.concatenate([Y[:cut[0]], Y[cut[0] + cut[1]:]])
+    X /= np.linalg.norm(X, axis=1, keepdims=True)
+    norm = np.linalg.norm(Y, axis=1, keepdims=True)
+    Y = np.where(norm > 0, Y / np.maximum(norm, 1e-9), 0).astype(np.float32)
+    return X, Y
+
+
+class SyncPathTest(unittest.TestCase):
+    def test_banded_path_matches_full_dtw(self):
+        for cut in (None, (900, 60)):
+            X, Y = _warped_chroma(1500, seed=3, cut=cut)
+            full = T.dtw_path(T._chroma_cost(X, Y).astype(np.float64))
+            np.testing.assert_array_equal(T.sync_path(X, Y), full)
+
+    def test_memory_stays_bounded_for_ten_minute_songs(self):
+        import tracemalloc
+
+        X, Y = _warped_chroma(6000, seed=4)  # 10 min at 0.1 s per frame
+        tracemalloc.start()
+        try:
+            base = tracemalloc.get_traced_memory()[0]
+            path = T.sync_path(X, Y)
+            peak = tracemalloc.get_traced_memory()[1] - base
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 150e6, f"peak {peak / 1e6:.0f} MB")
+        # The path still follows the warp: frame i of X sits at 30 + 1.02 i of Y.
+        i = np.arange(100, 6000, 50)
+        got = np.array([path[path[:, 0] == k, 1].mean() for k in i])
+        self.assertLess(float(np.max(np.abs(got - (30 + 1.02 * i)))), 3.0)
+
+
 class _Map:
     tempo = 1.0
 

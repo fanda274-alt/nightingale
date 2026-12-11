@@ -972,7 +972,7 @@ def chroma(audio: np.ndarray, sr: int = SYNC_SR, hop_s: float = SYNC_HOP) -> np.
     proj[np.arange(len(pc)), pc] = 1.0
     window = np.hanning(SYNC_WIN).astype(np.float32)
     out = np.zeros((n, 12), dtype=np.float32)
-    step = 512
+    step = 128  # frames per FFT batch: about 15 MB of scratch whatever the song length
     for s0 in range(0, n, step):
         idx = np.arange(s0, min(n, s0 + step))
         frames = np.stack([audio[i * hop:i * hop + SYNC_WIN] for i in idx])
@@ -1027,6 +1027,128 @@ def dtw_path(cost: np.ndarray) -> np.ndarray:
     return np.array(path, dtype=np.int64)
 
 
+SYNC_COARSE = 10  # chroma frames pooled into one for the first, coarse alignment (1 s)
+MAX_COARSE_CELLS = 1_500_000  # the coarse pass pools more frames for very long songs
+SYNC_BAND_S = 10.0  # the fine path is searched this far (s) either side of the coarse one
+
+
+def _pool_chroma(X: np.ndarray, f: int) -> np.ndarray:
+    """Mean of every ``f`` frames, unit length again (silent stays zero)."""
+    n = len(X)
+    pad = (-n) % f
+    if pad:
+        X = np.concatenate([X, np.zeros((pad, X.shape[1]), dtype=X.dtype)])
+    P = X.reshape(-1, f, X.shape[1]).mean(axis=1)
+    norm = np.linalg.norm(P, axis=1, keepdims=True)
+    P = P / np.maximum(norm, 1e-9)
+    P[norm[:, 0] < 1e-6] = 0.0
+    return P.astype(np.float32)
+
+
+def _chroma_cost(X: np.ndarray, Y: np.ndarray) -> np.ndarray:
+    """1 - cosine, with 0.5 wherever either side is silent."""
+    cost = 1.0 - X @ Y.T
+    cost[~X.any(axis=1), :] = 0.5
+    cost[:, ~Y.any(axis=1)] = 0.5
+    return cost
+
+
+def _band_from_path(path: np.ndarray, f: int, n: int, m: int, radius: int) -> tuple[np.ndarray, np.ndarray]:
+    """Per fine row ``i``, the columns ``[lo[i], hi[i])`` within ``radius`` frames of a coarse path."""
+    nc = int(path[:, 0].max()) + 1
+    jmin = np.full(nc, np.iinfo(np.int64).max, dtype=np.int64)
+    jmax = np.full(nc, -1, dtype=np.int64)
+    np.minimum.at(jmin, path[:, 0], path[:, 1])
+    np.maximum.at(jmax, path[:, 0], path[:, 1])
+    rows = np.arange(n) // f
+    lo = np.clip(jmin[rows] * f - radius, 0, m)
+    hi = np.clip((jmax[rows] + 1) * f + radius, 0, m)
+    lo[0] = 0
+    hi[-1] = m
+    lo = np.maximum.accumulate(lo)
+    hi = np.maximum.accumulate(hi)
+    # every row must reach the one before it, or no path could pass
+    lo[1:] = np.minimum(lo[1:], hi[:-1])
+    return lo, hi
+
+
+def dtw_path_banded(X: np.ndarray, Y: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    """``dtw_path`` of the chroma cost between ``X`` and ``Y``, only inside a band.
+
+    Row ``i`` keeps the columns ``[lo[i], hi[i])``; cells outside cost infinity.
+    Memory grows with the band's area, not with both lengths.
+    """
+    n, m = len(X), len(Y)
+    silent_x = ~X.any(axis=1)
+    silent_y = ~Y.any(axis=1)
+    width = hi - lo
+    off = np.concatenate(([0], np.cumsum(width)))
+    D = np.empty(int(off[-1]), dtype=np.float64)
+    inf = np.inf
+    for i in range(n):
+        l, h = int(lo[i]), int(hi[i])
+        if silent_x[i]:
+            c = np.full(h - l, 0.5)
+        else:
+            c = 1.0 - (Y[l:h] @ X[i]).astype(np.float64)
+            c[silent_y[l:h]] = 0.5
+        S = np.cumsum(c)
+        if i == 0:
+            D[off[0]:off[1]] = S
+            continue
+        pl, ph = int(lo[i - 1]), int(hi[i - 1])
+        prev = D[off[i - 1]:off[i]]
+        ext = np.full(h - l + 1, inf)  # previous row at columns l-1 .. h-1
+        a0, a1 = max(pl, l - 1), min(ph, h)
+        if a1 > a0:
+            ext[a0 - (l - 1):a1 - (l - 1)] = prev[a0 - pl:a1 - pl]
+        a = np.minimum(ext[1:], ext[:-1])
+        S_prev = np.concatenate(([0.0], S[:-1]))
+        D[off[i]:off[i + 1]] = S + np.minimum.accumulate(a - S_prev)
+
+    def at(i: int, j: int) -> float:
+        if lo[i] <= j < hi[i]:
+            return float(D[off[i] + j - lo[i]])
+        return inf
+
+    i, j = n - 1, m - 1
+    path = [(i, j)]
+    while i > 0 or j > 0:
+        if i == 0:
+            j -= 1
+        elif j == 0:
+            i -= 1
+        else:
+            choices = (at(i - 1, j - 1), at(i - 1, j), at(i, j - 1))
+            k = int(np.argmin(choices))
+            if k == 0:
+                i, j = i - 1, j - 1
+            elif k == 1:
+                i -= 1
+            else:
+                j -= 1
+        path.append((i, j))
+    path.reverse()
+    return np.array(path, dtype=np.int64)
+
+
+def sync_path(X: np.ndarray, Y: np.ndarray) -> np.ndarray:
+    """DTW path between two chroma sequences in bounded memory.
+
+    A coarse pass over 1 s means of the chroma finds the overall alignment
+    (the full cost matrix is small there); the fine pass then only looks
+    ``SYNC_BAND_S`` either side of it. A 10-minute song against a 10-minute
+    video needs a few tens of MB instead of about 0.7 GB.
+    """
+    n, m = len(X), len(Y)
+    f = max(SYNC_COARSE, int(math.ceil(math.sqrt(n * m / MAX_COARSE_CELLS))))
+    if n <= 2 * f or m <= 2 * f:
+        return dtw_path(_chroma_cost(X, Y).astype(np.float64))
+    coarse = dtw_path(_chroma_cost(_pool_chroma(X, f), _pool_chroma(Y, f)).astype(np.float64))
+    lo, hi = _band_from_path(coarse, f, n, m, int(round(SYNC_BAND_S / SYNC_HOP)))
+    return dtw_path_banded(X, Y, lo, hi)
+
+
 @dataclass
 class SyncMap:
     knots_tj: np.ndarray
@@ -1055,23 +1177,23 @@ def sync_map(tj_audio: np.ndarray, orig_audio: np.ndarray, sr: int = SYNC_SR,
         shift = 0
     if shift:
         X = np.roll(X, shift, axis=1)
-    cost = 1.0 - X @ Y.T
     silent_x = ~X.any(axis=1)
     silent_y = ~Y.any(axis=1)
-    cost[silent_x, :] = 0.5
-    cost[:, silent_y] = 0.5
-    path = dtw_path(cost.astype(np.float64))
+    path = sync_path(X, Y)
     pi, pj = path[:, 0], path[:, 1]
     tt, to = pi * SYNC_HOP, pj * SYNC_HOP
+    path_cost = 1.0 - np.einsum("ij,ij->i", X[pi], Y[pj])
+    path_cost[silent_x[pi] | silent_y[pj]] = 0.5
 
     lo, hi = (region if region else (0.0, len(X) * SYNC_HOP))
     in_region = (tt >= lo) & (tt <= hi)
-    mean_cost = float(cost[pi[in_region], pj[in_region]].mean()) if in_region.any() else 1.0
+    mean_cost = float(path_cost[in_region].mean()) if in_region.any() else 1.0
     # DTW always finds some cheap path; compare it with how far apart the two
     # soundtracks are on average, which unrelated music also has to beat.
     rows = np.unique(pi[in_region]) if in_region.any() else np.arange(len(X))
     sound_x = rows[~silent_x[rows]]
-    typical = float(np.median(cost[np.ix_(sound_x[::5], np.nonzero(~silent_y)[0][::5])])) if sound_x.size else 1.0
+    typical = (float(np.median(1.0 - X[sound_x[::5]] @ Y[np.nonzero(~silent_y)[0][::5]].T))
+               if sound_x.size else 1.0)
     contrast = mean_cost / max(1e-6, typical)
 
     # Local straight-line fits over +-8 s give the overall tempo (and a
