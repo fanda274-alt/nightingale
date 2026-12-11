@@ -229,23 +229,54 @@ const LoadStep = ({ action, percent }: LoadStepProps) => (
 
 type ErrorStepProps = {
   error: string;
+  onRetry: () => void;
 };
 
-const ErrorStep = ({ error }: ErrorStepProps) => (
-  <>
-    <AlertDialogHeader className="min-w-0 w-full">
-      <AlertDialogTitle>{t('setup.somethingWentWrong')}</AlertDialogTitle>
-      <AlertDialogDescription className="max-h-[50svh] min-w-0 w-full overflow-y-auto text-left">
-        <code className="block whitespace-pre-wrap [overflow-wrap:anywhere]">{error}</code>
-      </AlertDialogDescription>
-    </AlertDialogHeader>
-    {EXIT_SUPPORTED && (
+type ErrorHintKey = Extract<TranslationKey, `setup.errorHint.${string}`>;
+
+// Setup errors come from ffmpeg/uv/pip in English; on the car PC the likely
+// causes are few, so name the cause and the next step in the user's language
+// above the raw log.
+const errorHints: Array<[RegExp, ErrorHintKey]> = [
+  [/Not enough disk space|os error 112|No space left/i, 'setup.errorHint.diskSpace'],
+  [
+    /vc_redist|Visual C\+\+|WinError 126|WinError 1114|DLL load failed/i,
+    'setup.errorHint.vcRuntime',
+  ],
+  [/os error 32|being used by another process/i, 'setup.errorHint.fileInUse'],
+  [
+    /Download failed|timed out|timeout|connection|dns error|failed to resolve|network|error sending request|os error 1005[0-9]|os error 11001|HTTP 5\d\d/i,
+    'setup.errorHint.network',
+  ],
+];
+
+const errorHint = (error: string): ErrorHintKey | undefined =>
+  errorHints.find(([pattern]) => pattern.test(error))?.[1];
+
+const ErrorStep = ({ error, onRetry }: ErrorStepProps) => {
+  const hint = errorHint(error);
+
+  return (
+    <>
+      <AlertDialogHeader className="min-w-0 w-full">
+        <AlertDialogTitle>{t('setup.somethingWentWrong')}</AlertDialogTitle>
+        {hint && <AlertDialogDescription className="text-left">{t(hint)}</AlertDialogDescription>}
+        <AlertDialogDescription className="text-left">
+          {t('setup.errorHint.retryKeepsProgress')}
+        </AlertDialogDescription>
+        <AlertDialogDescription className="max-h-[50svh] min-w-0 w-full overflow-y-auto text-left">
+          <code className="block whitespace-pre-wrap [overflow-wrap:anywhere]">{error}</code>
+        </AlertDialogDescription>
+      </AlertDialogHeader>
       <AlertDialogFooter>
-        <AlertDialogAction onClick={() => void exit()}>{t('setup.exit')}</AlertDialogAction>
+        {EXIT_SUPPORTED && (
+          <AlertDialogCancel onClick={() => void exit()}>{t('setup.exit')}</AlertDialogCancel>
+        )}
+        <AlertDialogAction onClick={onRetry}>{t('setup.retry')}</AlertDialogAction>
       </AlertDialogFooter>
-    )}
-  </>
-);
+    </>
+  );
+};
 
 type FinalStepProps = {
   onFinish: () => void;
@@ -346,6 +377,11 @@ export const Setup = () => {
     [cacheFolders, dataPathPinned, overrideFolder, separateCacheFolders],
   );
 
+  const retrySetup = useCallback(() => {
+    setSetupProgress({ step: 'clearvendor', percent: 0, action: '' });
+    void startSetup();
+  }, [startSetup]);
+
   const invalidatePostSetupState = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: CONFIG }),
@@ -409,12 +445,12 @@ export const Setup = () => {
           } else if (step === 'finish') {
             void invalidatePostSetupState();
             setShouldRunSetup(false);
-          } else if (step === 'error' && EXIT_SUPPORTED) {
-            void exit();
+          } else if (step === 'error') {
+            retrySetup();
           }
         }
       },
-      [invalidatePostSetupState, setShouldRunSetup, shouldRunSetup, startSetup, step],
+      [invalidatePostSetupState, retrySetup, setShouldRunSetup, shouldRunSetup, startSetup, step],
     ),
   );
 
@@ -461,7 +497,7 @@ export const Setup = () => {
           />
         );
       case 'error':
-        return <ErrorStep error={action} />;
+        return <ErrorStep error={action} onRetry={retrySetup} />;
     }
 
     step satisfies never;
@@ -479,6 +515,7 @@ export const Setup = () => {
     startSetup,
     dataPathPinned,
     invalidatePostSetupState,
+    retrySetup,
     setShouldRunSetup,
     setupProgress,
   ]);
