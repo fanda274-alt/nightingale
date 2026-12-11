@@ -2,6 +2,8 @@
 
 import torch
 
+import resources
+from chunked_emissions import maybe_chunk
 from gpu import hard_free_gpu, log_vram, reset_peak_stats, vram_snapshot, gpu_model
 
 _original_torch_load = torch.load
@@ -102,35 +104,27 @@ def load_whisper_model(model_name, device, compute_type, **kwargs):
                 flush=True,
             )
             device, compute_type = "cpu", "int8"
+    if device == "cpu" and "threads" not in kwargs:
+        threads = resources.whisper_threads()
+        if threads and _accepts_kwarg(whisperx.load_model, "threads"):
+            # whisperx defaults to 4 CTranslate2 threads regardless of the CPU.
+            kwargs["threads"] = threads
     return whisperx.load_model(model_name, device, compute_type=compute_type, **kwargs)
 
 
-_OOM_MARKERS = (
-    "out of memory",
-    "outofmemoryerror",
-    # torch's CPU allocator: "not enough memory" on Windows, "can't allocate
-    # memory" elsewhere; numpy: "unable to allocate"; C++ (ctranslate2, onnx).
-    "not enough memory",
-    "can't allocate memory",
-    "cannot allocate memory",
-    "unable to allocate",
-    "failed to allocate memory",
-    "bad_alloc",
-    "bad allocation",
-)
+def _accepts_kwarg(fn, name: str) -> bool:
+    try:
+        import inspect
+
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
 
 
 def is_oom(err):
-    """True when ``err`` (an exception or its message) means memory ran out.
-
-    Covers system RAM as well as GPU memory: on a CPU-only 8 GB PC running out
-    of RAM is the common case, and it raises ``MemoryError`` (whose message can
-    be empty) or allocator errors that never say "out of memory".
-    """
-    if isinstance(err, MemoryError):
-        return True
-    lower = str(err).lower()
-    return any(marker in lower for marker in _OOM_MARKERS)
+    """Out-of-memory from CUDA, the CPU allocators, onnxruntime or Windows."""
+    return resources.is_memory_error(err)
 
 
 def free_gpu():
@@ -157,6 +151,11 @@ def _run_align(raw_segments, audio, language, device, model_name=None, return_ch
             language_code=language, device=device, model_name=model_name,
         )
         held.append(align_model)
+        # On low-memory machines, bound the audio per forward pass: a
+        # whole-song segment otherwise needs several GB (chunked_emissions.py).
+        chunk_secs = resources.align_chunk_secs()
+        if device == "cpu" and chunk_secs:
+            align_model = maybe_chunk(align_model, metadata.get("type"), chunk_secs)
 
         if get_align_backend() == "ctc":
             try:
@@ -204,6 +203,22 @@ def align_with_fallback(
         if not is_oom(e):
             raise
         log_vram("oom:align_attempt1")
+    # (The exception and its frames, which may hold large tensors, are
+    # released here before retrying.)
+
+    if device == "cpu":
+        # Already on CPU: "falling back to CPU" would repeat the same pass.
+        # Retry once with smaller audio windows, then let the server's
+        # low-memory retry take over.
+        print("[nightingale:LOG] Alignment ran out of memory on CPU; retrying with smaller windows", flush=True)
+        if pre_align_cleanup:
+            try:
+                pre_align_cleanup()
+            except Exception:
+                pass
+        hard_free_gpu("align_cpu_oom")
+        with resources.smaller_align_chunks():
+            return _run_align(raw_segments, audio, language, device, model_name=model_name, return_chars=return_chars)
 
     if pre_align_cleanup:
         print(

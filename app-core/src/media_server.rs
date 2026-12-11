@@ -328,10 +328,15 @@ fn serve_file(request: Request, file_path: &Path) {
                 return;
             }
         };
-        let chunk_len = (end - start + 1) as usize;
-        let mut buf = vec![0u8; chunk_len];
-        let _ = file.seek(SeekFrom::Start(start));
-        if file.read_exact(&mut buf).is_err() {
+        // Stream the range from disk instead of buffering it: a `bytes=0-`
+        // request for a source video would otherwise copy the whole file into
+        // memory, which hurts on 8 GB machines while analysis is running.
+        let chunk_len = end - start + 1;
+        let Ok(data_length) = usize::try_from(chunk_len) else {
+            let _ = request.respond(with_cors(server_error("range length")));
+            return;
+        };
+        if file.seek(SeekFrom::Start(start)).is_err() {
             let _ = request.respond(with_cors(server_error("read range")));
             return;
         }
@@ -341,19 +346,24 @@ fn serve_file(request: Request, file_path: &Path) {
             let _ = request.respond(with_cors(server_error("content range")));
             return;
         };
-        let resp = Response::from_data(buf)
-            .with_status_code(StatusCode(206))
-            .with_header(content_type)
-            .with_header(accept_ranges)
-            .with_header(no_sniff)
-            .with_header(content_range);
+        let resp = Response::new(
+            StatusCode(206),
+            Vec::new(),
+            file.take(chunk_len),
+            Some(data_length),
+            None,
+        )
+        .with_header(content_type)
+        .with_header(accept_ranges)
+        .with_header(no_sniff)
+        .with_header(content_range);
         let _ = request.respond(with_cors(resp));
         return;
     }
 
-    match std::fs::read(file_path) {
-        Ok(data) => {
-            let resp = Response::from_data(data)
+    match std::fs::File::open(file_path) {
+        Ok(file) => {
+            let resp = Response::from_file(file)
                 .with_header(content_type)
                 .with_header(accept_ranges)
                 .with_header(no_sniff);

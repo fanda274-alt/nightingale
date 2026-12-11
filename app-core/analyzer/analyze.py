@@ -21,6 +21,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import resources
+resources.configure_thread_env()  # before torch is imported
 from whisper_compat import progress, detect_device, set_align_backend
 from audio import set_vocal_threshold_pct
 from pipeline import run_pipeline
@@ -73,16 +75,27 @@ def main():
     set_align_backend(args.align_backend)
     set_vocal_threshold_pct(args.vocal_threshold)
 
-    run_pipeline(
-        audio_path, output_dir, file_hash, device,
+    profile = resources.select_profile(
+        device,
         model_name=args.model,
         beam_size=args.beam_size,
         batch_size=args.batch_size,
         separator=args.separator,
-        engine=args.engine,
-        lyrics_path=args.lyrics,
-        language_override=args.language,
     )
+    resources.log(profile.describe())
+    resources.apply_torch_threads(profile.threads)
+
+    with resources.using_profile(profile):
+        run_pipeline(
+            audio_path, output_dir, file_hash, device,
+            model_name=profile.whisper_model,
+            beam_size=profile.beam_size,
+            batch_size=profile.batch_size,
+            separator=profile.separator,
+            engine=args.engine,
+            lyrics_path=args.lyrics,
+            language_override=args.language,
+        )
 
     progress(100, "DONE")
 

@@ -977,7 +977,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         return;
     }
 
-    let json_str = match serde_json::to_string(&cmd_json) {
+    let mut json_str = match serde_json::to_string(&cmd_json) {
         Ok(json) => json,
         Err(error) => {
             if !discard_cancelled_job(initial_hash, file_hash) {
@@ -1042,6 +1042,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                 if !retried {
                     retried = true;
                     info!("[analyzer] Respawning server and retrying with clean GPU");
+                    json_str = with_memory_retry(&mut cmd_json, json_str);
                     update_queue_status(file_hash, QueuedStatus::Analyzing(0));
                     continue;
                 }
@@ -1064,6 +1065,9 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                 if !retried {
                     retried = true;
                     info!("[analyzer] Respawning server and retrying");
+                    // A crash on a CPU-only PC is usually memory running out in
+                    // native code; retry with the analyzer's lightest settings.
+                    json_str = with_memory_retry(&mut cmd_json, json_str);
                     update_queue_status(file_hash, QueuedStatus::Analyzing(0));
                     continue;
                 }
@@ -1075,6 +1079,14 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
             }
         }
     }
+}
+
+/// Mark the request as a retry after running out of memory (or crashing), so
+/// the analyzer starts with its lightest settings on CPU-only machines. GPU
+/// machines ignore the flag. Keeps `previous` if the JSON cannot be rebuilt.
+fn with_memory_retry(cmd_json: &mut serde_json::Value, previous: String) -> String {
+    cmd_json["memory_retry"] = serde_json::json!(true);
+    serde_json::to_string(&*cmd_json).unwrap_or(previous)
 }
 
 fn finalize_song(file_hash: &str, cache: &CacheDir) {

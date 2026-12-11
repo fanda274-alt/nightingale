@@ -134,8 +134,11 @@ def qwen_align(raw_segments, audio, language: str, device: str) -> dict:
 
             ts_token_id = model.config.timestamp_token_id
 
-            for b in range(0, len(todo), INFERENCE_BATCH):
-                chunk = todo[b:b + INFERENCE_BATCH]
+            import resources
+
+            batch = max(1, resources.qwen_batch(INFERENCE_BATCH))
+            for b in range(0, len(todo), batch):
+                chunk = todo[b:b + batch]
                 audios = [prepared[i]["arr"] for i in chunk]
                 texts = [prepared[i]["text"] for i in chunk]
 
@@ -205,9 +208,9 @@ def qwen_align_with_cpu_fallback(raw_segments, audio, language: str, pre_align_c
     try:
         return qwen_align(raw_segments, audio, language, device)
     except Exception as e:
-        lower = str(e).lower()
-        is_oom = "out of memory" in lower or "outofmemoryerror" in lower
-        if device == "cpu" or not is_oom:
+        import resources
+
+        if device == "cpu" or not resources.is_memory_error(e):
             raise
         print(
             f"[nightingale:LOG] Qwen alignment OOM on {device}, retrying on CPU",

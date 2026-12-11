@@ -6,6 +6,7 @@ import numpy as np
 import soundfile as sf
 import torch
 
+import resources
 from audio import run_ffmpeg
 from gpu import gpu_model
 from whisper_compat import progress
@@ -73,8 +74,12 @@ def separate_stems(audio_path: str, work_dir: str, device: str) -> tuple[str, st
         wav_scaled = wav_centered / ref.abs().max().clamp(min=1e-8)
 
         progress(15, "Separating vocals from instrumentals...")
+        # shifts=1 is one randomly offset pass, not an average; shifts=0 gives
+        # the same quality without padding/copying the whole song again, which
+        # matters on low-memory CPU machines (see resources.py).
         sources = apply_model(
-            model, wav_scaled[None], device=actual_device, shifts=1, overlap=0.25,
+            model, wav_scaled[None], device=actual_device,
+            shifts=resources.demucs_shifts(), overlap=0.25,
         )[0]
 
         source_names = model.sources
@@ -106,6 +111,29 @@ def _resolve_separator_output(output_files: list[str], work_dir: str, stem_tag: 
     return None
 
 
+def _separator_kwargs(separator_cls, models_dir: str, work_dir: str) -> dict:
+    """Constructor kwargs for audio-separator, adding low-memory/CPU options
+    only when the installed version accepts them."""
+    kwargs = {"model_file_dir": models_dir, "output_dir": work_dir}
+    try:
+        import inspect
+
+        accepted = set(inspect.signature(separator_cls.__init__).parameters)
+    except (TypeError, ValueError):
+        accepted = set()
+    mdxc = resources.mdxc_params()
+    if mdxc is not None:
+        # The Roformer karaoke model runs every chunk/overlap samples; the
+        # library default overlap=8 makes it 4x slower on CPU than overlap=2.
+        if "mdxc_params" in accepted:
+            kwargs["mdxc_params"] = mdxc
+        # Writes stems with soundfile instead of pydub, which keeps another
+        # full copy of the song in memory.
+        if "use_soundfile" in accepted:
+            kwargs["use_soundfile"] = True
+    return kwargs
+
+
 def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple[str, str]:
     """Separate lead vocals from everything else using the UVR karaoke model.
 
@@ -118,10 +146,7 @@ def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple
 
     with gpu_model("uvr-karaoke") as held:
         progress(5, "Loading karaoke separation model...")
-        separator = Separator(
-            model_file_dir=models_dir,
-            output_dir=work_dir,
-        )
+        separator = Separator(**_separator_kwargs(Separator, models_dir, work_dir))
         held.append(separator)
         separator.load_model(KARAOKE_MODEL)
 
