@@ -575,6 +575,22 @@ class MemoryTest(E2EBase):
         self.assertEqual([c["batch_size"] for c in server.calls("whisper.transcribe")], [1])
         self.assert_no_temp_dirs(server)
 
+    def test_low_tier_separator_follows_free_memory_at_each_song(self):
+        # Room for the Roformer model's ~3.3 GB peak: the user's choice runs.
+        server = self.start(machine=self.LOW_MACHINE, transcribe_lines=LINES)
+        messages = server.run(self.analyze_cmd("roomy", language="en"))
+        self.assert_done(messages, "roomy")
+        self.assertEqual([c["tier"] for c in server.calls("Separator")], ["low"])
+        self.assertEqual(server.calls("demucs.separate"), [])
+        # Next song, same server, a song now playing: 3 GB free uses htdemucs.
+        server.set_fakes({"machine": dict(self.LOW_MACHINE, available_gb=3.0),
+                          "transcribe_lines": LINES})
+        server.clear_calls()
+        messages = server.run(self.analyze_cmd("tight", language="en"))
+        self.assert_done(messages, "tight")
+        self.assertEqual(server.calls("Separator"), [])
+        self.assertEqual([c["tier"] for c in server.calls("demucs.separate")], ["low"])
+
     def test_gpu_aligner_oom_falls_back_to_cpu(self):
         server = self.start(device="cuda", align_oom_devices=["cuda"], transcribe_lines=LINES)
         self.assertEqual(server.device, "cuda")

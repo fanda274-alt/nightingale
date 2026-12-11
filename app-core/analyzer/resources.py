@@ -57,6 +57,19 @@ TURBO_WHISPER = "large-v3-turbo"
 # whisperx and the VAD model) and some room for the app and Windows.
 LARGE_WHISPER_MIN_AVAILABLE_GB = 6.0
 
+# Measured peak RSS of the analyzer process on CPU while separating a song
+# (tools/measure_sep.py, low-tier settings).
+HTDEMUCS_PEAK_GB = 2.1
+ROFORMER_PEAK_GB = 3.3
+# Room kept on top of a model's peak for the app, playback and Windows, which
+# keep allocating while a song analyzes.
+PEAK_MARGIN_GB = 0.5
+# In the low tier, run the user's Roformer ("karaoke") separator only with
+# this much RAM free when the song starts; otherwise use htdemucs. Paging
+# raises no out-of-memory error, so the OOM retry would not catch it: on an
+# 8 GB PC playing a song, Windows just pages the player and the UI.
+ROFORMER_MIN_AVAILABLE_GB = ROFORMER_PEAK_GB + PEAK_MARGIN_GB
+
 # Demucs ``apply_model`` default overlap between its 7.8 s windows.
 DEMUCS_OVERLAP = 0.25
 # CPU tiers: the stride grows from 5.85 s to 7.02 s, so a 4-minute song runs
@@ -344,6 +357,18 @@ def select_profile(
             or machine.available_gb < LARGE_WHISPER_MIN_AVAILABLE_GB
         ):
             whisper = TURBO_WHISPER
+        if separator == "karaoke" and (
+            machine.available_gb is None
+            or machine.available_gb < ROFORMER_MIN_AVAILABLE_GB
+        ):
+            free = (
+                f"{machine.available_gb:.1f} GB" if machine.available_gb is not None else "unknown"
+            )
+            log(
+                f"separator karaoke -> demucs: {free} RAM free, the Roformer model "
+                f"needs ~{ROFORMER_PEAK_GB} GB (+{PEAK_MARGIN_GB} GB margin)"
+            )
+            separator = "demucs"
         return ResourceProfile(
             tier=tier, device=device, threads=threads,
             whisper_model=whisper,
@@ -362,7 +387,7 @@ def select_profile(
         whisper_model=TURBO_WHISPER if model_name in _LARGE_WHISPER else model_name,
         beam_size=min(beam_size, 2),
         batch_size=1,
-        # htdemucs peaks ~1.5 GB on CPU; the Roformer karaoke model ~2.5 GB.
+        # htdemucs peaks ~2.1 GB on CPU; the Roformer karaoke model ~3.3 GB.
         separator="demucs",
         demucs_shifts=0,
         demucs_overlap=DEMUCS_OVERLAP_CPU,
