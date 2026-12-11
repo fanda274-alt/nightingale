@@ -831,6 +831,7 @@
   "songFinder.notes.other_video": "其他视频？",
   "songFinder.notes.too_short": "太短",
   "songFinder.notes.too_long": "太长",
+  "songFinder.notes.other_length": "时长不同？",
   "songFinder.notes.live_stream": "直播",
   "songFinder.errors.age_restricted": "此视频有年龄限制，无法下载",
   "songFinder.errors.geo_blocked": "此视频在你所在的地区不可用",

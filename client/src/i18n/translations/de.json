@@ -831,6 +831,7 @@
   "songFinder.notes.other_video": "Anderes Video?",
   "songFinder.notes.too_short": "Zu kurz",
   "songFinder.notes.too_long": "Zu lang",
+  "songFinder.notes.other_length": "Andere Länge?",
   "songFinder.notes.live_stream": "Livestream",
   "songFinder.errors.age_restricted": "Dieses Video ist altersbeschränkt und kann nicht geladen werden",
   "songFinder.errors.geo_blocked": "Dieses Video ist in deinem Land nicht verfügbar",

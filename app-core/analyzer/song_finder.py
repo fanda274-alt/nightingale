@@ -12,7 +12,7 @@
 Nightingale이 노래 찾기 전용 venv의 Python으로 하위 명령을 실행하고,
 결과는 stdout에 한 줄에 JSON 하나(UTF-8)로 받습니다.
 
-  song_finder.py search --query Q --mode audio|video|karaoke
+  song_finder.py search --query Q --mode audio|video|karaoke [--duration S]
   song_finder.py download --url U --mode audio|video|karaoke --folder F --ffmpeg PATH
 
 karaoke는 TJ노래방 채널의 노래방 영상(반주 + 화면 가사)입니다.
@@ -210,20 +210,36 @@ def fmt_duration(sec: float | None) -> str:
 # ---------------------------------------------------------------------------
 
 PENALTIES: list[tuple[str, int, list[str]]] = [
-    ("cover", 45, ["cover", "커버", "불러봄", "불러보았", "covered by", "부르기"]),
+    ("cover", 45, ["cover", "커버", "불러봄", "불러보았", "불러봤", "covered by", "부르기", "여자키", "남자키",
+                   "여자 버전", "남자 버전"]),
     ("live", 30, ["live", "라이브", "직캠", "fancam", "콘서트", "concert", "무대", "stage",
                     "음악중심", "인기가요", "뮤직뱅크", "엠카운트다운", "m countdown", "busking", "버스킹",
                     "music bank", "inkigayo", "show champion", "music core", "the show", "더쇼",
-                    "불후의 명곡", "복면가왕", "열린음악회", "유희열의 스케치북", "kbs kpop"]),
+                    "불후의 명곡", "복면가왕", "열린음악회", "유희열의 스케치북", "kbs kpop",
+                    # 교차편집(여러 무대를 이어 붙인 영상), 라이브 콘텐츠, 경연·트로트 프로그램
+                    "교차편집", "stage mix", "스테이지 믹스", "킬링보이스", "killing voice", "리무진서비스",
+                    "더 시즌즈", "the seasons", "스케치북", "비긴어게인", "begin again", "히든싱어",
+                    "놀면 뭐하니", "미스트롯", "미스터트롯", "불타는 트롯맨", "현역가왕", "사랑의 콜센타",
+                    "뽕숭아학당", "전국노래자랑", "앵콜", "encore", "팬미팅", "라디오", "idol radio"]),
     ("karaoke", 50, ["karaoke", "노래방", "mr", "inst", "instrumental", "반주", "tj", "금영", "ky",
-                       "off vocal", "backing track"]),
-    ("edited", 45, ["remix", "sped up", "speed up", "slowed", "nightcore", "8d", "reverb", "1시간",
+                       "off vocal", "backing track", "멜로디 제거"]),
+    ("edited", 45, ["remix", "리믹스", "sped up", "speed up", "slowed", "nightcore", "8d", "reverb", "1시간",
                     "1 hour", "loop", "반복", "playlist", "플레이리스트", "모음", "연속 듣기", "연속듣기",
-                    "full album", "medley", "메들리", "mashup"]),
+                    "연속재생", "연속 재생", "full album", "medley", "메들리", "mashup", "배속", "가속"]),
     ("other_video", 40, ["reaction", "리액션", "teaser", "티저", "dance practice", "안무", "behind",
                        "비하인드", "piano", "피아노", "guitar", "기타 커버", "drum", "드럼", "tutorial",
                        "강좌", "레슨", "해석", "shorts", "#shorts", "making film", "메이킹"]),
 ]
+
+# 무대 영상만 올리는 방송사·라이브 콘텐츠 채널 (제목에 프로그램 이름이 없어도 라이브)
+LIVE_CHANNELS = ["kbs kpop", "mbckpop", "sbs kpop", "mnet k-pop", "kbs world tv", "kbs 레전드",
+                 "dingo music", "딩고 뮤직", "it's live", "tv chosun", "mbn entertainment"]
+
+# '3시간 연속', '10 hours' 같은 몇 시간짜리 반복 영상
+HOURS_RE = re.compile(r"(?<![0-9])(?:[1-9]|1[0-2])\s*(?:시간|hours?|hrs?)(?![a-z])")
+
+# 원곡이 아니라는 표시 (Nightingale의 NOT_THE_MUSIC_VIDEO와 같은 목록)
+OFF_NOTES = {"cover", "live", "karaoke", "edited", "other_video", "too_short", "too_long", "live_stream"}
 
 SAME_MEANING = [
     {"live", "라이브", "concert", "콘서트", "stage", "무대"}, {"cover", "커버"}, {"karaoke", "노래방"},
@@ -256,6 +272,8 @@ class Candidate:
     notes: list[str] = field(default_factory=list)
     artist: str = ""
     song_title: str = ""
+    # 곡 제목이 맞는 정도 (title_coverage). 순위 매길 때만 쓰고 내보내지 않아요.
+    title_coverage: float | None = field(default=None, repr=False, compare=False)
 
 
 def entry_url(entry: dict) -> str:
@@ -275,6 +293,36 @@ def query_match(query: str, title: str, channel: str) -> float:
     return sum(1 for tok in tokens if tok in hay) / len(tokens)
 
 
+def title_coverage(query: str, title: str, channel: str) -> float | None:
+    """채널 이름에 없는 검색어 낱말(대개 곡 제목)이 영상 제목에 들어 있는 비율 (0~1).
+
+    '아이유 좋은 날'로 찾았는데 '아이유 - Topic'의 '너랑 나'가 나오면 0이에요.
+    비교할 낱말이 없으면(가수 이름뿐이거나 'IU Good Day' ↔ '좋은 날') None."""
+    hay_title = normalize(title)
+    hay_channel = normalize(channel)
+    rest = [tok for tok in query.split() if normalize(tok) and normalize(tok) not in hay_channel]
+    # 제목과 글자 종류가 다른 낱말('IU' ↔ '좋은 날')은 비교할 수 없으니 빼요.
+    title_scripts = _scripts(title)
+    rest = [tok for tok in rest if not _scripts(tok) or _scripts(tok) & title_scripts]
+    if not rest:
+        return None
+    return sum(1 for tok in rest if normalize(tok) in hay_title) / len(rest)
+
+
+def _asked_categories(query: str) -> set[str]:
+    """검색어가 일부러 찾는 판(라이브·MR·리믹스 등)의 종류."""
+    q = unicodedata.normalize("NFKC", query).lower()
+    asked = {label for label, _penalty, words in PENALTIES if any(_has_word(q, w) for w in words)}
+    if HOURS_RE.search(q):  # '24시간이 모자라'처럼 곡 제목에 시간이 있는 경우
+        asked.add("edited")
+    return asked
+
+
+def _has_category(text: str, label: str) -> bool:
+    words = next(words for name, _penalty, words in PENALTIES if name == label)
+    return any(_has_word(text, w) for w in words) or (label == "edited" and HOURS_RE.search(text) is not None)
+
+
 def score_candidate(entry: dict, query: str, video_mode: bool, rank: int) -> Candidate:
     title = entry.get("title") or ""
     channel = entry.get("channel") or entry.get("uploader") or ""
@@ -288,13 +336,22 @@ def score_candidate(entry: dict, query: str, video_mode: bool, rank: int) -> Can
     q = unicodedata.normalize("NFKC", query).lower()
     score = max(0, 12 - 2 * rank)
     notes: list[str] = []
-
+    # 라이브·MR 등을 일부러 찾는데 그 판이 아닌 영상: 공식 음원(원곡 녹음) 가산점 없이 감점.
+    asked = _asked_categories(query)
+    missing = {label for label in asked if not _has_category(t, label)}
+    coverage = title_coverage(query, title, channel)
+    official_bonus = not missing
     is_topic = re.search(r"-\s*(?:topic|주제)\s*$", ch) is not None
     if is_topic:
-        score += -10 if video_mode else 45
+        if video_mode:
+            score -= 10
+        elif official_bonus:
+            # 같은 가수의 다른 곡(Topic 채널)이면 공식 음원이어도 크게 올리지 않아요.
+            score += 10 if coverage is not None and coverage < 0.5 else 45
         notes.append("official_audio")
     if any(_has_word(t, w) for w in AUDIO_WORDS):
-        score += 5 if video_mode else 25
+        if official_bonus:
+            score += 5 if video_mode else 25
         if "official_audio" not in notes:
             notes.append("audio")
     if any(_has_word(t, w) for w in MV_WORDS):
@@ -309,9 +366,17 @@ def score_candidate(entry: dict, query: str, video_mode: bool, rank: int) -> Can
         score += 5
 
     for label, penalty, words in PENALTIES:
-        if any(_has_word(t, w) and not _asked_for(q, w) for w in words):
+        hit = any(_has_word(t, w) and not _asked_for(q, w) for w in words)
+        if label == "live" and not hit and "live" not in asked:
+            hit = any(c in ch for c in LIVE_CHANNELS)
+        if label == "edited" and not hit and not HOURS_RE.search(q):
+            hit = HOURS_RE.search(t) is not None
+        if hit:
             score -= penalty
             notes.append(label)
+        elif label in missing:
+            # '좋은 날 라이브'로 찾았는데 라이브가 아닌 영상
+            score -= penalty
 
     if duration:
         if duration < 75:
@@ -332,10 +397,71 @@ def score_candidate(entry: dict, query: str, video_mode: bool, rank: int) -> Can
         notes.append("live_stream")
 
     artist, song_title, _album = derive_meta(entry)
-    return Candidate(vid, url, title, channel, duration, views, round(score, 1), notes, artist, song_title)
+    cand = Candidate(vid, url, title, channel, duration, views, round(score, 1), notes, artist, song_title)
+    cand.title_coverage = coverage
+    return cand
 
 
-def rank_candidates(entries: list[dict], query: str, video_mode: bool) -> list[Candidate]:
+# 곡 길이 맞추기: 기준 길이와 이만큼(초) 안이면 같은 녹음으로 보고, 이보다 많이 다르면
+# (뮤직비디오 앞 드라마·인트로, 잘린 가사 영상, 빠르게 돌린 영상) 가사 시간이 어긋나요.
+SAME_LENGTH_SECONDS = 3.0
+OTHER_LENGTH_SECONDS = 12.0
+SAME_LENGTH_BONUS = 8.0
+OTHER_LENGTH_PENALTY = 20.0
+
+
+def _is_clean(c: Candidate) -> bool:
+    """원곡 그대로일 만한 영상: 감점 표시가 없고, 곡 제목이 맞고, 길이가 노래다움."""
+    return (not (set(c.notes) & OFF_NOTES) and bool(c.duration) and 75 <= float(c.duration) <= 600
+            and (c.title_coverage is None or c.title_coverage >= 0.5))
+
+
+def reference_duration(cands: list[Candidate]) -> float | None:
+    """이 곡의 원래 길이 추정.
+
+    1) 곡 제목이 맞는 공식 음원(Topic 채널, 'Official Audio')의 길이,
+    2) 없으면 서로 다른 채널의 깨끗한 영상 둘 이상이 (±2초로) 같은 길이일 때 그 길이.
+    가장 많이 겹치는 길이가 둘 이상이면 모르는 것으로 해요."""
+    clean = [c for c in cands if _is_clean(c)]
+    official = [c for c in clean if {"official_audio", "audio"} & set(c.notes)]
+    if official:
+        return float(max(official, key=lambda c: c.score).duration)
+    groups: list[tuple[int, float]] = []
+    for c in clean:
+        d = float(c.duration)
+        channels = {o.channel for o in clean if abs(float(o.duration) - d) <= 2.0}
+        groups.append((len(channels), d))
+    if not groups:
+        return None
+    best = max(n for n, _d in groups)
+    if best < 2:
+        return None
+    lengths = sorted({d for n, d in groups if n == best})
+    if lengths[-1] - lengths[0] > 4.0:
+        return None
+    return lengths[len(lengths) // 2]
+
+
+def apply_length_match(cands: list[Candidate], expected: float) -> None:
+    """기준 길이와 맞는 영상은 올리고, 많이 다른 영상은 내리고 'other_length'로 표시."""
+    for c in cands:
+        if not c.duration:
+            continue
+        diff = abs(float(c.duration) - expected)
+        if diff <= SAME_LENGTH_SECONDS:
+            c.score = round(c.score + SAME_LENGTH_BONUS, 1)
+        elif diff > OTHER_LENGTH_SECONDS:
+            c.score = round(c.score - OTHER_LENGTH_PENALTY, 1)
+            if not set(c.notes) & OFF_NOTES:  # 라이브·커버 등은 이미 표시가 있어요
+                c.notes.append("other_length")
+
+
+def rank_candidates(entries: list[dict], query: str, video_mode: bool,
+                    expected_duration: float | None = None) -> list[Candidate]:
+    """검색 결과를 점수 순으로. Nightingale은 사용자가 고르지 않으면 맨 앞을 받아요.
+
+    음원으로 받을 때는 곡 길이(expected_duration, 없으면 결과에서 추정)와 맞는
+    녹음을 앞으로 보내요. 영상 모드는 뮤직비디오를 그대로 원하니 길이를 보지 않아요."""
     seen: set[str] = set()
     cands: list[Candidate] = []
     for rank, entry in enumerate(entries):
@@ -343,6 +469,10 @@ def rank_candidates(entries: list[dict], query: str, video_mode: bool) -> list[C
             continue
         seen.add(entry["id"])
         cands.append(score_candidate(entry, query, video_mode, rank))
+    if not video_mode and not _asked_categories(query):
+        expected = expected_duration if expected_duration and expected_duration > 0 else reference_duration(cands)
+        if expected:
+            apply_length_match(cands, expected)
     cands.sort(key=lambda c: c.score, reverse=True)
     return cands
 
@@ -517,14 +647,15 @@ def ydl_base_opts(tools: Tools, log: Callable[[str], None]) -> dict:
     return opts
 
 
-def search_youtube(query: str, video_mode: bool, tools: Tools, log: Callable[[str], None]) -> list[Candidate]:
+def search_youtube(query: str, video_mode: bool, tools: Tools, log: Callable[[str], None],
+                   expected_duration: float | None = None) -> list[Candidate]:
     from yt_dlp import YoutubeDL
 
     opts = ydl_base_opts(tools, log) | {"skip_download": True, "extract_flat": "in_playlist"}
     with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(f"ytsearch{SEARCH_COUNT}:{query}", download=False)
     entries = list((info or {}).get("entries") or [])
-    return rank_candidates(entries, query, video_mode)
+    return rank_candidates(entries, query, video_mode, expected_duration)
 
 
 def search_karaoke(query: str, tools: Tools, log: Callable[[str], None]) -> list[Candidate]:
@@ -1386,7 +1517,8 @@ def cmd_search(args: argparse.Namespace) -> int:
         cands = with_network_retry(lambda: search_karaoke(args.query, tools, _stderr_log), _stderr_log)
     else:
         cands = with_network_retry(
-            lambda: search_youtube(args.query, args.mode == "video", tools, _stderr_log), _stderr_log)
+            lambda: search_youtube(args.query, args.mode == "video", tools, _stderr_log, args.duration or None),
+            _stderr_log)
     if not cands:
         emit({"event": "error", "code": "no_results", "message": f"no results for {args.query!r}"})
         return 1
@@ -1449,6 +1581,8 @@ def build_parser() -> argparse.ArgumentParser:
     search = sub.add_parser("search")
     search.add_argument("--query", required=True)
     search.add_argument("--mode", choices=MODES, default="audio")
+    # 곡 길이(초)를 알면(예: LRCLIB) 그 길이의 녹음을 앞으로. 없으면 결과에서 추정해요.
+    search.add_argument("--duration", type=float, default=0.0)
     download = sub.add_parser("download")
     download.add_argument("--url", required=True)
     download.add_argument("--mode", choices=MODES, default="audio")
