@@ -18,7 +18,7 @@ use crate::song::{Song, SongOrigin};
 
 use super::connection::{with_conn, with_conn_mut};
 use super::schema::songs;
-use super::songs::{append_songs, update_library_meta};
+use super::songs::{import_legacy_songs, update_library_meta};
 use super::sql_functions::json_extract_text;
 
 const SCHEMA_VERSION: i32 = 4;
@@ -162,6 +162,11 @@ fn run_migration_steps(conn: &mut SqliteConnection) -> Result<(), NightingaleErr
     Ok(())
 }
 
+/// Imports a legacy `songs.json` into the database in the background. The file
+/// is renamed to `songs.json.bak` only once the import is committed, so while
+/// it is still there the import was not finished: it runs again, completing
+/// the rows that an older version's cut-off, batch-by-batch import left
+/// (see [`import_legacy_songs`]).
 pub(super) fn maybe_start_songs_json_migration() {
     let json_path = songs_path();
     if !json_path.is_file() {
@@ -171,9 +176,6 @@ pub(super) fn maybe_start_songs_json_migration() {
         Ok(count) => count,
         Err(_) => return,
     };
-    if count > 0 {
-        return;
-    }
 
     let Ok(data) = std::fs::read_to_string(&json_path) else {
         return;
@@ -183,7 +185,9 @@ pub(super) fn maybe_start_songs_json_migration() {
     };
     let total = store.processed.len();
     if total == 0 {
-        let _ = update_library_meta(&store.folder, store.count);
+        if count == 0 {
+            let _ = update_library_meta(&store.folder, store.count);
+        }
         let _ = std::fs::rename(&json_path, json_path.with_extension("json.bak"));
         return;
     }
@@ -198,26 +202,20 @@ pub(super) fn maybe_start_songs_json_migration() {
 
     std::thread::spawn(move || {
         const BATCH: usize = 50;
-        let _ = update_library_meta(&folder, scan_count);
-        let success = migrate_song_batches(&processed, BATCH, append_songs);
+        if count == 0 {
+            let _ = update_library_meta(&folder, scan_count);
+        }
+        // `Ok(false)`: the library holds songs scanned since, so the old list
+        // is set aside as a backup instead of being merged in.
+        let finished = import_legacy_songs(&processed, BATCH, |n| {
+            MIGRATION_DONE.fetch_add(n, Ordering::AcqRel);
+        })
+        .is_ok();
         MIGRATING.store(false, Ordering::Release);
-        if success {
+        if finished {
             let _ = std::fs::rename(&json_path, json_path.with_extension("json.bak"));
         }
     });
-}
-
-fn migrate_song_batches<F>(processed: &[Song], batch: usize, mut append_fn: F) -> bool
-where
-    F: FnMut(&[Song]) -> Result<(), NightingaleError>,
-{
-    for chunk in processed.chunks(batch) {
-        if append_fn(chunk).is_err() {
-            return false;
-        }
-        MIGRATION_DONE.fetch_add(chunk.len(), Ordering::AcqRel);
-    }
-    true
 }
 
 /// One-shot startup migration for legacy Jellyfin pseudo paths.

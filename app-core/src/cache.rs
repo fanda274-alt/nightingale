@@ -655,12 +655,74 @@ pub fn same_path(lhs: &Path, rhs: &Path) -> bool {
     }
 }
 
+/// True when something (even a dangling symlink) is at `path`.
+fn path_is_taken(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Renames what is at `dst` to a free `<name>.old` / `<name>.old-N` next to it,
+/// so a collision during a data move keeps both copies instead of deleting
+/// the one that was already there.
+fn move_aside(dst: &Path) -> Result<(), String> {
+    let name = dst.file_name().unwrap_or_default();
+    for n in 1..10_000_u32 {
+        let mut aside = name.to_os_string();
+        if n == 1 {
+            aside.push(".old");
+        } else {
+            aside.push(format!(".old-{n}"));
+        }
+        let aside = dst.with_file_name(aside);
+        if !path_is_taken(&aside) {
+            return std::fs::rename(dst, &aside)
+                .map_err(|e| format!("failed moving {:?} aside to {:?}: {e}", dst, aside));
+        }
+    }
+    Err(format!("no free name to move {:?} aside", dst))
+}
+
+/// True when `a` and `b` are regular files with the same bytes (an earlier,
+/// interrupted move already copied this file).
+fn same_file_contents(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+
+    let (Ok(meta_a), Ok(meta_b)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b))
+    else {
+        return false;
+    };
+    if !meta_a.is_file() || !meta_b.is_file() || meta_a.len() != meta_b.len() {
+        return false;
+    }
+    let (Ok(mut file_a), Ok(mut file_b)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let mut buf_a = vec![0u8; 64 * 1024];
+    let mut buf_b = vec![0u8; 64 * 1024];
+    loop {
+        let Ok(read) = file_a.read(&mut buf_a) else {
+            return false;
+        };
+        if read == 0 {
+            return true;
+        }
+        if file_b.read_exact(&mut buf_b[..read]).is_err() || buf_a[..read] != buf_b[..read] {
+            return false;
+        }
+    }
+}
+
+/// Copies `src` to `dst`. A folder is merged into a folder already at `dst`.
+/// Anything else already at `dst` is never deleted: an identical file is
+/// kept as is, and anything different is moved aside (see [`move_aside`]).
 fn copy_path_entry(src: &Path, dst: &Path) -> Result<(), String> {
     let metadata = std::fs::symlink_metadata(src)
         .map_err(|e| format!("failed reading metadata for {:?}: {e}", src))?;
     let file_type = metadata.file_type();
 
     if file_type.is_dir() {
+        if path_is_taken(dst) && !dst.is_dir() {
+            move_aside(dst)?;
+        }
         std::fs::create_dir_all(dst)
             .map_err(|e| format!("failed creating destination directory {:?}: {e}", dst))?;
         for child in std::fs::read_dir(src)
@@ -674,20 +736,17 @@ fn copy_path_entry(src: &Path, dst: &Path) -> Result<(), String> {
         return Ok(());
     }
 
-    if file_type.is_symlink() {
-        if dst.exists() {
-            if dst.is_dir() {
-                std::fs::remove_dir_all(dst)
-                    .map_err(|e| format!("failed clearing destination {:?}: {e}", dst))?;
-            } else {
-                std::fs::remove_file(dst)
-                    .map_err(|e| format!("failed clearing destination {:?}: {e}", dst))?;
-            }
-        } else if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("failed creating destination parent {:?}: {e}", parent))?;
-        }
+    if file_type.is_file() && same_file_contents(src, dst) {
+        return Ok(());
+    }
+    if path_is_taken(dst) {
+        move_aside(dst)?;
+    } else if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed creating destination parent {:?}: {e}", parent))?;
+    }
 
+    if file_type.is_symlink() {
         let link_target = std::fs::read_link(src)
             .map_err(|e| format!("failed reading symlink {:?}: {e}", src))?;
         #[cfg(unix)]
@@ -707,19 +766,6 @@ fn copy_path_entry(src: &Path, dst: &Path) -> Result<(), String> {
             }
         }
         return Ok(());
-    }
-
-    if dst.exists() {
-        if dst.is_dir() {
-            std::fs::remove_dir_all(dst)
-                .map_err(|e| format!("failed clearing destination {:?}: {e}", dst))?;
-        } else {
-            std::fs::remove_file(dst)
-                .map_err(|e| format!("failed clearing destination {:?}: {e}", dst))?;
-        }
-    } else if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed creating destination parent {:?}: {e}", parent))?;
     }
 
     std::fs::copy(src, dst).map_err(|e| format!("failed copying {:?} -> {:?}: {e}", src, dst))?;
@@ -826,9 +872,40 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        format_tempo, normalize_tempo, overlaps_user_data, sweep_stale_partial_files,
-        write_file_atomic,
+        format_tempo, migrate_directory_contents, normalize_tempo, overlaps_user_data,
+        sweep_stale_partial_files, write_file_atomic,
     };
+
+    #[test]
+    fn moving_data_onto_existing_entries_never_deletes_them() {
+        let root = std::env::temp_dir().join(format!("ng-collide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, new) = (root.join("old"), root.join("new"));
+        std::fs::create_dir_all(old.join("models")).expect("dirs");
+        std::fs::create_dir_all(new.join("cache")).expect("dirs");
+        std::fs::write(old.join("cache"), "old file").expect("write");
+        std::fs::write(new.join("cache").join("song.mp3"), "kept").expect("write");
+        std::fs::write(old.join("models").join("m.bin"), "old model").expect("write");
+        std::fs::write(new.join("models"), "a file where a folder goes").expect("write");
+        std::fs::write(old.join("songs.db"), "current").expect("write");
+        std::fs::write(new.join("songs.db"), "earlier install").expect("write");
+        std::fs::write(old.join("same.txt"), "same").expect("write");
+        std::fs::write(new.join("same.txt"), "same").expect("write");
+
+        migrate_directory_contents(&old, &new).expect("migrate");
+
+        let read = |path: PathBuf| std::fs::read_to_string(path).expect("read");
+        assert_eq!(read(new.join("cache")), "old file");
+        assert_eq!(read(new.join("cache.old").join("song.mp3")), "kept");
+        assert_eq!(read(new.join("models").join("m.bin")), "old model");
+        assert_eq!(read(new.join("models.old")), "a file where a folder goes");
+        assert_eq!(read(new.join("songs.db")), "current");
+        assert_eq!(read(new.join("songs.db.old")), "earlier install");
+        assert_eq!(read(new.join("same.txt")), "same");
+        assert!(!new.join("same.txt.old").exists(), "identical files are not doubled");
+        assert!(!old.join("songs.db").exists(), "the source is cleared after the copy");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn only_a_cache_of_its_own_is_cleared() {
