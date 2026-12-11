@@ -171,21 +171,61 @@ pub(crate) fn delete_songs_for_source(source_id: &str) -> Result<(), Nightingale
     })
 }
 
-pub(super) fn append_songs(input: &[Song]) -> Result<(), NightingaleError> {
-    if input.is_empty() {
-        return Ok(());
+/// Imports the legacy `songs.json` rows in ONE transaction, so a migration
+/// cut off by a power cut or a kill leaves no rows behind. Committing per
+/// batch used to leave a partial library that the next launch (which saw rows
+/// and skipped the migration) never completed.
+///
+/// Rows already in the table are kept as they are. When every one of them is
+/// a `songs.json` song, they are what an older version's cut-off migration
+/// left, so the missing songs are added. When the table holds songs that are
+/// not in `songs.json` (the user scanned since), nothing is changed and
+/// `Ok(false)` is returned. A path listed twice is imported once instead of
+/// failing the whole import on the UNIQUE constraint. `progress` is told how
+/// many rows are done, first those already present, then after each `batch`.
+pub(super) fn import_legacy_songs(
+    input: &[Song],
+    batch: usize,
+    progress: impl FnMut(usize),
+) -> Result<bool, NightingaleError> {
+    with_conn_mut(|conn| import_legacy_songs_on(conn, input, batch, progress))
+}
+
+pub(super) fn import_legacy_songs_on(
+    conn: &mut SqliteConnection,
+    input: &[Song],
+    batch: usize,
+    mut progress: impl FnMut(usize),
+) -> Result<bool, NightingaleError> {
+    let mut seen = HashSet::new();
+    let mut rows = Vec::with_capacity(input.len());
+    for song in input {
+        let row = NewSongRow::from_song(song)?;
+        if seen.insert(row.path.clone()) {
+            rows.push(row);
+        }
     }
-    let rows = input
-        .iter()
-        .map(NewSongRow::from_song)
-        .collect::<Result<Vec<_>, _>>()?;
-    with_conn_mut(|conn| {
-        conn.transaction::<_, NightingaleError, _>(|conn| {
-            for row in &rows {
+    conn.immediate_transaction::<_, NightingaleError, _>(|conn| {
+        let existing: HashSet<String> = songs::table
+            .select(songs::path)
+            .load::<String>(conn)?
+            .into_iter()
+            .collect();
+        if existing.iter().any(|path| !seen.contains(path)) {
+            return Ok(false);
+        }
+        progress(existing.len());
+        let missing: Vec<&NewSongRow> = rows
+            .iter()
+            .filter(|row| !existing.contains(&row.path))
+            .collect();
+        for chunk in missing.chunks(batch.max(1)) {
+            for row in chunk {
                 insert_song_row(conn, row)?;
             }
-            Ok(())
-        })
+            progress(chunk.len());
+        }
+        Ok(true)
     })
 }
 
@@ -534,6 +574,97 @@ mod tests {
         ]);
         let hashes: Vec<_> = songs.iter().map(|song| song.file_hash.as_str()).collect();
         assert_eq!(hashes, ["a", "b"]);
+    }
+
+    fn legacy_song(path: &str) -> Song {
+        let json = format!(
+            r#"{{"path":"{path}","file_hash":"{path}","title":"T","artist":"",
+            "album":"","duration_secs":1.0,"album_art_path":null,"is_analyzed":false,
+            "language":null,"is_video":false}}"#
+        );
+        serde_json::from_str(&json).unwrap()
+    }
+
+    fn temp_library(name: &str) -> (SqliteConnection, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!(
+            "nightingale-legacy-{name}-{}.db",
+            std::process::id()
+        ));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        let conn = super::super::connection::open_connection(&path).unwrap();
+        (conn, path)
+    }
+
+    fn drop_library(conn: SqliteConnection, path: &std::path::Path) {
+        drop(conn);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    fn paths(conn: &mut SqliteConnection) -> Vec<String> {
+        let mut paths = songs::table
+            .select(songs::path)
+            .load::<String>(conn)
+            .unwrap();
+        paths.sort();
+        paths
+    }
+
+    #[test]
+    fn legacy_import_cut_off_midway_leaves_no_rows() {
+        let (mut conn, path) = temp_library("cut");
+        let legacy: Vec<Song> = (0..5).map(|i| legacy_song(&format!("/m/{i}.mp3"))).collect();
+        let mut calls = 0;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            import_legacy_songs_on(&mut conn, &legacy, 2, |_| {
+                calls += 1;
+                if calls == 3 {
+                    panic!("power cut after the second batch");
+                }
+            })
+        }));
+        assert!(result.is_err());
+        // The process dies here: nothing was committed.
+        drop(conn);
+        let mut reopened = super::super::connection::open_connection(&path).unwrap();
+        assert!(paths(&mut reopened).is_empty(), "no partial library is committed");
+        drop_library(reopened, &path);
+    }
+
+    #[test]
+    fn legacy_import_completes_what_an_older_cut_off_import_left() {
+        let (mut conn, path) = temp_library("resume");
+        let legacy: Vec<Song> = (0..5).map(|i| legacy_song(&format!("/m/{i}.mp3"))).collect();
+        // An older version committed the first batch, then was killed.
+        import_legacy_songs_on(&mut conn, &legacy[..2], 50, |_| {}).unwrap();
+
+        let mut done = 0;
+        let finished = import_legacy_songs_on(&mut conn, &legacy, 2, |n| done += n).unwrap();
+
+        assert!(finished);
+        assert_eq!(done, 5);
+        assert_eq!(paths(&mut conn).len(), 5);
+        drop_library(conn, &path);
+    }
+
+    #[test]
+    fn legacy_import_leaves_a_rescanned_library_alone_and_skips_repeats() {
+        let (mut conn, path) = temp_library("rescanned");
+        let scanned = [legacy_song("/new/a.mp3")];
+        import_legacy_songs_on(&mut conn, &scanned, 50, |_| {}).unwrap();
+        let legacy = [legacy_song("/m/1.mp3"), legacy_song("/m/1.mp3")];
+
+        assert!(!import_legacy_songs_on(&mut conn, &legacy, 50, |_| {}).unwrap());
+        assert_eq!(paths(&mut conn), ["/new/a.mp3"]);
+
+        let (mut fresh, fresh_path) = temp_library("repeats");
+        assert!(import_legacy_songs_on(&mut fresh, &legacy, 50, |_| {}).unwrap());
+        assert_eq!(paths(&mut fresh), ["/m/1.mp3"]);
+        drop_library(conn, &path);
+        drop_library(fresh, &fresh_path);
     }
 
     #[test]
