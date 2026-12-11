@@ -115,7 +115,7 @@ def align_lyrics(
             if qwen_segments:
                 print(f"[nightingale:LOG] First segment: '{qwen_segments[0]['text'][:100]}'", flush=True)
                 print(f"[nightingale:LOG] Last segment: '{qwen_segments[-1]['text'][:100]}'", flush=True)
-            return {"language": language, "segments": qwen_segments, "source": "lyrics"}
+            return _lyrics_result(language, qwen_segments, line_windows)
         print(
             "[nightingale:LOG] Qwen lyrics alignment unavailable; falling back to wav2vec2 path",
             flush=True,
@@ -163,7 +163,7 @@ def align_lyrics(
             if segments:
                 print(f"[nightingale:LOG] First segment: '{segments[0]['text'][:100]}'", flush=True)
                 print(f"[nightingale:LOG] Last segment: '{segments[-1]['text'][:100]}'", flush=True)
-            return {"language": language, "segments": segments, "source": "lyrics"}
+            return _lyrics_result(language, segments, None)
         print(
             f"[nightingale:LOG] wav2vec2-bert-2pass unsupported for language "
             f"'{language}'; falling back to whisperx path",
@@ -220,7 +220,20 @@ def align_lyrics(
         print(f"[nightingale:LOG] First segment: '{segments[0]['text'][:100]}'", flush=True)
         print(f"[nightingale:LOG] Last segment: '{segments[-1]['text'][:100]}'", flush=True)
 
-    return {"language": language, "segments": segments, "source": "lyrics"}
+    return _lyrics_result(language, segments, line_windows)
+
+
+def _lyrics_result(language: str, segments: list[dict], line_windows) -> dict:
+    """The transcript of an alignment, recording how its timing was made.
+
+    ``timing`` is ``"lrc_sync"`` when the words were aligned inside LRC line
+    windows that fit the vocals, ``"ai"`` when the whole song was aligned
+    (no LRC timings, LRC timings rejected by :mod:`lrc_sync`, or a backend
+    that does not use windows). The app shows this in the song details.
+    """
+    timing = "lrc_sync" if line_windows is not None else "ai"
+    return {"language": language, "segments": segments, "source": "lyrics", "timing": timing}
+
 
 # LRC line timestamps are often a little early or late (they are tapped in by
 # hand, usually a beat after the singer starts), so each line is aligned

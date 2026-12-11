@@ -337,6 +337,11 @@ class E2EBase(unittest.TestCase):
         transcript = self.load_transcript(song_hash)
         # song.rs read_transcript_meta
         self.assertEqual(transcript.get("source"), source)
+        # lyrics.rs lyrics_timing: how aligned lyrics were timed
+        if source == "lyrics":
+            self.assertIn(transcript.get("timing"), ("tj", "lrc_sync", "ai"))
+        else:
+            self.assertNotIn("timing", transcript)
         self.assertIsInstance(transcript.get("language"), str)
         self.assertTrue(transcript["language"])
         self.assertIsInstance(transcript.get("key"), str)
@@ -430,6 +435,7 @@ class AnalyzeTest(E2EBase):
         self.assert_done(messages, "plain1")
         transcript = self.check_cache("plain1", source="lyrics", words_within=self.timeline)
         self.assertEqual([s["text"] for s in transcript["segments"]], LINES)
+        self.assertEqual(transcript["timing"], "ai")
         self.assertEqual(server.calls("whisperx.load_model"), [], "language was given")
         aligns = server.calls("whisperx.align")
         self.assertEqual([a["segments"] for a in aligns], [1])
@@ -443,10 +449,23 @@ class AnalyzeTest(E2EBase):
         self.assert_done(messages, "lrc1")
         transcript = self.check_cache("lrc1", source="lyrics")
         self.assertIn("LRC line timings fit the vocals", server.read_log())
+        self.assertEqual(transcript["timing"], "lrc_sync")
         self.assertEqual([a["segments"] for a in server.calls("whisperx.align")], [len(LINES)])
         self.assertEqual([s["text"] for s in transcript["segments"]], LINES)
         for seg, (start, _end) in zip(transcript["segments"], self.timeline):
             self.assertAlmostEqual(seg["start"], start, delta=0.4, msg=seg)
+
+    def test_lrc_windows_that_do_not_fit_are_not_used(self):
+        # Timings of another cut: every line 1.6x later than it is sung.
+        windows = [(s * 1.6 + 3.0, e * 1.6 + 4.0) for s, e in self.timeline]
+        lyrics = write_lyrics(os.path.join(self.work, "bad_lrc_lyrics.json"), LINES, windows)
+        server = self.start()
+        messages = server.run(self.analyze_cmd("lrc2", lyrics=lyrics, language="en"))
+        self.assert_done(messages, "lrc2")
+        transcript = self.check_cache("lrc2", source="lyrics", words_within=self.timeline)
+        self.assertIn("Not using LRC line timings", server.read_log())
+        self.assertEqual([a["segments"] for a in server.calls("whisperx.align")], [1])
+        self.assertEqual(transcript["timing"], "ai")
 
     def test_language_detected_when_not_given(self):
         lyrics = write_lyrics(os.path.join(self.work, "lyrics.json"), LINES)
@@ -718,7 +737,7 @@ class TjVideoTest(E2EBase):
         messages = server.run(cmd)
         self.assert_done(messages, "tj2")
         transcript = self.check_cache("tj2", source="lyrics", words_within=self.tj_timeline)
-        self.assertNotIn("timing", transcript)
+        self.assertEqual(transcript["timing"], "ai")  # what ran instead of the video
         self.assertEqual([s["text"] for s in transcript["segments"]], TJ_LINES)
         aligns = server.calls("whisperx.align")
         self.assertEqual([(a["segments"], a["chars"]) for a in aligns], [(1, True)])  # Korean: char timings
