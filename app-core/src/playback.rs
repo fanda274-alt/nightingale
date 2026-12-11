@@ -1147,7 +1147,8 @@ fn fetch_video_listing(flavor: &str) -> Result<Vec<PendingDownload>, String> {
         order,
     );
 
-    let body: Value = ureq::get(&url)
+    let body: Value = video_agent()
+        .get(&url)
         .call()
         .map_err(|e| e.to_string())?
         .body_mut()
@@ -1176,12 +1177,53 @@ fn fetch_video_listing(flavor: &str) -> Result<Vec<PendingDownload>, String> {
     Ok(results)
 }
 
-fn download_file(url: &str, dest: &PathBuf) -> Result<(), String> {
-    let resp = ureq::get(url).call().map_err(|e| e.to_string())?;
-    let mut reader = resp.into_body().into_reader();
-    let mut file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
-    std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
-    Ok(())
+/// Background videos are optional, so a download that stalls (a Wi-Fi drop
+/// mid-body) gives up instead of holding setup's last step forever: ureq
+/// has no timeouts unless they are set.
+fn video_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_resolve(Some(std::time::Duration::from_secs(30)))
+        .timeout_connect(Some(std::time::Duration::from_secs(30)))
+        .timeout_recv_response(Some(std::time::Duration::from_secs(60)))
+        .timeout_recv_body(Some(std::time::Duration::from_secs(600)))
+        .build()
+        .into()
+}
+
+/// Downloads to `<dest>.part` and renames it only once complete: a file cut
+/// off by a dropped connection or a closed app used to stay under its `.mp4`
+/// name, where it counted as cached and played as a broken background.
+fn download_file(url: &str, dest: &Path) -> Result<(), String> {
+    download_file_with(&video_agent(), url, dest)
+}
+
+fn download_file_with(agent: &ureq::Agent, url: &str, dest: &Path) -> Result<(), String> {
+    let mut part_name = dest.file_name().unwrap_or_default().to_os_string();
+    part_name.push(".part");
+    let part = dest.with_file_name(part_name);
+    let result = (|| {
+        let resp = agent.get(url).call().map_err(|e| e.to_string())?;
+        let expected: Option<u64> = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse().ok());
+        let mut reader = resp.into_body().into_reader();
+        let mut file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+        let written = std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        if let Some(total) = expected
+            && written != total
+        {
+            return Err(format!("download ended early ({written} of {total} bytes)"));
+        }
+        std::fs::rename(&part, dest).map_err(|e| e.to_string())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result
 }
 
 fn oldest_cached_video(cached: &[PathBuf], exclude: Option<&PathBuf>) -> Option<PathBuf> {
@@ -1308,6 +1350,66 @@ pub fn prefetch_one_per_flavor(mut on_progress: impl FnMut(&str) + Send) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers one request with `reply` and closes the connection.
+    fn serve_once(reply: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/1.mp4", listener.local_addr().expect("addr"));
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let _ = stream.write_all(&reply);
+        });
+        url
+    }
+
+    fn video_tempdir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ng-video-dl-{}-{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn video_cut_off_midway_is_not_left_as_cached() {
+        let dir = video_tempdir();
+        let dest = dir.join("1.mp4");
+        let mut reply =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n".to_vec();
+        reply.extend_from_slice(&[7u8; 400]);
+        let url = serve_once(reply);
+        assert!(download_file_with(&video_agent(), &url, &dest).is_err());
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .flatten()
+            .collect();
+        assert!(left.is_empty(), "no partial video is left behind: {left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn complete_video_is_saved_under_its_name() {
+        let dir = video_tempdir();
+        let dest = dir.join("1.mp4");
+        let mut reply =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 300\r\nConnection: close\r\n\r\n".to_vec();
+        reply.extend_from_slice(&[9u8; 300]);
+        let url = serve_once(reply);
+        download_file_with(&video_agent(), &url, &dest).expect("download");
+        assert_eq!(std::fs::read(&dest).expect("saved").len(), 300);
+        assert!(!dir.join("1.mp4.part").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn failed_rubberband_leaves_no_variant_behind() {

@@ -189,21 +189,81 @@ fn migrate_cache_data_to_targets(targets: &CachePaths) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a setup run is in flight, and the last progress it reported.
+struct SetupRunState {
+    running: bool,
+    last: Option<SetupProgress>,
+}
+
+static SETUP_RUN: std::sync::Mutex<SetupRunState> = std::sync::Mutex::new(SetupRunState {
+    running: false,
+    last: None,
+});
+
+fn setup_run_state() -> std::sync::MutexGuard<'static, SetupRunState> {
+    SETUP_RUN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Marks a setup run as in flight until dropped.
+struct SetupRun(());
+
+impl Drop for SetupRun {
+    fn drop(&mut self) {
+        let mut state = setup_run_state();
+        state.running = false;
+        state.last = None;
+    }
+}
+
+/// Starts a setup run, or returns the progress of the one already running.
+fn begin_setup_run() -> Result<SetupRun, Option<SetupProgress>> {
+    let mut state = setup_run_state();
+    if state.running {
+        return Err(state.last.clone());
+    }
+    state.running = true;
+    state.last = None;
+    Ok(SetupRun(()))
+}
+
+fn record_setup_progress(progress: &SetupProgress) {
+    setup_run_state().last = Some(progress.clone());
+}
+
 pub fn run_vendor_setup(
     folders: SetupFolders,
     mut on_progress: impl FnMut(SetupProgress) + Send,
     mut on_data_migrated: impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
+    // A second Continue press before the first progress arrived, or the
+    // window reloading mid-setup and the user pressing Continue again, used to
+    // start a second run that wrote the same `.part` downloads and the same
+    // venv at once. Show the running one's progress instead; its finish or
+    // error reaches the window as usual.
+    let _run = match begin_setup_run() {
+        Ok(run) => run,
+        Err(last) => {
+            info!("[vendor] setup is already running; not starting another run");
+            if let Some(progress) = last {
+                on_progress(progress);
+            }
+            return Ok(());
+        }
+    };
     // The running analyzer locks files in the venv (and the vendor folder
     // that may be cleared or moved below) on Windows; keep it stopped until
     // setup returns.
     let _analyzer_paused = crate::analyzer::pause_for_setup();
     let mut emit = |step: SetupStep, percent: usize, action: String| {
-        on_progress(SetupProgress {
+        let progress = SetupProgress {
             step,
             percent,
             action,
-        });
+        };
+        record_setup_progress(&progress);
+        on_progress(progress);
     };
 
     let mut cleared_vendor = false;
@@ -425,6 +485,15 @@ fn download_attempt(agent: &ureq::Agent, url: &str, part: &Path) -> Result<(), A
             (false, total)
         }
         416 => {
+            // The whole file is already on disk: the download finished but
+            // was not moved into place (the app closed, or antivirus held
+            // the new file). Throwing it away meant fetching it all again.
+            let remote_total = header_str(&resp, "content-range")
+                .and_then(|v| v.trim().rsplit_once('/'))
+                .and_then(|(_, total)| total.trim().parse::<u64>().ok());
+            if offset > 0 && remote_total == Some(offset) {
+                return Ok(());
+            }
             // Our partial file is longer than the remote one: it changed.
             remove_partial(part);
             return Err(AttemptError::Retry("HTTP 416 while resuming".to_string()));
@@ -497,7 +566,7 @@ fn download_to_file_with(
         let before = file_len(&part);
         match download_attempt(agent, url, &part) {
             Ok(()) => {
-                std::fs::rename(&part, dest).map_err(|e| {
+                rename_waiting_for_scan(&part, dest).map_err(|e| {
                     format!("Cannot move download into place {}: {e}", dest.display())
                 })?;
                 let _ = std::fs::remove_file(validator_path(&part));
@@ -554,13 +623,42 @@ fn download_and_install(
     Err(last_err)
 }
 
+/// Renames `from` to `to`, waiting out a short lock: Windows Defender scans a
+/// freshly written `.exe` or archive and holds it meanwhile, so the rename
+/// failed with "being used by another process" and setup threw away a good
+/// download and fetched it again.
+fn rename_waiting_for_scan(from: &Path, to: &Path) -> std::io::Result<()> {
+    const ATTEMPTS: u32 = 10;
+    let mut attempt = 1;
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if attempt < ATTEMPTS
+                    && (e.kind() == std::io::ErrorKind::PermissionDenied
+                        // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+                        || matches!(e.raw_os_error(), Some(32 | 33))) =>
+            {
+                warn!(
+                    "[vendor] {} is locked ({e}); waiting before renaming it",
+                    from.display()
+                );
+                std::thread::sleep(Duration::from_millis(500));
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Copies `src` to `dest` through a temporary name, so a power cut never
 /// leaves a truncated binary under the final name.
 fn install_file_atomically(src: &Path, dest: &Path) -> Result<(), String> {
     let tmp = partial_path(dest);
     std::fs::copy(src, &tmp).map_err(|e| format!("Failed to copy {}: {e}", dest.display()))?;
     mark_executable(&tmp)?;
-    std::fs::rename(&tmp, dest).map_err(|e| format!("Failed to install {}: {e}", dest.display()))
+    rename_waiting_for_scan(&tmp, dest)
+        .map_err(|e| format!("Failed to install {}: {e}", dest.display()))
 }
 
 fn extract_archive(archive: &Path, dest_dir: &Path) -> Result<(), String> {
@@ -1419,6 +1517,43 @@ mod tests {
     }
 
     #[test]
+    fn complete_partial_is_kept_when_the_server_says_416() {
+        let data = payload(500, 5);
+        let (url, seen) = serve(
+            2,
+            Box::new(move |i, head| match i {
+                0 if head.contains("range: bytes=500-") => response(
+                    "416 Range Not Satisfiable",
+                    &[
+                        "Content-Range: bytes */500".into(),
+                        "Content-Length: 0".into(),
+                    ],
+                    b"",
+                ),
+                _ => response(
+                    "500 Internal Server Error",
+                    &["Content-Length: 0".into()],
+                    b"",
+                ),
+            }),
+        );
+        let dir = tempdir();
+        let dest = dir.join("file.bin");
+        let part = partial_path(&dest);
+        std::fs::write(&part, &data).expect("write part");
+        std::fs::write(validator_path(&part), "\"v1\"").expect("write validator");
+
+        quick_download(&url, &dest).expect("download");
+
+        assert_eq!(std::fs::read(&dest).expect("read"), data);
+        assert_eq!(
+            seen.lock().expect("lock").len(),
+            1,
+            "nothing is fetched again"
+        );
+    }
+
+    #[test]
     fn restarts_when_the_remote_file_changed() {
         let new = payload(300, 99);
         let served = new.clone();
@@ -1528,6 +1663,24 @@ mod tests {
         assert_eq!(installed, good);
         assert!(!archive.exists(), "archive is removed after install");
         assert_eq!(seen.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn a_second_setup_run_waits_for_the_first() {
+        let first = begin_setup_run().expect("no run in flight");
+        assert!(matches!(begin_setup_run(), Err(None)));
+        record_setup_progress(&SetupProgress {
+            step: SetupStep::Dependencies,
+            percent: 70,
+            action: "Installing python dependencies...".to_string(),
+        });
+        match begin_setup_run() {
+            Err(Some(progress)) => assert_eq!(progress.percent, 70),
+            _ => panic!("a second run started while the first was running"),
+        }
+        drop(first);
+        let again = begin_setup_run();
+        assert!(again.is_ok(), "a run can start once the first ended");
     }
 
     #[test]
