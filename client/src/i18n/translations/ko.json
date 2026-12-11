@@ -268,7 +268,7 @@
   "lyrics.language.selectLanguage2": "언어 선택",
   "lyrics.lrclib.lineCount.one": "{{count}}줄",
   "lyrics.lrclib.lineCount.other": "{{count}}줄",
-  "lyrics.lrclib.loadError": "LRCLIB 결과를 불러오지 못했어요",
+  "lyrics.lrclib.loadError": "LRCLIB 결과를 불러오지 못했어요. 인터넷 연결을 확인한 뒤 가사 편집을 다시 열어 주세요.",
   "lyrics.lrclibMatches.lrcAvailable": "• LRC 있음",
   "lyrics.lrclibMatches.noLrclibMatchesFoundForThisSong": "이 곡의 LRCLIB 결과가 없어요.",
   "lyrics.lrclibMatches.searchingLrclib": "LRCLIB 검색 중…",

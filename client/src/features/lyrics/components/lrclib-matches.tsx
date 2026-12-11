@@ -86,7 +86,13 @@ export const LrclibMatches = ({
     );
   }
   if (isError) {
-    return <p className="text-destructive">{errorMessage ?? t('lyrics.lrclib.loadError')}</p>;
+    // The app's own words: the error text is English and technical (LRCLIB
+    // unreachable without internet), so it is only kept as a tooltip.
+    return (
+      <p className="text-destructive" title={errorMessage ?? undefined}>
+        {t('lyrics.lrclib.loadError')}
+      </p>
+    );
   }
   if (candidates.length === 0) {
     return (

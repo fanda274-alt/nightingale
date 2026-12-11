@@ -968,7 +968,8 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
             let candidates =
                 tokio::task::spawn_blocking(move || search_lrclib_for_hash(&args.file_hash))
                     .await
-                    .map_err(blocking_task_err)?;
+                    .map_err(blocking_task_err)?
+                    .map_err(ApiError::internal)?;
             Ok(serde_json::to_value(candidates).map_err(serde_err)?)
         }
         "save_lyrics" => {
