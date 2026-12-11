@@ -483,6 +483,7 @@ def read_wipes(path: str, info: VideoInfo, palette: Palette) -> WipeReading:
     return WipeReading(lines, fps, width)
 
 
+MAX_FRAME_JUMP = 3.5  # text heights (about syllables) the front may move from one frame to the next
 TEXT_SEEN = 0.1  # share of a line's frames a column must show unsung text to count as text
 SPLIT_CHANGE = 0.3  # share of text columns that must change at once for a new line
 
@@ -559,6 +560,11 @@ def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: flo
         span = x1 - x0
         if fx[-1] - x0 < 0.6 * span or fx[0] - x0 > 0.3 * span:
             continue  # not a sung line (title card, preview that never got wiped)
+        if text_h > 0 and fx.size >= 2 and np.diff(fx).max() > MAX_FRAME_JUMP * text_h:
+            # Many syllables turned sung from one frame to the next: no one
+            # sings that fast. A cut or a page change, not a wipe; leave the
+            # line for the lyrics to fill in rather than time it wrong.
+            continue
         xs = np.arange(x0, x1 + 1, dtype=np.float64)
         ts = _crossing_times(fx, ft, xs)
         profile = seen[x0:x1] >= max(3, TEXT_SEEN * (r1 - r0))

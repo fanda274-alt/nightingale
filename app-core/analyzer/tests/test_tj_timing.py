@@ -255,6 +255,24 @@ class HelperTest(unittest.TestCase):
         with self.assertRaises(T.TjTimingError):
             T._check_line_spans(reading, match, _Map(lambda t: min(t, 21.0)))
 
+    def test_line_wiped_in_one_jump_is_not_timed(self):
+        def band(front):  # front column per frame; text in columns 50..250
+            n, w = len(front), 300
+            U = np.zeros((n, w), dtype=np.uint16)
+            S = np.zeros((n, w), dtype=np.uint16)
+            for t, f in enumerate(front):
+                U[t, max(50, f):250] = 6
+                S[t, 50:max(50, f)] = 6
+            return T._band_lines(0, U, S, 30.0, 20.0)
+
+        steady = [50] * 10 + list(range(50, 250, 5)) + [250] * 10
+        lines = band(steady)
+        self.assertEqual(len(lines), 1)
+        self.assertAlmostEqual(lines[0].end - lines[0].start, 40 / 30.0, delta=0.1)
+        # The same line shown, then all of it sung from one frame to the next
+        # (the video skips a part): not a wipe anyone sang.
+        self.assertEqual(band([50] * 30 + [250] * 30), [])
+
     def test_estimated_words_need_room(self):
         words = T.split_lyric_words(["하나 둘", "셋 넷 다섯 여섯", "일곱 여덟"])
         timed = {"start": 0.0, "end": 0.5, "_syl": []}
