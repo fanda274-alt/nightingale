@@ -13,7 +13,12 @@ def run_ffmpeg(args, what):
     proc = subprocess.run(
         [os.environ.get("FFMPEG_PATH", "ffmpeg"), "-v", "error", *args],
         capture_output=True,
-        text=True,
+        # ffmpeg writes UTF-8 (file names included). Without an explicit
+        # codec Python decodes with the locale's (cp949 on Korean Windows), so a
+        # Korean file name in the error turned the real failure into a
+        # UnicodeDecodeError.
+        encoding="utf-8",
+        errors="replace",
     )
     if proc.returncode != 0:
         detail = (proc.stderr or "").strip()[-MAX_FFMPEG_STDERR_CHARS:]
