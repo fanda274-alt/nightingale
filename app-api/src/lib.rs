@@ -343,10 +343,15 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
 
     match name {
         // ── Config ───────────────────────────────────────────────────────
-        "load_config" => Ok(serde_json::to_value(AppConfig::load()).map_err(serde_err)?),
-        "save_config" => save_config_cmd(events, payload),
+        // Config reads and writes wait on the config lock and the disk, so
+        // they, like the cache commands below, run off the async threads.
+        "load_config" => {
+            let config = blocking(AppConfig::load).await?;
+            Ok(serde_json::to_value(config).map_err(serde_err)?)
+        }
+        "save_config" => blocking(move || save_config_cmd(events, payload)).await?,
         "analyzer_setup_refresh_needed" => Ok(Value::Bool(
-            AppConfig::load().analyzer_setup_refresh_needed(),
+            blocking(|| AppConfig::load().analyzer_setup_refresh_needed()).await?,
         )),
 
         // ── Backgrounds ─────────────────────────────────────────────────
@@ -356,23 +361,29 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
         "load_custom_background_shader" => load_custom_background_shader_cmd(payload),
 
         // ── Cache ────────────────────────────────────────────────────────
+        // Walking or deleting gigabytes of cache takes seconds on the car
+        // PC; on an async thread it stalled every other command meanwhile.
         "calculate_cache_stats" => {
-            Ok(serde_json::to_value(CacheStats::calculate()).map_err(serde_err)?)
+            let stats = blocking(CacheStats::calculate).await?;
+            Ok(serde_json::to_value(stats).map_err(serde_err)?)
         }
         "clear_videos_command" => {
-            app_core::clear_videos();
+            blocking(app_core::clear_videos).await?;
             Ok(Value::Null)
         }
         "clear_models_command" => {
-            app_core::clear_models();
+            blocking(app_core::clear_models).await?;
             Ok(Value::Null)
         }
         "clear_all" => {
-            app_core::clear_models();
-            app_core::clear_videos();
+            blocking(|| {
+                app_core::clear_models();
+                app_core::clear_videos();
+            })
+            .await?;
             Ok(Value::Null)
         }
-        "read_log" => Ok(Value::String(read_log_tail())),
+        "read_log" => Ok(Value::String(blocking(read_log_tail).await?)),
 
         // ── Profile ──────────────────────────────────────────────────────
         "load_profiles" => Ok(serde_json::to_value(ProfileStore::load()).map_err(serde_err)?),
@@ -1136,6 +1147,15 @@ fn serde_err(e: serde_json::Error) -> ApiError {
 
 fn blocking_task_err(error: tokio::task::JoinError) -> ApiError {
     ApiError::internal(format!("blocking command failed: {error}"))
+}
+
+/// Runs `work` on tokio's blocking pool.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(blocking_task_err)
 }
 
 fn deserialize<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, ApiError> {
