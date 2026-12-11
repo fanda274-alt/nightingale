@@ -81,6 +81,7 @@ def _run_with_profile(cmd, device, profile):
             free_gpu_fn=hard_free_gpu,
             skip_transcription=bool(cmd.get("skip_transcription", False)),
             skip_separation=bool(cmd.get("skip_separation", False)),
+            tj_video=cmd.get("tj_video") or None,
         )
 
 

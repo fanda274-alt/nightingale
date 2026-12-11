@@ -17,6 +17,8 @@ Nightingale이 노래 찾기 전용 venv의 Python으로 하위 명령을 실행
 
 karaoke는 TJ노래방 채널의 노래방 영상(반주 + 화면 가사)입니다.
   song_finder.py recognize --pcm FILE   (16kHz mono s16le)
+  song_finder.py tj --title T --artist A [--duration S] --out PATH --ffmpeg PATH
+    (가사 타이밍용 TJ 영상을 찾아 작게 받기; 못 찾으면 code "tj_not_found")
 
 실패하면 {"event":"error","code":...,"message":...}를 쓰고 종료 코드 1로 끝납니다.
 """
@@ -701,6 +703,275 @@ def recognize_korean(pcm: bytes, rate: int = 16000) -> str:
 
 
 # ---------------------------------------------------------------------------
+# TJ 영상으로 가사 타이밍 (분석기가 화면 가사의 색 바뀜을 읽어 단어 시간을 정함)
+#   song_finder.py tj --title T --artist A [--duration SECS] --out PATH [--ffmpeg PATH]
+# ---------------------------------------------------------------------------
+
+# 화면 가사만 읽으면 돼서 작게 받습니다 (360p 우선, 최대 480p, 소리 포함).
+# 분석기는 가로 640px로 읽으니 360p(640x360)면 충분하고, 차 안 Wi-Fi에서도 금방 받아요.
+TJ_TIMING_FORMAT = {
+    "format": "bv*[height<=480]+ba/b[height<=480]",
+    "format_sort": ["res:360", "vcodec:h264", "acodec:aac"],
+    "merge_output_format": "mp4",
+}
+
+# 이 낱말이 괄호 안에 있으면 곡 이름의 다른 표기가 아니라 덧붙인 정보입니다.
+_TJ_EXTRA_WORDS = ("feat", "ft", "featuring", "prod", "with", "from", "ost", "ver", "version", "remaster",
+                   "remastered", "live", "inst", "mr", "melody", "key", "shorts", "remix", "acoustic",
+                   "edit", "라이브", "멜로디", "남자키", "여자키", "리믹스", "어쿠스틱", "드라마", "영화")
+# 원곡과 다른 판: 검색한 제목에 없으면 감점합니다 (평범한 판이 있으면 그쪽을 고르게).
+_TJ_VARIANT_WORDS = ("live", "라이브", "mr", "멜로디", "melody", "남자키", "여자키", "key", "remix",
+                     "리믹스", "acoustic", "어쿠스틱", "inst", "ver.", "version")
+_TJ_REJECT_WORDS = ("shorts", "#shorts", "미리듣기", "preview", "teaser", "티저")
+_FEAT_TAIL_RE = re.compile(r"\s*(?:\(|\[)?\s*(?:feat\.?|ft\.|featuring|prod\.?\s*by|prod\.)\s.*$", re.I)
+_ARTIST_SPLIT_RE = re.compile(r"\s*(?:,|&|/|\+|\s[x×]\s|\sand\s|\s그리고\s|·)\s*", re.I)
+
+TJ_MIN_TITLE = 0.7
+TJ_MIN_ARTIST = 0.7
+
+
+def _is_extra_tag(inner: str) -> bool:
+    low = unicodedata.normalize("NFKC", inner).lower()
+    return any(_has_word(low, w) for w in _TJ_EXTRA_WORDS)
+
+
+def tj_variants(text: str) -> set[str]:
+    """한 이름의 비교용 표기들: '좋은날(Good Day)' → {'좋은날goodday', '좋은날', 'goodday'}.
+
+    덧붙인 괄호((Feat. X), (Live), (MR) …)는 빼고, 이름의 다른 표기인 괄호는 따로 넣습니다.
+    """
+    t = unicodedata.normalize("NFKC", text or "").lower()
+    t = _FEAT_TAIL_RE.sub("", t)
+    out: set[str] = set()
+    inners = [m.group(1) for m in BRACKET_RE.finditer(t)]
+    outside = BRACKET_RE.sub(" ", t)
+    kept = BRACKET_RE.sub(lambda m: " " if _is_extra_tag(m.group(1)) else m.group(0), t)
+    out.add(normalize(kept))
+    out.add(normalize(outside))
+    for inner in inners:
+        if not _is_extra_tag(inner):
+            out.add(normalize(inner))
+    out.discard("")
+    return out
+
+
+def tj_artist_variants(text: str) -> set[str]:
+    """가수 이름 표기들. 여러 명이면 한 명씩도 넣습니다 ('아이유, 박명수' → 둘 다)."""
+    t = unicodedata.normalize("NFKC", text or "")
+    t = _FEAT_TAIL_RE.sub("", t)
+    out = tj_variants(t)
+    for part in _ARTIST_SPLIT_RE.split(t):
+        out |= tj_variants(part)
+    out.discard("")
+    return out
+
+
+def name_similarity(query: set[str], cand: set[str]) -> float:
+    """1.0 같은 표기가 있음, 0.8 한쪽이 다른 쪽을 대부분 포함, 0.7 철자가 거의 같음, 0 다름."""
+    if not query or not cand:
+        return 0.0
+    if query & cand:
+        return 1.0
+    from difflib import SequenceMatcher
+
+    best = 0.0
+    for q in query:
+        for c in cand:
+            short, long_ = (q, c) if len(q) <= len(c) else (c, q)
+            if len(short) >= 2 and short in long_ and len(short) / len(long_) >= 0.6:
+                best = max(best, 0.8)
+            elif min(len(q), len(c)) >= 4 and SequenceMatcher(None, q, c).ratio() >= 0.88:
+                best = max(best, 0.7)
+    return best
+
+
+@dataclass
+class TjMatch:
+    candidate: Candidate
+    score: float
+    title_sim: float
+    artist_sim: float
+    notes: list[str] = field(default_factory=list)
+
+
+def _words_in(text: str, words: tuple[str, ...]) -> list[str]:
+    low = unicodedata.normalize("NFKC", text or "").lower()
+    return [w for w in words if _has_word(low, w)]
+
+
+def judge_tj_candidate(cand: Candidate, title: str, artist: str, duration: float | None) -> TjMatch | None:
+    """이 TJ 영상이 찾는 곡이 맞으면 점수와 함께, 확실하지 않으면 None."""
+    if "live_stream" in cand.notes or "too_short" in cand.notes:
+        return None
+    if _words_in(cand.title, _TJ_REJECT_WORDS):
+        return None
+    c_artist, c_title = (cand.artist, cand.song_title) if (cand.artist or cand.song_title) else karaoke_meta(cand.title)
+    q_title = strip_tags(title)
+    title_sim = name_similarity(tj_variants(q_title), tj_variants(c_title))
+    if title_sim < TJ_MIN_TITLE:
+        return None
+
+    notes: list[str] = []
+    q_artists = tj_artist_variants(artist)
+    if q_artists:
+        artist_sim = name_similarity(q_artists, tj_artist_variants(c_artist)) if c_artist else 0.0
+        if artist_sim < TJ_MIN_ARTIST:
+            # 제목에서 가수를 못 나눈 영상: 가수 이름이 제목 어딘가에 있으면 인정합니다.
+            whole = normalize(cand.title)
+            if any(len(a) >= 2 and a in whole for a in q_artists):
+                artist_sim = 0.7
+                notes.append("artist_in_title")
+            else:
+                return None
+    else:
+        # 가수를 모르면 제목이 정확히 같을 때만 믿습니다.
+        if title_sim < 1.0:
+            return None
+        artist_sim = 0.0
+        notes.append("no_artist")
+
+    score = 40 * title_sim + 30 * artist_sim + 0.2 * cand.score
+    asked = unicodedata.normalize("NFKC", f"{title} {artist}").lower()
+    for w in _words_in(cand.title, _TJ_VARIANT_WORDS):
+        if not _has_word(asked, w):
+            score -= 20
+            notes.append(f"variant:{w}")
+    if duration and cand.duration:
+        diff = abs(float(cand.duration) - float(duration))
+        # TJ 영상은 시작 안내·끝맺음이 달라 길이가 조금 달라요. 너무 다르면 다른 곡(판)입니다.
+        if diff > max(45.0, 0.3 * float(duration)):
+            return None
+        score -= diff / 5.0
+    return TjMatch(cand, round(score, 1), title_sim, artist_sim, notes)
+
+
+def pick_tj_match(cands: list[Candidate], title: str, artist: str, duration: float | None) -> TjMatch | None:
+    best: TjMatch | None = None
+    for cand in cands:
+        if not cand.id:
+            continue
+        m = judge_tj_candidate(cand, title, artist, duration)
+        if m is not None and (best is None or m.score > best.score):
+            best = m
+    return best
+
+
+def find_tj_video(title: str, artist: str, duration: float | None, tools: Tools,
+                  log: Callable[[str], None],
+                  search: Callable[[str, Tools, Callable[[str], None]], list[Candidate]] | None = None,
+                  ) -> TjMatch | None:
+    """TJ노래방 채널에서 곡을 찾습니다. '제목 가수'로 먼저, 없으면 제목만으로 한 번 더."""
+    search = search or search_karaoke
+    q_title = strip_tags(title).strip()
+    queries = [f"{q_title} {artist}".strip()]
+    if artist.strip():
+        queries.append(q_title)
+    for query in queries:
+        cands = search(query, tools, log)
+        match = pick_tj_match(cands, title, artist, duration)
+        if match is not None:
+            return match
+    return None
+
+
+def download_tj_video(url: str, out: Path, tools: Tools, log: Callable[[str], None],
+                      progress: Callable[[float | None], None]) -> dict:
+    """TJ 영상을 작게 받아 out에 저장합니다. 다 받은 뒤에만 이름을 바꿔서 반쪽 파일이 남지 않아요."""
+    from yt_dlp import YoutubeDL
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    finished = [0.0]
+
+    def hook(d: dict) -> None:
+        share = part_share(d.get("info_dict") or {}, True)
+        if d.get("status") == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            if total:
+                done = d.get("downloaded_bytes") or 0
+                progress(min(100.0, (finished[0] + share * min(1.0, done / total)) * 100))
+        elif d.get("status") == "finished":
+            finished[0] += share
+
+    with tempfile.TemporaryDirectory(prefix="nightingale-tj-") as tmp:
+        opts = ydl_base_opts(tools, log) | TJ_TIMING_FORMAT | {
+            "outtmpl": {"default": str(Path(tmp) / "%(id)s.%(ext)s")},
+            "progress_hooks": [hook],
+            "overwrites": True,
+        }
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+        if info is None:
+            raise RuntimeError("영상을 받지 못했어요.")
+        downloads = info.get("requested_downloads") or []
+        src = Path(downloads[0]["filepath"]) if downloads and downloads[0].get("filepath") else None
+        if src is None or not src.exists():
+            files = [p for p in Path(tmp).iterdir() if p.is_file() and not p.name.endswith(".part")]
+            if not files:
+                raise RuntimeError("받은 파일을 찾지 못했어요.")
+            src = max(files, key=lambda p: p.stat().st_size)
+        if src.stat().st_size == 0:
+            raise RuntimeError("받은 파일이 비어 있어요.")
+        part = out.with_name(out.name + ".part")
+        try:
+            shutil.move(str(src), str(part))
+            os.replace(part, out)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+    return info
+
+
+def cmd_tj(args: argparse.Namespace) -> int:
+    tools = Tools(args.ffmpeg or None, find_deno())
+    title = (args.title or "").strip()
+    artist = (args.artist or "").strip()
+    if not title:
+        emit({"event": "error", "code": "tj_not_found", "message": "no title to look up"})
+        return 1
+    duration = args.duration if args.duration and args.duration > 0 else None
+    try:
+        match = find_tj_video(title, artist, duration, tools, _stderr_log)
+    except Exception as exc:
+        message = str(exc) or type(exc).__name__
+        emit({"event": "error", "code": classify_error(message, "search_failed"), "message": message})
+        return 1
+    if match is None:
+        emit({"event": "error", "code": "tj_not_found",
+              "message": f"no TJ karaoke video matches {title!r} by {artist!r}"})
+        return 1
+    cand = match.candidate
+    _stderr_log(f"[song_finder] TJ match: {cand.title} ({cand.id}) score={match.score} "
+                f"title={match.title_sim} artist={match.artist_sim} {' '.join(match.notes)}")
+    last = [-10.0]
+
+    def on_progress(pct: float | None) -> None:
+        if pct is not None and abs(pct - last[0]) < 1.0 and pct < 100.0:
+            return
+        if pct is not None:
+            last[0] = pct
+        emit({"event": "progress", "stage": "downloading", "percent": pct})
+
+    url = f"https://www.youtube.com/watch?v={cand.id}"
+    try:
+        download_tj_video(url, Path(args.out), tools, _stderr_log, on_progress)
+    except Exception as exc:
+        message = str(exc) or type(exc).__name__
+        emit({"event": "error", "code": classify_error(message, "download_failed"), "message": message})
+        return 1
+    c_artist, c_title = karaoke_meta(cand.title)
+    emit({
+        "event": "done",
+        "path": str(Path(args.out)),
+        "videoId": cand.id,
+        "title": c_title,
+        "artist": c_artist,
+        "duration": float(cand.duration) if cand.duration else None,
+        "score": match.score,
+    })
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # 명령줄
 # ---------------------------------------------------------------------------
 
@@ -792,12 +1063,18 @@ def build_parser() -> argparse.ArgumentParser:
     recognize = sub.add_parser("recognize")
     recognize.add_argument("--pcm", required=True)
     recognize.add_argument("--rate", type=int, default=16000)
+    tj = sub.add_parser("tj")
+    tj.add_argument("--title", required=True)
+    tj.add_argument("--artist", default="")
+    tj.add_argument("--duration", type=float, default=0.0)
+    tj.add_argument("--out", required=True)
+    tj.add_argument("--ffmpeg", default="")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    handlers = {"search": cmd_search, "download": cmd_download, "recognize": cmd_recognize}
+    handlers = {"search": cmd_search, "download": cmd_download, "recognize": cmd_recognize, "tj": cmd_tj}
     try:
         return handlers[args.command](args)
     except Exception as exc:  # 어떤 실패든 Nightingale이 읽을 수 있는 한 줄로
