@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 
-import { setFullScreen, isFullScreen as tauriIsFullScreen } from '@/bridge/fullScreen';
+import {
+  FULLSCREEN_CHANGE_EVENT,
+  setFullScreen,
+  isFullScreen as tauriIsFullScreen,
+} from '@/bridge/fullScreen';
 import { clampPlaybackScale, DEFAULT_PLAYBACK_SCALE } from '@/features/playback/lib/display-scale';
 import { BackgroundSettings } from '@/features/settings/components/background-settings';
 import {
@@ -187,7 +191,11 @@ export const SettingsPage = () => {
       setIsFullScreen(await tauriIsFullScreen());
     };
 
-    void updateIsFullScreen();
+    const refresh = () => void updateIsFullScreen();
+    refresh();
+    // F11 (title bar) changes the window mode while this page is open.
+    window.addEventListener(FULLSCREEN_CHANGE_EVENT, refresh);
+    return () => window.removeEventListener(FULLSCREEN_CHANGE_EVENT, refresh);
   }, []);
 
   const updateMicMonitorGain = (gain: number) => {
@@ -374,7 +382,7 @@ export const SettingsPage = () => {
                   <Label htmlFor="playback-mode-1">{t('settings.playbackMode')}</Label>
                   <Hint>{t('settings.chooseWhetherPlaybackReplacesTheDescription')}</Hint>
                   <SettingsSelect
-                    id="settings.playbackMode1"
+                    id="playback-mode-1"
                     label={t('settings.playbackMode')}
                     placeholder={t('settings.selectPlaybackMode')}
                     value={playback.mode}
@@ -405,7 +413,7 @@ export const SettingsPage = () => {
                   </Label>
                   <Hint>{t('settings.topMovesPlaybackHudAndDescription')}</Hint>
                   <SettingsSelect
-                    id="settings.lyricsVerticalPosition1"
+                    id="lyrics-vertical-position-1"
                     label={t('settings.lyricsVerticalPosition')}
                     placeholder={t('settings.selectVerticalPosition')}
                     value={lyricsVertical}
@@ -424,7 +432,7 @@ export const SettingsPage = () => {
                   </Label>
                   <Hint>{t('settings.alignLyricsLeftCenterOrDescription')}</Hint>
                   <SettingsSelect
-                    id="settings.lyricsHorizontalPosition1"
+                    id="lyrics-horizontal-position-1"
                     label={t('settings.lyricsHorizontalPosition')}
                     placeholder={t('settings.selectHorizontalPosition')}
                     value={lyricsHorizontal}
@@ -493,7 +501,7 @@ export const SettingsPage = () => {
                 <Label htmlFor="separator-1">{t('settings.vocalSeparator')}</Label>
                 <Hint>{t('settings.howVocalsAreSplitFromTheMusic')}</Hint>
                 <SettingsSelect
-                  id="settings.separator1"
+                  id="separator-1"
                   label={t('settings.separator')}
                   placeholder={t('settings.selectASeparator')}
                   value={analysis.separator}
@@ -508,7 +516,7 @@ export const SettingsPage = () => {
                 <Label htmlFor="asr-engine-1">{t('settings.transcriptionModel')}</Label>
                 <Hint>{t('settings.turnsTheVocalsIntoLyrics')}</Hint>
                 <SettingsSelect
-                  id="settings.asrEngine1"
+                  id="asr-engine-1"
                   label={t('settings.asrEngine')}
                   placeholder={t('settings.selectAnEngine')}
                   value={asrEngine}
@@ -524,7 +532,7 @@ export const SettingsPage = () => {
                     <Label htmlFor="model-1">{t('settings.modelSize')}</Label>
                     <Hint>{t('settings.smallerModelsAreFasterButDescription')}</Hint>
                     <SettingsSelect
-                      id="settings.model1"
+                      id="model-1"
                       label={t('settings.modelSize')}
                       placeholder={t('settings.selectAModelSize')}
                       value={analysis.whisperModel}
@@ -552,7 +560,7 @@ export const SettingsPage = () => {
                 <Label htmlFor="align-backend-1">{t('settings.alignmentModel')}</Label>
                 <Hint>{t('settings.howEachWordIsTimedDescription')}</Hint>
                 <SettingsSelect
-                  id="settings.alignBackend1"
+                  id="align-backend-1"
                   label={t('settings.forcedAlignment')}
                   placeholder={t('settings.selectAnAlignmentBackend')}
                   value={analysis.alignBackend}
