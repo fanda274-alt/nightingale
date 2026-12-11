@@ -142,7 +142,10 @@ impl CacheDir {
             self.lyrics_path(hash),
             self.playable_video_path(hash),
             self.key_unknown_path(hash),
-        ] {
+        ]
+        .into_iter()
+        .chain(crate::song_finder::tj_cache_files(&self.path, hash))
+        {
             if path.is_file() {
                 let _ = std::fs::remove_file(&path);
             }

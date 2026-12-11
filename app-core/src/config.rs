@@ -286,6 +286,9 @@ pub struct AppConfig {
     pub align_backend: Option<String>,
     pub vocal_detection_threshold_pct: Option<f64>,
     pub auto_analyze: Option<bool>,
+    /// When `true` (the default), analysis looks for the song's TJ노래방
+    /// karaoke video and times the lyrics from it.
+    pub tj_timing: Option<bool>,
     /// When `true`, the results screen starts the next queued song by itself
     /// after a short countdown.
     pub auto_continue_queue: Option<bool>,
@@ -366,6 +369,7 @@ impl Default for AppConfig {
             align_backend: None,
             vocal_detection_threshold_pct: None,
             auto_analyze: None,
+            tj_timing: None,
             auto_continue_queue: None,
             song_list_view: None,
             playback_hud_view: None,
@@ -648,6 +652,10 @@ impl AppConfig {
 
     pub fn auto_analyze(&self) -> bool {
         self.auto_analyze.unwrap_or(false)
+    }
+
+    pub fn tj_timing(&self) -> bool {
+        self.tj_timing.unwrap_or(true)
     }
 
     pub fn mic_monitor_gain(&self) -> f32 {
