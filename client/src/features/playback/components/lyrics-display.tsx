@@ -193,14 +193,12 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
       }
 
       updateCountdown(countdownRef.current, visibility.showCountdown, visibility.timeUntil);
-      // Bridged finished lines are past every word's end, so treating them as
-      // active keeps the already-sung colors instead of dropping to unsung.
-      updateWordSpans(
-        wordRefs.current,
-        visibility.segment.words,
-        time,
-        visibility.isActive || visibility.bridgeShortGap,
-      );
+      // Colour every shown line. Bridged finished lines are past every word's
+      // end, so they keep the already-sung colours instead of dropping to
+      // unsung. A line counted down in place starts its wipe at the word lead
+      // (WORD_HIGHLIGHT_LEAD), which comes before the line turns active
+      // (LYRICS_LEAD); gating on `isActive` made the wipe jump ahead there.
+      updateWordSpans(wordRefs.current, visibility.segment.words, time, visibility.showCurrent);
       appliedIdxRef.current = idx;
     };
 

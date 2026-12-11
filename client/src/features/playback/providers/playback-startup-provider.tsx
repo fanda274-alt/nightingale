@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { themeKey } from '@/features/playback/components/theme';
+import { useLatestRef } from '@/shared/hooks/use-latest-ref';
 
 import {
   PlaybackStartupActionsContext,
@@ -16,7 +17,8 @@ import {
 } from './playback-transport-context';
 
 export function PlaybackStartupProvider({ children }: { children: ReactNode }) {
-  const { isReady: audioReady } = usePlaybackTransportState();
+  const { isReady: audioReady, paused } = usePlaybackTransportState();
+  const pausedRef = useLatestRef(paused);
   const { startPlayback } = usePlaybackTransportActions();
   const { isReady: transcriptReady } = usePlaybackTranscriptState();
   const { theme } = usePlaybackThemeState();
@@ -49,9 +51,15 @@ export function PlaybackStartupProvider({ children }: { children: ReactNode }) {
       return undefined;
     }
 
-    const playbackFrame = requestAnimationFrame(startPlayback);
+    // Paused during loading (Space, the gamepad's back button, a phone): stay
+    // paused behind the pause overlay; Continue starts the audio.
+    const playbackFrame = requestAnimationFrame(() => {
+      if (!pausedRef.current) {
+        startPlayback();
+      }
+    });
     return () => cancelAnimationFrame(playbackFrame);
-  }, [startPlayback, started]);
+  }, [pausedRef, startPlayback, started]);
 
   const stateValue = useMemo<PlaybackStartupState>(() => ({ started }), [started]);
   const actionsValue = useMemo<PlaybackStartupActions>(
