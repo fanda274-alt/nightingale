@@ -149,6 +149,46 @@ class TjVideoTest(unittest.TestCase):
         layouts, segments, stats = self._read("pink_cards", style)
         self._check(layouts, segments, stats)
 
+    def test_real_tj_looks(self):
+        # What real TJ videos may add (docs/tj_video_layout.md): a third,
+        # purple colour for both singers, a 남/여 note beside each line,
+        # countdown dots, yellow backing parts, shaded letters with a thick
+        # outline and a shadow, "간주중" in a break and a logo in the corner.
+        S = self.S
+        style = S.Style(duet=S.PINK, trio=S.PURPLE, marker=True, countdown=True, chorus_yellow=True,
+                        outline=4.0, shadow=True, interlude=True, logo="corner")
+        layouts, segments, stats = self._read("tj_looks", style)
+        self._check(layouts, segments, stats)
+        starts, _ = _errors(S, self.score, layouts, self.fetched, segments)
+        self.assertLess(float(starts.max()), 0.3, f"start errors {np.round(starts, 3)}")
+
+    @unittest.skipUnless(os.environ.get("NIGHTINGALE_SLOW_TESTS"), "set NIGHTINGALE_SLOW_TESTS=1")
+    def test_more_tj_looks(self):
+        # Each look must be timed right or given up on (TjTimingError), never
+        # timed wrong. On this short clip some give up: the tilde after a held
+        # note leaves too little room for the extra lyric line, and countdown
+        # dots filling in the row itself widen the first line.
+        S = self.S
+        looks = {
+            "ruby": S.Style(ruby=True),
+            "cuts": S.Style(background="cuts", duet=S.PINK, instant_swap=True),
+            "soft_tilde_flash": S.Style(soft_edge=6.0, tilde=True, flash_back=True),
+            "pulse_pink": S.Style(sung=S.PINK, logo="pulse", title_in_rows=True, ending_card=True),
+            "gradient": S.Style(gradient=True, outline=4.0, shadow=True, duet=S.PINK, trio=S.PURPLE),
+            "dots_in_row": S.Style(countdown_inline=True, marker=True),
+            "hd720": S.Style(width=1280, height=720, crf=28, duet=S.PINK, trio=S.PURPLE, marker=True,
+                             gradient=True, outline=4.0, shadow=True, countdown=True, interlude=True),
+        }
+        for name, style in looks.items():
+            with self.subTest(name):
+                try:
+                    layouts, segments, stats = self._read(name, style)
+                except T.TjTimingError:
+                    continue
+                self._check(layouts, segments, stats, med=0.08, p95=0.35)
+                starts, _ = _errors(S, self.score, layouts, self.fetched, segments)
+                self.assertLess(float(starts.max()), 0.4, f"start errors {np.round(starts, 3)}")
+
     def test_block_glyphs_without_font(self):
         # No Korean font: tj_synth draws each syllable as an outlined block.
         layouts, segments, stats = self._read("blocks", font=None)
@@ -489,6 +529,34 @@ class HelperTest(unittest.TestCase):
         self.assertAlmostEqual(spans.units(0, 10), 10.0)
         self.assertEqual(spans.boundaries(0, 10), [])
         self.assertTrue(words[10].spaced and words[11].spaced)
+
+    def test_hue_clusters_split_neighbouring_colours(self):
+        # Blue, purple and pink wipes (TJ's him, both, her) are 60 degrees
+        # apart: three colours, not one smeared one.
+        hist = np.zeros(24)
+        hist[[14, 15, 16]] = [1500, 1700, 270]
+        hist[[17, 18, 19]] = [1650, 640, 30]
+        hist[[20, 21, 22]] = [400, 2000, 1000]
+        got = sorted(T._hue_clusters(hist))
+        self.assertEqual(got, [[14, 15, 16], [17, 18], [20, 21, 22]])  # 19: too few to be either
+        # One colour smeared over two bins stays one.
+        hist = np.zeros(24)
+        hist[[14, 15, 16]] = [4090, 4262, 127]
+        self.assertEqual(T._hue_clusters(hist), [[14, 15]])
+
+    def test_unwiped_mark_beside_a_line_is_left_out(self):
+        n, w = 40, 300
+        U = np.zeros((n, w), dtype=np.uint16)
+        S = np.zeros((n, w), dtype=np.uint16)
+        U[:, 20:40] = 4  # a white 남 in a note left of the line, never wiped
+        S[:, 15:45] = 3  # the note itself, in the sung colour from the start
+        for t in range(n):
+            f = 60 + 7 * max(0, t - 10)  # shown for 10 frames, then wiped
+            U[t, f:250] = 6
+            S[t, 60:min(f, 250)] = 6
+        cols = np.nonzero((U >= 2).sum(axis=0) >= 4)[0]
+        kept = T._drop_unwiped_ends(cols, U, S, 25.0)
+        self.assertEqual((int(kept[0]), int(kept[-1])), (60, 249))
 
     def test_pick_gaps_prefers_wide_gap(self):
         ln = T.TjLine(0, 0.0, 1.0, 0, 200, np.arange(0, 201.0), np.linspace(0, 1, 201))

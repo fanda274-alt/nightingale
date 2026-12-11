@@ -282,12 +282,28 @@ class Style:
     ending_card: bool = False  # white text over the lyric rows after the song
     countdown: bool = False  # four dots counting in each line after a break
     instant_swap: bool = False  # next line replaces a finished one at once (no blank frames)
+    # Variants of how real TJ videos may look (see docs/tj_video_layout.md).
+    gradient: bool = False  # sung fill shades from light (top) to dark (bottom), unsung white to pale grey
+    soft_edge: float = 0.0  # px (reference size) over which the wipe front blends sung into unsung
+    outline: float = 2.0  # outline width (reference px)
+    shadow: bool = False  # dark drop shadow down-right of the text
+    trio: tuple[int, int, int] | None = None  # third colour (both singers, purple) on every third pair
+    marker: bool = False  # a duet marker (coloured note with a white 남/여) left of each line
+    interlude: bool = False  # white "간주중" in the top row during instrumental breaks
+    ruby: bool = False  # small reading under each syllable (furigana / pronunciation), wiped with it
+    logo: str = ""  # "corner": static TJ logo bottom right; "pulse": the logo flashes white/red
+    tilde: bool = False  # TJ draws "~" after a held last syllable; the lyrics do not have it
+    chorus_yellow: bool = False  # the last word of every other line is a yellow backing part, wiped too
+    countdown_inline: bool = False  # the countdown dots sit in the lyric row left of the line, filling left to right
+    flash_back: bool = False  # a finished line turns white again for a moment before it goes
 
     @property
     def scale(self) -> float:
         return self.height / H
 
     def line_colour(self, li: int) -> tuple[int, int, int]:
+        if self.trio is not None and (li // 2) % 3 == 2:
+            return self.trio
         if self.duet is not None and (li // 2) % 2 == 1:
             return self.duet
         return self.sung
@@ -336,19 +352,49 @@ class LineLayout:
         return self.syl[-1][1]
 
 
-def _strip(text: str, x0: float, font, fill, char_x, width: int, strip_h: int, sc: float, stroke: int) -> np.ndarray:
+YELLOW = (255, 214, 40)
+PURPLE = (160, 70, 230)
+RUBY_ROW_TOP = (196, 268)  # rows moved up to make room for the reading under each line
+
+
+def _strip(text: str, x0: float, font, fill, char_x, width: int, strip_h: int, sc: float, stroke: int,
+           st: Style | None = None, fills: list | None = None, ruby_font=None) -> np.ndarray:
+    """One lyric line drawn in one colour state (RGBA, ``strip_h x width``).
+
+    ``fills`` gives each character its own colour (backing parts); ``st``
+    adds the shading, shadow and reading under the line that a style asks for.
+    """
     from PIL import Image, ImageDraw
 
+    st = st or Style()
+    fills = fills or [fill] * len(text)
     img = Image.new("RGBA", (width, strip_h), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
+    y_text = int(4 * sc)
     if font is not None:
-        d.text((x0, int(4 * sc)), text, font=font, fill=fill + (255,), stroke_width=stroke, stroke_fill=OUTLINE + (255,))
+        if st.shadow:
+            off = max(2, int(round(3 * sc)))
+            d.text((x0 + off, y_text + off), text, font=font, fill=(0, 0, 0, 200), stroke_width=stroke,
+                   stroke_fill=(0, 0, 0, 200))
+        # Outline first, then each character's fill on top (one colour per character).
+        d.text((x0, y_text), text, font=font, fill=OUTLINE + (255,), stroke_width=stroke, stroke_fill=OUTLINE + (255,))
+        for (a, _), ch, f in zip(char_x, text, fills):
+            if ch != " ":
+                d.text((a, y_text), ch, font=font, fill=f + (255,))
+        if ruby_font is not None:
+            ry = y_text + int(round((FONT_SIZE + 3) * sc))
+            for (a, b), ch, f in zip(char_x, text, fills):
+                if ch == " ":
+                    continue
+                rw = ruby_font.getlength(ch)
+                d.text(((a + b) / 2 - rw / 2, ry), ch, font=ruby_font, fill=f + (255,),
+                       stroke_width=max(1, stroke // 2), stroke_fill=OUTLINE + (255,))
     else:
         # No Korean font: every syllable is a made-up glyph of outlined strokes
         # (two uprights and two bars), shaped by the character so that lines
         # differ, much like real letters.
         sw = 3 * sc
-        for (a, b), ch in zip(char_x, text):
+        for (a, b), ch, f in zip(char_x, text, fills):
             if ch == " ":
                 continue
             top, bot = 8 * sc, (8 + FONT_SIZE - 6) * sc
@@ -357,11 +403,21 @@ def _strip(text: str, x0: float, font, fill, char_x, width: int, strip_h: int, s
             xs = [l, l + (r - l) * (0.45 + 0.1 * (k % 3))]
             ys = [top + (bot - top) * (0.2 + 0.1 * (k % 2)), top + (bot - top) * 0.75]
             rects = [(x, top, x + sw, bot) for x in xs] + [(l, y, r, y + sw) for y in ys]
-            for x0, y0, x1, y1 in rects:
-                d.rectangle([x0 - stroke, y0 - stroke, x1 + stroke, y1 + stroke], fill=OUTLINE + (255,))
-            for x0, y0, x1, y1 in rects:
-                d.rectangle([x0, y0, x1, y1], fill=fill + (255,))
-    return np.asarray(img).copy()
+            for x0_, y0, x1, y1 in rects:
+                d.rectangle([x0_ - stroke, y0 - stroke, x1 + stroke, y1 + stroke], fill=OUTLINE + (255,))
+            for x0_, y0, x1, y1 in rects:
+                d.rectangle([x0_, y0, x1, y1], fill=f + (255,))
+    arr = np.asarray(img).copy()
+    if st.gradient:
+        # Shade the fill (not the outline) from light at the top to dark at the bottom.
+        rgb = arr[..., :3].astype(np.float32)
+        is_fill = (arr[..., 3] > 0) & (rgb.max(axis=2) > 110)
+        ramp = np.linspace(0.0, 1.0, strip_h, dtype=np.float32)[:, None, None]
+        light = rgb + (255 - rgb) * 0.5 * np.clip(1 - 2 * ramp, 0, 1)
+        whiteish = (rgb.min(axis=2, keepdims=True) > 200).astype(np.float32)
+        shaded = light * (1.0 - (0.4 - 0.25 * whiteish) * ramp)
+        arr[..., :3] = np.where(is_fill[..., None], np.clip(shaded, 0, 255), rgb).astype(np.uint8)
+    return arr
 
 
 def layout_lines(score: Score, font_path: str | None, style: Style | None = None) -> list[LineLayout]:
@@ -371,29 +427,41 @@ def layout_lines(score: Score, font_path: str | None, style: Style | None = None
     sc = st.scale
     fs = int(round(FONT_SIZE * sc))
     font = ImageFont.truetype(font_path, fs) if font_path else None
-    strip_h = int(round((FONT_SIZE + 16) * sc))
-    stroke = max(2, int(round(2 * sc)))
-    margin = 40.0 * st.width / W
+    ruby_font = ImageFont.truetype(font_path, int(round(13 * sc))) if (font_path and st.ruby) else None
+    strip_h = int(round((FONT_SIZE + 16 + (17 if ruby_font else 0)) * sc))
+    stroke = max(2, int(round(st.outline * sc)))
+    margin = (110.0 if (st.marker or st.countdown_inline) else 40.0) * st.width / W
+    row_top = RUBY_ROW_TOP if ruby_font else ROW_TOP
     out: list[LineLayout] = []
     for li, line in enumerate(score.lines):
         row = li % 2
+        shown = line + "~" if (st.tilde and li % 3 == 2) else line
         if font is not None:
-            widths = [font.getlength(line[:k]) for k in range(len(line) + 1)]
+            widths = [font.getlength(shown[:k]) for k in range(len(shown) + 1)]
         else:
             widths, x = [0.0], 0.0
-            for ch in line:
+            for ch in shown:
                 x += (9.0 if ch == " " else 30.0) * sc
                 widths.append(x)
         total = widths[-1]
         x0 = margin if row == 0 else st.width - margin - total
-        char_x = [(x0 + widths[k], x0 + widths[k + 1]) for k in range(len(line))]
-        layers = [_strip(line, x0, font, fill, char_x, st.width, strip_h, sc, stroke)
-                  for fill in (st.line_colour(li), UNSUNG)]
+        char_x = [(x0 + widths[k], x0 + widths[k + 1]) for k in range(len(shown))]
+        colour = st.line_colour(li)
+        yellow_from = len(shown)
+        if st.chorus_yellow and li % 2 == 1:
+            yellow_from = line.rfind(" ") + 1
+        unsung_fills = [YELLOW if ci >= yellow_from else UNSUNG for ci in range(len(shown))]
+        layers = [_strip(shown, x0, font, colour, char_x, st.width, strip_h, sc, stroke, st, None, ruby_font),
+                  _strip(shown, x0, font, UNSUNG, char_x, st.width, strip_h, sc, stroke, st, unsung_fills,
+                         ruby_font)]
         syl = []
         for s, ci in zip(score.syllables[li], score.char_index[li]):
             a, b = char_x[ci]
             syl.append((tj_time(s.start), tj_time(s.end), a, b))
-        out.append(LineLayout(row, x0, char_x, layers[0], layers[1], int(round((ROW_TOP[row] - 4) * sc)),
+        if shown != line:
+            a, b = char_x[-1]
+            syl.append((syl[-1][1], syl[-1][1] + 0.25, a, b))  # the tilde is wiped right after the held note
+        out.append(LineLayout(row, x0, char_x, layers[0], layers[1], int(round((row_top[row] - 4) * sc)),
                               0.0, 0.0, syl))
     for li, ln in enumerate(out):
         start = ln.syl[0][0]
@@ -403,7 +471,7 @@ def layout_lines(score: Score, font_path: str | None, style: Style | None = None
         else:
             prev_same = out[li - 2].syl[-1][1] + 0.3 if li >= 2 else 0.0
         ln.appear = max(prev_same, start - 3.0, TJ_OFFSET + 0.5)
-        ln.vanish = ln.syl[-1][1] + 0.4
+        ln.vanish = ln.syl[-1][1] + (1.2 if st.flash_back else 0.4)
         if li + 2 < len(out):
             nxt = out[li + 2].syl[0][0]
             ln.vanish = min(ln.vanish, nxt - 0.2)
@@ -431,6 +499,17 @@ def _background(rng, frames_hint: int, style: Style | None = None):
         tex = Image.fromarray((small * 255).astype(np.uint8)).resize(
             (st.width + int(400 * st.scale), st.height + int(200 * st.scale)), Image.BILINEAR)
         return np.asarray(tex).astype(np.float32)
+    if st.background == "cuts":
+        # Bright scenes (sky, snow, sea) that cut from one to the next every few seconds.
+        scenes = []
+        for _ in range(5):
+            small = 0.55 + 0.45 * rng.random((9, 16, 3))
+            small[rng.random((9, 16)) < 0.25] = [0.97, 0.97, 0.98]
+            small[rng.random((9, 16)) < 0.2] = np.array(st.sung) / 255
+            small[rng.random((9, 16)) < 0.1] = [0.05, 0.05, 0.1]
+            scenes.append(np.asarray(Image.fromarray((small * 255).astype(np.uint8)).resize(
+                (st.width + int(400 * st.scale), st.height + int(200 * st.scale)), Image.BICUBIC)).astype(np.float32))
+        return scenes
     small = rng.random((12, 20, 3))
     small[..., 2] = np.maximum(small[..., 2], 0.3)
     small[2:4, 5:8] = [0.95, 0.95, 0.97]
@@ -466,7 +545,7 @@ def _paste(frame: np.ndarray, layer: np.ndarray, y0: int = 0) -> None:
 def render_video(score: Score, path: str, audio: np.ndarray, font_path: str | None = None,
                  crf: int | None = None, seed: int = 3, style: Style | None = None) -> list[LineLayout]:
     """Write the karaoke video (with ``audio`` as its soundtrack) to ``path``."""
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageDraw, ImageFont
 
     st = style or Style()
     if crf is not None:
@@ -496,11 +575,54 @@ def render_video(score: Score, path: str, audio: np.ndarray, font_path: str | No
                        font_path, int(round(FONT_SIZE * sc)), st)
     # Countdown dots before the first line and each line after a break.
     counts = []
-    if st.countdown:
+    if st.countdown or st.countdown_inline:
         for li, ln in enumerate(layouts):
             if li == 0 or (li % 8 == 0):
                 counts.append((ln, ln.syl[0][0], st.line_colour(li)))
     dot_r = 6 * sc
+    soft = st.soft_edge * sc
+    interlude, breaks = None, []
+    if st.interlude:
+        interlude = _card([("간주중", (W / 2 - 45) * Wd / W, (ROW_TOP[0] - 4) * sc)], font_path,
+                          int(round(FONT_SIZE * sc)), st)
+        # Wherever no lyric line is on screen for a while between two lines.
+        spans = sorted((ln.appear, ln.vanish) for ln in layouts)
+        reach = spans[0][1]
+        for a, b in spans[1:]:
+            if a - reach > 2.0:
+                breaks.append((reach + 0.3, a - 0.3))
+            reach = max(reach, b)
+    markers = None
+    if st.marker:
+        markers = []
+        mfont = ImageFont.truetype(font_path, int(round(16 * sc))) if font_path else None
+        for li, ln in enumerate(layouts):
+            img = Image.new("RGBA", (Wd, ln.sung.shape[0]), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            cx, cy, r = ln.x0 - 30 * sc, 20 * sc, 13 * sc
+            d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=st.line_colour(li) + (255,), outline=OUTLINE + (255,),
+                      width=max(2, int(2 * sc)))
+            d.rectangle([cx + r - 3 * sc, cy - 2.4 * r, cx + r, cy], fill=OUTLINE + (255,))  # the note's stem
+            label = "여" if st.line_colour(li) != st.sung else "남"
+            if mfont is not None:
+                d.text((cx - 8 * sc, cy - 10 * sc), label, font=mfont, fill=UNSUNG + (255,),
+                       stroke_width=max(1, int(sc)), stroke_fill=OUTLINE + (255,))
+            markers.append(np.asarray(img))
+    logo = None
+    if st.logo:
+        variants = []
+        for col in ((235, 30, 50), UNSUNG):
+            img = Image.new("RGBA", (Wd, Hd), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            x0, y0 = Wd - 78 * sc, Hd - 30 * sc
+            d.rounded_rectangle([x0, y0, x0 + 64 * sc, y0 + 24 * sc], radius=int(5 * sc), fill=col + (255,),
+                                outline=OUTLINE + (255,), width=max(2, int(2 * sc)))
+            lf = ImageFont.truetype(font_path, int(round(18 * sc))) if font_path else None
+            if lf is not None:
+                d.text((x0 + 8 * sc, y0 + 2 * sc), "TJ", font=lf, fill=(UNSUNG if col != UNSUNG else (235, 30, 50)) + (255,),
+                       stroke_width=1, stroke_fill=OUTLINE + (255,))
+            variants.append(np.asarray(img))
+        logo = variants
     cmd = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{Wd}x{Hd}", "-r", str(fps),
            "-i", "-", "-i", wav, "-c:v", "libx264", "-preset", "veryfast", "-crf", str(st.crf), "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "96k", "-shortest", path]
@@ -517,7 +639,10 @@ def render_video(score: Score, path: str, audio: np.ndarray, font_path: str | No
             else:
                 ox = int(pad_x / 2 + 180 * sc * math.sin(t / 7.0))
                 oy = int(pad_y / 2 + 90 * sc * math.sin(t / 5.0))
-            frame = tex[oy:oy + Hd, ox:ox + Wd].copy()
+            if isinstance(tex, list):
+                frame = tex[int(t / 2.7) % len(tex)][oy:oy + Hd, ox:ox + Wd].copy()
+            else:
+                frame = tex[oy:oy + Hd, ox:ox + Wd].copy()
             if t < TJ_OFFSET and title is not None:
                 _paste(frame, title)
             if ending is not None and t > last_end + 1.0:
@@ -526,20 +651,40 @@ def render_video(score: Score, path: str, audio: np.ndarray, font_path: str | No
                 if start - 4.5 * BEAT * TJ_RATE <= t < start:
                     left = int((start - t) / (BEAT * TJ_RATE)) + 1  # dots still to go
                     y = ln.top - 8 * sc
+                    x_dots = ln.x0
+                    if st.countdown_inline:
+                        y = ln.top + 30 * sc  # in the row, beside the text
+                        x_dots = ln.x0 - 15 * dot_r
                     img = Image.new("RGBA", (Wd, int(20 * sc)), (0, 0, 0, 0))
                     d = ImageDraw.Draw(img)
                     for k in range(4):
-                        cx = ln.x0 + dot_r + k * 3 * dot_r
-                        fill = colour if k >= left else UNSUNG
+                        cx = x_dots + dot_r + k * 3 * dot_r
+                        if st.countdown_inline:
+                            fill = colour if k < 4 - left + 1 else UNSUNG  # fills left to right, like a wipe
+                        else:
+                            fill = colour if k >= left else UNSUNG
                         d.ellipse([cx - dot_r, 2 * sc, cx + dot_r, 2 * sc + 2 * dot_r], fill=fill + (255,),
                                   outline=OUTLINE + (255,), width=max(2, int(2 * sc)))
                     _paste(frame, np.asarray(img), max(0, int(y - 20 * sc)))
-            for ln in layouts:
+            if interlude is not None and any(a <= t < b for a, b in breaks):
+                _paste(frame, interlude)
+            for li, ln in enumerate(layouts):
                 if not (ln.appear <= t < ln.vanish):
                     continue
                 front = ln.front(t)
-                strip = np.where((np.arange(Wd) < front)[None, :, None], ln.sung, ln.unsung)
+                if st.flash_back and t > ln.syl[-1][1] + 0.15:
+                    front = -1.0  # shown white again before it goes
+                if soft > 0:
+                    mix = np.clip((front - np.arange(Wd)) / soft + 0.5, 0, 1).astype(np.float32)[None, :, None]
+                    strip = (ln.sung * mix + ln.unsung * (1 - mix)).astype(np.uint8)
+                else:
+                    strip = np.where((np.arange(Wd) < front)[None, :, None], ln.sung, ln.unsung)
                 _paste(frame, strip, ln.top)
+                if markers is not None:
+                    _paste(frame, markers[li], ln.top)
+            if logo is not None:
+                lg = logo[1] if (st.logo == "pulse" and int(t * 2) % 2) else logo[0]
+                _paste(frame, lg)
             proc.stdin.write(np.clip(frame, 0, 255).astype(np.uint8).tobytes())
     finally:
         proc.stdin.close()
