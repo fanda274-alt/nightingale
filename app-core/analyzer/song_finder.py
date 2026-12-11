@@ -430,6 +430,47 @@ class Tools:
     deno: str | None
 
 
+def _backoff(n: int) -> float:
+    """재시도 사이 쉬는 시간(초): 1, 2, 4, 8, 그다음부터는 10초씩."""
+    return float(min(2 ** max(0, n), 10))
+
+
+def _file_access_backoff(n: int) -> float:
+    """백신이 방금 만든 파일을 잡고 있을 때 잠깐 기다렸다 다시 해요."""
+    return min(0.5 * (n + 1), 3.0)
+
+
+# 차 안 2.4GHz Wi-Fi는 느리고, 음영 지역을 지나면 몇 초~몇십 초씩 끊겨요.
+# yt-dlp를 라이브러리로 쓰면 retries·fragment_retries 기본값이 0이라(명령줄은 10)
+# 한 번 끊기면 바로 실패했어요. 이름은 yt-dlp YoutubeDL/FileDownloader 매개변수 그대로예요.
+#  - retries/fragment_retries: 끊기면 받은 데까지(.part) 이어서 다시 요청. 쉬는 시간이
+#    점점 늘어(1→2→4→8→10초) 한 번에 약 1~4분의 끊김을 견뎌요.
+#  - socket_timeout: 응답 없는 연결을 20초 뒤 포기하고 위 재시도로 넘겨요.
+#  - continuedl: 앱이 꺼졌다 켜져도 같은 작업 폴더의 .part를 이어 받아요.
+#  - concurrent_fragment_downloads=1: 느린 Wi-Fi에서 여러 줄로 나눠 받으면 서로 대역폭만
+#    뺏고 끊길 때 한꺼번에 실패해요.
+#  - http_chunk_size: 유튜브 DASH 형식은 yt-dlp가 이미 10MB로 나눠 받아요. 다른 형식도
+#    같게 맞춰, 한 요청이 너무 오래 열려 있지 않게 해요.
+#  - throttledratelimit은 일부러 쓰지 않아요: 차 안 Wi-Fi 자체가 느려서, '유튜브가 속도를
+#    제한한다'고 잘못 보고 영상 정보를 계속 다시 받아 오게 돼요.
+NET_OPTS: dict = {
+    "socket_timeout": 20,
+    "retries": 10,
+    "fragment_retries": 10,
+    "extractor_retries": 3,
+    "file_access_retries": 10,
+    "retry_sleep_functions": {
+        "http": _backoff,
+        "fragment": _backoff,
+        "extractor": _backoff,
+        "file_access": _file_access_backoff,
+    },
+    "continuedl": True,
+    "concurrent_fragment_downloads": 1,
+    "http_chunk_size": 10 << 20,
+}
+
+
 def ydl_base_opts(tools: Tools, log: Callable[[str], None]) -> dict:
     opts: dict = {
         "quiet": True,
@@ -438,6 +479,8 @@ def ydl_base_opts(tools: Tools, log: Callable[[str], None]) -> dict:
         "logger": _YtLogger(log),
         "noplaylist": True,
         "remote_components": {"ejs:github"},
+        **NET_OPTS,
+        "retry_sleep_functions": dict(NET_OPTS["retry_sleep_functions"]),
     }
     if tools.deno:
         opts["js_runtimes"] = {"deno": {"path": tools.deno}}
@@ -486,9 +529,12 @@ def download_formats(mode: str) -> dict:
             "merge_output_format": "mp4",
         }
     if mode == "video":
+        # 원본 영상은 부를 때 배경으로만 나와요. 29인치 화면에는 720p면 충분하고,
+        # 4분짜리 곡이 1080p면 60~100MB, 720p면 25~40MB(음원만은 4MB 남짓)라 느린
+        # Wi-Fi에서 받는 시간이 절반 아래로 줄어요.
         return {
-            "format": "bv*[height<=1080]+ba/b[height<=1080]/b",
-            "format_sort": ["vcodec:h264", "res:1080", "acodec:aac"],
+            "format": "bv*[height<=720]+ba/b[height<=720]/b",
+            "format_sort": ["vcodec:h264", "res:720", "acodec:aac"],
             "merge_output_format": "mp4",
         }
     return {
@@ -556,19 +602,196 @@ def sweep_stale_fetch_dirs(root: str | None = None, now: float | None = None) ->
         return 0
     for entry in entries:
         name = entry.name
-        if not name.startswith(FETCH_TEMP_PREFIX) or not _TEMP_NAME_TAIL.fullmatch(name[len(FETCH_TEMP_PREFIX):]):
+        resume = name.startswith(RESUME_PREFIX) and _RESUME_NAME_TAIL.fullmatch(name[len(RESUME_PREFIX):])
+        temp = name.startswith(FETCH_TEMP_PREFIX) and _TEMP_NAME_TAIL.fullmatch(name[len(FETCH_TEMP_PREFIX):])
+        if not resume and not temp:
             continue
         try:
             if not entry.is_dir(follow_symlinks=False):
                 continue
-            if now - entry.stat(follow_symlinks=False).st_mtime < STALE_FETCH_SECONDS:
+            if resume:
+                # 이어 받을 .part에 쓰면 폴더 시각은 안 바뀌어서, 안의 파일 시각을 봐요.
+                if now - _newest_mtime(entry.path) < RESUME_KEEP_SECONDS:
+                    continue
+            elif now - entry.stat(follow_symlinks=False).st_mtime < STALE_FETCH_SECONDS:
                 continue
         except OSError:
             continue
+        if resume:
+            lock = _try_lock(Path(entry.path))
+            if lock is None:  # 다른 받기가 지금 쓰는 중
+                continue
+            _unlock(lock)
         shutil.rmtree(entry.path, ignore_errors=True)
         if not os.path.exists(entry.path):
             removed += 1
     return removed
+
+
+# 이어 받기용 작업 폴더: 같은 곡·같은 방식이면 늘 같은 폴더라, 앱이 꺼졌다 켜져도(차 시동을
+# 끄면 앱이 그대로 꺼져요) 다시 받을 때 받다 만 .part를 이어 받아요. 다 받으면 지우고,
+# 끝내 다시 받지 않은 곡의 조각은 며칠 뒤 sweep_stale_fetch_dirs가 지워요.
+RESUME_PREFIX = "nightingale-resume-"
+RESUME_KEEP_SECONDS = 3 * 24 * 3600
+_RESUME_NAME_TAIL = re.compile(r"[0-9a-f]{16}")
+_LOCK_NAME = "lock"
+# 전원이 갑자기 끊기면 .part 끝부분이 디스크에 덜 써진 채(0으로 채워진 채) 남을 수 있어요.
+# 이어 받기 전에 끝의 0과 그 앞 1MB를 잘라 내고 다시 받아요 (느린 Wi-Fi에서도 몇 초).
+PART_TRIM_BYTES = 1 << 20
+_ZERO_SCAN_LIMIT = 64 << 20
+# 한 번의 yt-dlp 시도가 네트워크 오류로 끝나도, 그동안 조금이라도 더 받았으면
+# (끊겼다 다시 이어지는 중이면) 받은 데서부터 다시 시도해요. 이만큼까지.
+MAX_RESUME_ROUNDS = 8
+RESUME_ROUND_PAUSE = 5.0
+
+
+def _newest_mtime(path: str) -> float:
+    newest = os.stat(path).st_mtime
+    for child in os.scandir(path):
+        try:
+            newest = max(newest, child.stat(follow_symlinks=False).st_mtime)
+        except OSError:
+            pass
+    return newest
+
+
+def resume_dir_name(url: str, mode: str) -> str:
+    import hashlib
+
+    digest = hashlib.sha1(f"{mode}\n{url.strip()}".encode("utf-8")).hexdigest()
+    return RESUME_PREFIX + digest[:16]
+
+
+def _try_lock(folder: Path):
+    """folder를 이 프로세스가 쓴다고 표시합니다. 다른 프로세스가 쓰는 중이면 None.
+
+    운영체제 잠금이라 프로세스가 강제로 끝나도(시동 끔) 저절로 풀려요."""
+    try:
+        f = open(folder / _LOCK_NAME, "a+b")
+    except OSError:
+        return None
+    try:
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def _unlock(f) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+    finally:
+        f.close()
+
+
+def trim_partials(folder: Path, margin: int = PART_TRIM_BYTES) -> int:
+    """folder 안 .part 파일의 끝(0으로 채워진 부분과 그 앞 margin 바이트)을 잘라 냅니다.
+
+    잘라 낸 파일 수를 돌려줍니다. 잘린 만큼은 yt-dlp가 다시 받아요."""
+    trimmed = 0
+    for part in folder.iterdir():
+        if not part.name.endswith(".part") or not part.is_file():
+            continue
+        try:
+            with open(part, "r+b") as f:
+                size = f.seek(0, os.SEEK_END)
+                end = size
+                block = 1 << 16
+                while end > 0 and size - end < _ZERO_SCAN_LIMIT:
+                    start = max(0, end - block)
+                    f.seek(start)
+                    chunk = f.read(end - start)
+                    stripped = chunk.rstrip(b"\0")
+                    end = start + len(stripped)
+                    if stripped:
+                        break
+                keep = max(0, end - margin)
+                if keep < size:
+                    f.truncate(keep)
+                    trimmed += 1
+            if keep == 0:
+                part.unlink()
+        except OSError:
+            # 읽거나 자를 수 없으면 믿지 말고 처음부터 받아요.
+            try:
+                part.unlink()
+            except OSError:
+                pass
+    return trimmed
+
+
+class fetch_workdir:
+    """곡 하나를 받을 작업 폴더 (with 문으로 씀).
+
+    같은 url·mode면 같은 폴더라 끊긴 받기를 이어 받아요. 같은 곡을 다른 프로세스가 받는
+    중이면 이어 받지 않고 새 임시 폴더를 써요. 잘 끝나거나 다시 받아도 소용없는 오류면
+    지우고, 네트워크 오류나 강제 종료면 남겨 둬요."""
+
+    def __init__(self, url: str, mode: str, log: Callable[[str], None]):
+        self.url, self.mode, self.log = url, mode, log
+        self._lock = None
+        self._temp: tempfile.TemporaryDirectory | None = None
+        self.path = Path()
+        self.resumed = False
+
+    def __enter__(self) -> "fetch_workdir":
+        folder = Path(tempfile.gettempdir()) / resume_dir_name(self.url, self.mode)
+        try:
+            folder.mkdir(exist_ok=True)
+            self._lock = _try_lock(folder)
+        except OSError:
+            self._lock = None
+        if self._lock is None:
+            self._temp = tempfile.TemporaryDirectory(prefix=FETCH_TEMP_PREFIX, ignore_cleanup_errors=True)
+            self.path = Path(self._temp.name)
+            return self
+        self.path = folder
+        if any(p.name != _LOCK_NAME for p in folder.iterdir()):
+            self.resumed = True
+            trim_partials(folder)
+            self.log("(참고) 지난번에 받다 만 곳부터 이어 받아요.")
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if self._temp is not None:
+            self._temp.cleanup()
+            return False
+        keep = exc is not None and (
+            not isinstance(exc, Exception) or classify_error(str(exc)) in RESUMABLE_ERRORS
+        )
+        _unlock(self._lock)
+        if not keep:
+            shutil.rmtree(self.path, ignore_errors=True)
+        return False
+
+
+RESUMABLE_ERRORS = ("network",)
+
+
+def _fetch_cover(ydl, info: dict) -> bytes | None:
+    """유튜브 썸네일 (앨범 그림용). 못 받아도 곡은 그대로 저장해요."""
+    vid = info.get("id")
+    if not vid or not info.get("extractor_key", "").lower().startswith("youtube"):
+        return None
+    try:
+        return ydl.urlopen(f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg").read()
+    except Exception:
+        return None
 
 
 def download_song(
@@ -587,12 +810,20 @@ def download_song(
     folder.mkdir(parents=True, exist_ok=True)
 
     finished_share = [0.0]
+    # 파일마다 지금까지 받은 가장 큰 바이트 수: 한 번의 시도가 실패해도 이게 늘었으면
+    # (끊겼다 이어지는 중이면) 다시 시도할 만해요.
+    best_bytes: dict[str, int] = {}
+    advanced = [False]
 
     def hook(d: dict) -> None:
         share = part_share(d.get("info_dict") or {}, video_mode)
         if d.get("status") == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
             done = d.get("downloaded_bytes") or 0
+            name = str(d.get("filename") or d.get("tmpfilename") or "")
+            if done > best_bytes.get(name, 0):
+                best_bytes[name] = done
+                advanced[0] = True
             if not total:
                 progress(None, "받는 중")
                 return
@@ -610,35 +841,45 @@ def download_song(
             log("(참고) 이전에 취소된 받기의 임시 파일을 지웠어요.")
     except Exception:
         pass
-    # ignore_cleanup_errors: 윈도우에서는 백신 검사 등이 방금 만든 파일을 잠깐
-    # 잡고 있어 임시 폴더 삭제가 실패할 수 있어요. 곡은 이미 옮겼으니 실패로 치지 않아요.
-    with tempfile.TemporaryDirectory(prefix=FETCH_TEMP_PREFIX, ignore_cleanup_errors=True) as tmp:
+    # 작업 폴더는 곡마다 정해져 있어 앱이 꺼졌다 켜져도 이어 받아요 (fetch_workdir).
+    with fetch_workdir(url, mode, log) as work:
+        tmp = str(work.path)
         opts = ydl_base_opts(tools, log) | download_formats(mode) | {
             "outtmpl": {"default": str(Path(tmp) / "%(id)s.%(ext)s")},
             "progress_hooks": [hook],
-            "overwrites": True,
+            # 다 받은 파일(영상·소리 조각, 합친 파일)은 다시 받지 않고 그대로 써요.
+            # yt-dlp는 다 받은 뒤에만 이름을 바꾸니 이 이름의 파일은 온전해요.
+            "overwrites": None,
         }
         if extra_opts:
             opts |= extra_opts
-        with YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            if info is None:
-                raise RuntimeError("영상을 받지 못했어요.")
-            downloads = info.get("requested_downloads") or []
-            src = Path(downloads[0]["filepath"]) if downloads and downloads[0].get("filepath") else None
-            if src is None or not src.exists():
-                files = [p for p in Path(tmp).iterdir() if p.is_file()]
-                if not files:
-                    raise RuntimeError("받은 파일을 찾지 못했어요.")
-                src = max(files, key=lambda p: p.stat().st_size)
-
-            cover = None
-            vid = info.get("id")
-            if vid and info.get("extractor_key", "").lower().startswith("youtube"):
-                try:
-                    cover = ydl.urlopen(f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg").read()
-                except Exception:
-                    cover = None
+        rounds = 0
+        while True:
+            finished_share[0] = 0.0
+            advanced[0] = False
+            ydl = YoutubeDL(opts)
+            try:
+                with ydl:
+                    info = ydl.extract_info(url, download=True)
+                    cover = _fetch_cover(ydl, info) if info is not None else None
+                break
+            except Exception as exc:
+                rounds += 1
+                if (classify_error(str(exc)) not in RESUMABLE_ERRORS or not advanced[0]
+                        or rounds >= MAX_RESUME_ROUNDS):
+                    raise
+                log(f"(참고) 연결이 끊겨 받은 데서부터 다시 받아요 ({rounds}/{MAX_RESUME_ROUNDS - 1}).")
+                time.sleep(RESUME_ROUND_PAUSE)
+        if info is None:
+            raise RuntimeError("영상을 받지 못했어요.")
+        downloads = info.get("requested_downloads") or []
+        src = Path(downloads[0]["filepath"]) if downloads and downloads[0].get("filepath") else None
+        if src is None or not src.exists():
+            files = [p for p in Path(tmp).iterdir()
+                     if p.is_file() and p.name != _LOCK_NAME and not p.name.endswith(".part")]
+            if not files:
+                raise RuntimeError("받은 파일을 찾지 못했어요.")
+            src = max(files, key=lambda p: p.stat().st_size)
 
         artist, title, album = song_meta(info, mode)
         ext = src.suffix.lstrip(".").lower() or ("mp4" if video_mode else "m4a")
@@ -679,13 +920,25 @@ def emit(obj: dict, stream: TextIO | None = None) -> None:
     target.buffer.flush()
 
 
+# 끊김·시간 초과처럼 다시 하면 될 수 있는 오류 (윈도우·리눅스·yt-dlp 문구).
+_NETWORK_NEEDLES = (
+    "getaddrinfo", "timed out", "timeout", "connection", "network is unreachable", "name resolution",
+    "failed to resolve", "nodename nor servname", "temporary failure", "no route to host",
+    "remote end closed", "incompleteread", "incomplete read", "eof occurred", "unexpected eof",
+    "did not get any data blocks", "giving up after", "winerror 10051", "winerror 10053",
+    "winerror 10054", "winerror 10060", "winerror 10065", "unable to download api page",
+    "http error 500", "http error 502", "http error 503", "http error 504", "service unavailable",
+    "bad gateway", "gateway time",
+)
+
 _ERROR_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
     ("rate_limited", ("try again later", "too many requests", "http error 429", "not a bot")),
     ("age_restricted", ("confirm your age", "age-restricted", "age restricted", "inappropriate for some users")),
     ("geo_blocked", ("in your country", "geo restriction", "geo-restricted", "geoblocked")),
+    # 서버 쪽 잠깐 오류('503 Service Unavailable')가 '삭제된 영상'으로 읽히지 않게 먼저 봐요.
+    ("network", ("service unavailable", "http error 50", "temporarily unavailable")),
     ("unavailable", ("unavailable", "removed", "private video", "terminated", "does not exist")),
-    ("network", ("getaddrinfo", "timed out", "connection", "network is unreachable", "name resolution",
-                 "temporary failure")),
+    ("network", _NETWORK_NEEDLES),
 ]
 
 
@@ -1083,12 +1336,31 @@ def _stderr_log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
 
+SEARCH_RETRY_PAUSE = 3.0
+
+
+def with_network_retry(work: Callable[[], list], log: Callable[[str], None],
+                       pause: float | None = None) -> list:
+    """work를 하고, 연결 오류(끊김·시간 초과)로 실패하면 잠깐 쉬었다 한 번만 더 해요.
+
+    유튜브가 막은 경우(rate_limited)는 다시 하면 더 오래 막히니 바로 실패해요."""
+    try:
+        return work()
+    except Exception as exc:
+        if classify_error(str(exc)) != "network":
+            raise
+        log(f"[song_finder] network error, retrying once: {exc}")
+    time.sleep(SEARCH_RETRY_PAUSE if pause is None else pause)
+    return work()
+
+
 def cmd_search(args: argparse.Namespace) -> int:
     tools = Tools(None, find_deno())
     if args.mode == "karaoke":
-        cands = search_karaoke(args.query, tools, _stderr_log)
+        cands = with_network_retry(lambda: search_karaoke(args.query, tools, _stderr_log), _stderr_log)
     else:
-        cands = search_youtube(args.query, args.mode == "video", tools, _stderr_log)
+        cands = with_network_retry(
+            lambda: search_youtube(args.query, args.mode == "video", tools, _stderr_log), _stderr_log)
     if not cands:
         emit({"event": "error", "code": "no_results", "message": f"no results for {args.query!r}"})
         return 1
@@ -1096,17 +1368,25 @@ def cmd_search(args: argparse.Namespace) -> int:
     return 0
 
 
+HEARTBEAT_SECONDS = 15.0
+
+
 def cmd_download(args: argparse.Namespace) -> int:
     tools = Tools(args.ffmpeg or None, find_deno())
     last: list[float] = [-10.0]
+    last_emit = [0.0]
 
     def on_progress(pct: float | None, label: str) -> None:
         stage = "converting" if label == "변환 중" else "downloading"
-        # 1% 단위로만 알려서 줄 수를 줄입니다.
-        if pct is not None and stage == "downloading" and abs(pct - last[0]) < 1.0 and pct < 100.0:
+        now = time.monotonic()
+        # 1% 단위로만 알려서 줄 수를 줄입니다. 아주 느릴 때도 받는 중이라는 걸
+        # Nightingale이 알도록 (멈춤 감지) HEARTBEAT_SECONDS마다는 알려요.
+        if (pct is not None and stage == "downloading" and abs(pct - last[0]) < 1.0 and pct < 100.0
+                and now - last_emit[0] < HEARTBEAT_SECONDS):
             return
         if pct is not None:
             last[0] = pct
+        last_emit[0] = now
         emit({"event": "progress", "stage": stage, "percent": pct})
 
     dest, info = download_song(args.url, args.mode, Path(args.folder), tools, _stderr_log, on_progress)

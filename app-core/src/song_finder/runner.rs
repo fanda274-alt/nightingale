@@ -306,17 +306,30 @@ pub(crate) struct RunLimits<'a> {
     /// Fail with `env_busy` instead of waiting while the environment is
     /// being upgraded.
     pub(crate) skip_if_env_busy: bool,
+    /// The process is stopped, with error code `network`, when it reports
+    /// nothing (no progress or other event) for this long: on the car's
+    /// Wi-Fi a dropped connection must end as a failed job the user can
+    /// retry (and resume), not as a download that shows "downloading"
+    /// forever.
+    pub(crate) stall: Option<Duration>,
 }
 
 const WATCHDOG_POLL: Duration = Duration::from_millis(250);
 const STOPPED_NONE: u8 = 0;
 const STOPPED_DEADLINE: u8 = 1;
 const STOPPED_ASKED: u8 = 2;
+const STOPPED_STALLED: u8 = 3;
 
 /// Stops process `pid` when `limits` say so, until `reaped` turns true. The
 /// main thread sets `reaped` (under its lock) before it waits for the
 /// process, so a kill never reaches a reused process id.
-fn watchdog(pid: u32, limits: &RunLimits<'_>, reaped: &(Mutex<bool>, Condvar), stopped: &AtomicU8) {
+fn watchdog(
+    pid: u32,
+    limits: &RunLimits<'_>,
+    reaped: &(Mutex<bool>, Condvar),
+    stopped: &AtomicU8,
+    last_event: &Mutex<Instant>,
+) {
     let started = Instant::now();
     let (lock, wake) = reaped;
     let mut done = lock
@@ -333,6 +346,14 @@ fn watchdog(pid: u32, limits: &RunLimits<'_>, reaped: &(Mutex<bool>, Condvar), s
             STOPPED_DEADLINE
         } else if limits.should_stop.is_some_and(|stop| stop()) {
             STOPPED_ASKED
+        } else if limits.stall.is_some_and(|limit| {
+            last_event
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .elapsed()
+                >= limit
+        }) {
+            STOPPED_STALLED
         } else {
             STOPPED_NONE
         };
@@ -391,15 +412,23 @@ fn run_command(
 
     let reaped = (Mutex::new(false), Condvar::new());
     let stopped = AtomicU8::new(STOPPED_NONE);
-    let watched = limits.deadline.is_some() || limits.should_stop.is_some();
+    let last_event = Mutex::new(Instant::now());
+    let watched =
+        limits.deadline.is_some() || limits.should_stop.is_some() || limits.stall.is_some();
     let mut terminal = None;
     let status = std::thread::scope(|scope| {
         if watched {
-            scope.spawn(|| watchdog(pid, limits, &reaped, &stopped));
+            scope.spawn(|| watchdog(pid, limits, &reaped, &stopped, &last_event));
         }
         if let Some(stdout) = child.stdout.take() {
             for line in read_lines(stdout) {
-                match parse_event_line(&line) {
+                let event = parse_event_line(&line);
+                if event.is_some() {
+                    *last_event
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+                }
+                match event {
                     Some(RunnerEvent::Progress(percent)) => on_progress(percent),
                     Some(event) => terminal = Some(event),
                     None => {}
@@ -428,6 +457,13 @@ fn run_command(
             ));
         }
         STOPPED_ASKED => return Err(JobError::new("cancelled", "the work was cancelled")),
+        STOPPED_STALLED => {
+            let limit = limits.stall.unwrap_or_default().as_secs();
+            return Err(JobError::new(
+                "network",
+                format!("no progress for {limit} s; the connection was probably lost"),
+            ));
+        }
         _ => {}
     }
     terminal.ok_or_else(|| {
@@ -513,7 +549,21 @@ impl FinderRunner for PythonRunner {
             option("--query", query),
             option("--mode", mode_arg(mode)),
         ];
-        match self.run(&args, "search_failed", &mut |_| {})? {
+        let limits = RunLimits {
+            deadline: Some(SEARCH_DEADLINE),
+            ..RunLimits::default()
+        };
+        let event = self
+            .run_limited(&args, "search_failed", &mut |_| {}, &limits)
+            .map_err(|error| {
+                if error.code == "timeout" {
+                    // Shown as "couldn't reach YouTube, check the connection".
+                    JobError::new("network", error.message)
+                } else {
+                    error
+                }
+            })?;
+        match event {
             RunnerEvent::Candidates(candidates) => Ok(candidates),
             other => Err(unexpected(other, "search_failed")),
         }
@@ -533,7 +583,11 @@ impl FinderRunner for PythonRunner {
             option("--folder", folder),
             option("--ffmpeg", ffmpeg_path()),
         ];
-        match self.run(&args, "download_failed", on_progress)? {
+        let limits = RunLimits {
+            stall: Some(DOWNLOAD_STALL),
+            ..RunLimits::default()
+        };
+        match self.run_limited(&args, "download_failed", on_progress, &limits)? {
             RunnerEvent::Done(file) => Ok(file),
             other => Err(unexpected(other, "download_failed")),
         }
@@ -577,6 +631,7 @@ impl FinderRunner for PythonRunner {
             deadline: Some(TJ_VIDEO_DEADLINE),
             should_stop: Some(should_stop),
             skip_if_env_busy: true,
+            ..RunLimits::default()
         };
         match self.run_limited(&args, "download_failed", &mut |_| {}, &limits)? {
             RunnerEvent::Done(file) => Ok(file),
@@ -584,6 +639,19 @@ impl FinderRunner for PythonRunner {
         }
     }
 }
+
+/// A search (up to two tries in the script, 20 s socket timeout each) that
+/// takes longer than this is stopped and reported as a network problem, so
+/// the search box never spins forever on a dead connection.
+const SEARCH_DEADLINE: Duration = Duration::from_secs(120);
+
+/// A download that reports nothing for this long is stopped as a network
+/// failure. The script reports at least every 15 s while bytes arrive, and
+/// yt-dlp's own retries ride out about 1.5 to 5 minutes of dead zone (backoff
+/// plus socket timeouts) before it gives up and the script tries another
+/// round, so this only catches a run that is truly stuck. The partial file
+/// stays and the next try resumes it.
+const DOWNLOAD_STALL: Duration = Duration::from_secs(7 * 60);
 
 /// Time for the TJ search (up to two queries) and the small video download
 /// over slow Wi-Fi; past it analysis goes on without the video.
@@ -673,6 +741,50 @@ mod tests {
         .expect_err("cancelled");
         assert_eq!(error.code, "cancelled");
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_run_that_goes_quiet_is_stopped_as_a_network_failure() {
+        let mut seen = Vec::new();
+        let limits = RunLimits {
+            stall: Some(Duration::from_millis(400)),
+            ..RunLimits::default()
+        };
+        let started = Instant::now();
+        let script = r#"echo '{"event":"progress","stage":"downloading","percent":10.0}'; sleep 30 & sleep 30"#;
+        let error = run_command(
+            shell(script),
+            "download_failed",
+            &mut |p| seen.push(p),
+            &limits,
+        )
+        .expect_err("stalled");
+        assert_eq!(error.code, "network");
+        assert_eq!(seen, [Some(10.0)]);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn steady_progress_keeps_a_slow_run_going() {
+        let mut seen = 0;
+        let limits = RunLimits {
+            stall: Some(Duration::from_millis(600)),
+            ..RunLimits::default()
+        };
+        // Takes about 1.5 s in all, much longer than the stall window, but
+        // reports every 0.15 s.
+        let script = format!(
+            "for i in 1 2 3 4 5 6 7 8 9 10; do echo '{{\"event\":\"progress\",\"stage\":\"downloading\",\"percent\":null}}'; sleep 0.15; done; echo '{DONE}'"
+        );
+        let event = run_command(
+            shell(&script),
+            "download_failed",
+            &mut |_| seen += 1,
+            &limits,
+        )
+        .expect("finished");
+        assert!(matches!(event, RunnerEvent::Done(_)));
+        assert_eq!(seen, 10);
     }
 
     #[test]
