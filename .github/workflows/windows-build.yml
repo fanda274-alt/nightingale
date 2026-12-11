@@ -91,6 +91,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: windows-build-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
           name: Windows build ${{ github.run_number }}
           body: |
             Korean karaoke build (rhythm scoring, karaoke-style lyrics, Korean menus) from ${{ github.sha }}.
