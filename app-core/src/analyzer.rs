@@ -1191,15 +1191,25 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     // (realign with AI, align LRC). A lookup that could not run (song finder
     // busy or offline) is not retried later on its own: re-timing a finished
     // song is the user's call, with "realign with TJ".
-    if tj_lookup_wanted(
+    // However this analysis ends from here on (done, failed, cancelled), the
+    // downloaded TJ video goes with it.
+    let _tj_video_cleanup = TjVideoCleanup {
+        cache_dir: &cache.path,
+        hash: file_hash,
+    };
+    let tj_video = if tj_lookup_wanted(
         cache,
         lyrics_path.is_some(),
         config.tj_timing(),
         initial_hash,
         file_hash,
-    ) && let Some(video) = find_tj_video(&song, &local_path, cache, initial_hash, file_hash)
-    {
-        cmd_json["tj_video"] = serde_json::json!(video.to_string_lossy());
+    ) {
+        find_tj_video(&song, &local_path, cache, initial_hash, file_hash)
+    } else {
+        None
+    };
+    if let Some(video) = &tj_video {
+        cmd_json["tj_video"] = serde_json::json!(video.path.to_string_lossy());
     }
 
     if discard_cancelled_job(initial_hash, file_hash) {
@@ -1264,7 +1274,17 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     *guard = None;
                 } else {
                     finalize_song(file_hash, cache);
-                    crate::song_finder::discard_tj_video(&cache.path, file_hash);
+                    if let Some(video) = &tj_video
+                        && let Some(reason) = tj_unused_reason(cache, file_hash)
+                    {
+                        crate::song_finder::note_tj_video_unreadable(
+                            &cache.path,
+                            file_hash,
+                            &tj_song(&song, &local_path),
+                            video,
+                            &reason,
+                        );
+                    }
                 }
                 return;
             }
@@ -1395,17 +1415,51 @@ fn find_tj_video(
     cache: &CacheDir,
     initial_hash: &str,
     file_hash: &str,
-) -> Option<PathBuf> {
-    let tj_song = crate::song_finder::TjSong {
+) -> Option<crate::song_finder::TjVideo> {
+    let should_stop = || is_cancelled(initial_hash, file_hash);
+    crate::song_finder::tj_video_for_song(
+        &tj_song(song, local_path),
+        &cache.path,
+        file_hash,
+        &should_stop,
+    )
+}
+
+fn tj_song<'a>(song: &'a Song, local_path: &'a Path) -> crate::song_finder::TjSong<'a> {
+    crate::song_finder::TjSong {
         title: &song.title,
         artist: &song.artist,
         album: &song.album,
         duration_secs: song.duration_secs,
         is_video: song.is_video,
         media_path: local_path,
-    };
-    let should_stop = || is_cancelled(initial_hash, file_hash);
-    crate::song_finder::tj_video_for_song(&tj_song, &cache.path, file_hash, &should_stop)
+    }
+}
+
+/// Why the analyzer left the TJ video it was given unused (it could not read
+/// the timing from it), as it noted in the song's transcript; `None` when it
+/// used the video or did not get to read it.
+fn tj_unused_reason(cache: &CacheDir, file_hash: &str) -> Option<String> {
+    let data = std::fs::read_to_string(cache.transcript_path(file_hash)).ok()?;
+    let transcript: serde_json::Value = serde_json::from_str(&data).ok()?;
+    transcript
+        .get("tj_unused")
+        .and_then(|reason| reason.as_str())
+        .map(str::to_string)
+}
+
+/// Drops the song's downloaded TJ video when `process_song` returns, whatever
+/// the outcome: a failed or cancelled analysis left it for good before. Only
+/// one song analyzes at a time and its TJ download is over by then.
+struct TjVideoCleanup<'a> {
+    cache_dir: &'a Path,
+    hash: &'a str,
+}
+
+impl Drop for TjVideoCleanup<'_> {
+    fn drop(&mut self) {
+        crate::song_finder::discard_tj_video(self.cache_dir, self.hash);
+    }
 }
 
 /// Mark the request as a retry after running out of memory (or crashing), so
@@ -1969,6 +2023,39 @@ mod tests {
     }
 
     #[test]
+    fn tj_video_left_unused_is_read_from_the_transcript_and_cleaned_up() {
+        let dir = std::env::temp_dir().join(format!(
+            "ng-tj-unused-{}-{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cache = CacheDir { path: dir.clone() };
+        assert_eq!(tj_unused_reason(&cache, "h"), None, "no transcript");
+        std::fs::write(cache.transcript_path("h"), r#"{"timing":"tj"}"#).expect("transcript");
+        assert_eq!(tj_unused_reason(&cache, "h"), None, "read from the video");
+        std::fs::write(
+            cache.transcript_path("h"),
+            r#"{"timing":"ai","tj_unused":"TjTranscriptError: no wipe"}"#,
+        )
+        .expect("transcript");
+        assert_eq!(
+            tj_unused_reason(&cache, "h").as_deref(),
+            Some("TjTranscriptError: no wipe")
+        );
+
+        // However the analysis ends, its downloaded TJ video goes.
+        let video = dir.join("h_tj.mp4");
+        std::fs::write(&video, b"mp4").expect("video");
+        drop(TjVideoCleanup {
+            cache_dir: &dir,
+            hash: "h",
+        });
+        assert!(!video.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn closed_connection_after_cancel_is_a_cancel() {
         // The cancel shuts the socket down while the request runs.
         let calls = Cell::new(0);
@@ -1976,7 +2063,12 @@ mod tests {
             calls.set(calls.get() + 1);
             calls.get() > 1
         };
-        let result = monitor_events(&mut events(""), NO_PROGRESS_LIMIT, cancelled_after_first_check, |_| {});
+        let result = monitor_events(
+            &mut events(""),
+            NO_PROGRESS_LIMIT,
+            cancelled_after_first_check,
+            |_| {},
+        );
         assert!(matches!(result, Ok(SongResult::Cancelled)));
     }
 
@@ -2008,7 +2100,12 @@ mod tests {
     fn closed_connection_without_cancel_is_an_error() {
         let result = monitor_events(&mut events(""), NO_PROGRESS_LIMIT, || false, |_| {});
         assert!(result.is_err());
-        let result = monitor_events(&mut BufReader::new(BrokenSocket), NO_PROGRESS_LIMIT, || false, |_| {});
+        let result = monitor_events(
+            &mut BufReader::new(BrokenSocket),
+            NO_PROGRESS_LIMIT,
+            || false,
+            |_| {},
+        );
         assert!(result.is_err());
     }
 
@@ -2073,7 +2170,9 @@ mod tests {
         let (reader, writer) = std::io::pipe().expect("pipe");
         let started = Instant::now();
         let result =
-            wait_for_ready_handshake(BufReader::new(reader), Duration::from_millis(300), &|| false);
+            wait_for_ready_handshake(BufReader::new(reader), Duration::from_millis(300), &|| {
+                false
+            });
         assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_secs(5));
         drop(writer);
@@ -2111,7 +2210,11 @@ mod tests {
 
     #[test]
     fn analyzer_exiting_before_ready_is_an_error() {
-        let result = wait_for_ready_handshake(Cursor::new(b"Traceback\n".to_vec()), Duration::from_secs(5), &|| false);
+        let result = wait_for_ready_handshake(
+            Cursor::new(b"Traceback\n".to_vec()),
+            Duration::from_secs(5),
+            &|| false,
+        );
         assert!(result.is_err());
     }
 }

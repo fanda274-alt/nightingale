@@ -244,9 +244,23 @@ class FailureTest(Base):
         self.assertIsNone(out)
         tl.assert_not_called()
 
+    def test_unreadable_video_reports_why(self):
+        unused = []
+        with mock.patch.object(tj_timing, "time_lyrics", side_effect=RuntimeError("no wipe found")):
+            out = tt.try_tj_transcript(self.video, self.audio, self.lyrics,
+                                       language_override="ko", unused=unused)
+        self.assertIsNone(out)
+        self.assertEqual(unused, ["RuntimeError: no wipe found"])
+
+    def test_missing_video_is_not_reported_unreadable(self):
+        os.remove(self.video)
+        unused = []
+        self.assertIsNone(tt.try_tj_transcript(self.video, self.audio, self.lyrics, unused=unused))
+        self.assertEqual(unused, [])
+
 
 class PipelineTest(Base):
-    def run_pipeline(self, tj_result, tj_video="video"):
+    def run_pipeline(self, tj_result, tj_video="video", tj_error=None):
         calls = {}
         out_dir = self.path("cache")
 
@@ -254,11 +268,16 @@ class PipelineTest(Base):
             calls["align"] = kw
             return {"language": "ko", "segments": [], "source": "lyrics"}
 
+        def fake_tj(*a, unused=None, **kw):
+            if tj_error is not None and unused is not None:
+                unused.append(tj_error)
+            return tj_result
+
         model_factory = mock.Mock(return_value="model")
         with mock.patch.object(pipeline, "detect_key", return_value="C"), \
                 mock.patch.object(pipeline, "separate_and_cache", return_value="vocals.mp3"), \
                 mock.patch.object(pipeline, "hard_free_gpu"), mock.patch.object(pipeline, "log_vram"), \
-                mock.patch.object(pipeline, "try_tj_transcript", return_value=tj_result) as tj, \
+                mock.patch.object(pipeline, "try_tj_transcript", side_effect=fake_tj) as tj, \
                 mock.patch.object(pipeline, "transcribe_or_align", side_effect=fake_align):
             pipeline.run_pipeline(
                 self.audio, out_dir, "h", "cpu",
@@ -290,6 +309,12 @@ class PipelineTest(Base):
         self.assertEqual(calls["align"]["lyrics_path"], self.lyrics)
         self.assertEqual(calls["align"]["whisper_model"], "model")
         self.assertNotIn("timing", written)
+        self.assertNotIn("tj_unused", written)
+
+    def test_unreadable_video_is_noted_in_the_transcript(self):
+        written, calls, _, _ = self.run_pipeline(None, tj_error="TjTranscriptError: only 10% on screen")
+        self.assertIn("align", calls)
+        self.assertEqual(written["tj_unused"], "TjTranscriptError: only 10% on screen")
 
     def test_without_video_tj_is_not_tried(self):
         _, calls, tj, _ = self.run_pipeline(None, tj_video=None)
