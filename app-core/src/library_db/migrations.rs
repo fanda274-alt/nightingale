@@ -265,6 +265,7 @@ pub(crate) fn rewrite_legacy_jellyfin_paths(cache_dir: &Path) -> Result<(), Nigh
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

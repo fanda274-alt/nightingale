@@ -743,6 +743,7 @@ fn server_error(stage: &str) -> Response<std::io::Cursor<Vec<u8>>> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

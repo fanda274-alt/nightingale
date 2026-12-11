@@ -516,6 +516,7 @@ pub(crate) fn backfill_source_ids(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use diesel::connection::SimpleConnection;
 
