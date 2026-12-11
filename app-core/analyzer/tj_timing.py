@@ -284,6 +284,34 @@ LEARN_HOLD = 3  # a colour switch counts when each side holds this many frames
 # far more likely to be the wipe than any switch in the background picture.
 WHITE_PRIOR = 3.0
 SECOND_COLOUR_SHARE = 0.12  # a duet colour needs this share of the main wipe's switches
+EXTRA_UNSUNG_SHARE = 0.03  # a second unsung colour (yellow backing parts) needs this share
+
+
+HUE_CLUSTER_FLOOR = 0.1  # a colour's hue bins: falling away from its peak, down to this share of it
+
+
+def _hue_clusters(hist: np.ndarray) -> list[list[int]]:
+    """Group hue bins (circular) into colours: each peak with the bins that
+    fall away from it on either side, tallest peaks first."""
+    n = len(hist)
+    owner = [-1] * n
+    out: list[list[int]] = []
+    for p in sorted(range(n), key=lambda i: -hist[i]):
+        if hist[p] <= 0 or owner[p] >= 0:
+            continue
+        if hist[(p - 1) % n] > hist[p] or hist[(p + 1) % n] > hist[p]:
+            continue  # on the slope of a taller peak whose bins stopped short of it
+        cl = [p]
+        owner[p] = len(out)
+        for step in (-1, 1):
+            prev, j = p, (p + step) % n
+            while (owner[j] < 0 and hist[j] > 0 and hist[j] <= hist[prev]
+                   and hist[j] >= HUE_CLUSTER_FLOOR * hist[p]):
+                owner[j] = len(out)
+                cl.append(j)
+                prev, j = j, (j + step) % n
+        out.append(sorted(cl))
+    return out
 
 
 @dataclass
@@ -352,20 +380,52 @@ def learn_palette(path: str, info: VideoInfo) -> Palette:
         raise TjTimingError("no lyric wipe found in the video")
     _, a, b, rows = best
     unsung, sung = _class_group(a), _class_group(b)
-    # Duets wipe the same white text in a second (or third) colour. Such a
-    # colour switches away from the same unsung colour, in the same rows.
+    # Duets wipe the same white text in a second (or third) colour: TJ uses
+    # blue for him, red/pink for her and purple for both, only 60 degrees of
+    # hue apart. Such a colour switches away from the same unsung colour, in
+    # the same rows, and shows as its own peak in the hue of those switches.
     text_rows = rows >= 0.2 * rows.max()
     picked = [b]
+    if b >= _FIRST_HUE:
+        ga = _class_group(a)
+        hist = np.array([sum(int(counts[x, _FIRST_HUE + hb]) for x in ga) for hb in range(HUE_BINS)],
+                        dtype=np.float64)
+        clusters = _hue_clusters(hist)
+        main = next((cl for cl in clusters if b - _FIRST_HUE in cl), [b - _FIRST_HUE])
+        main_mass = hist[main].sum()
+        for hb in main:
+            sung |= _class_group(_FIRST_HUE + hb)
+        rows = sum(pair_rows[x, y] for x in ga for y in sung)
+        text_rows = rows >= 0.2 * rows.max()
+        for cl in clusters:
+            if cl is main or hist[cl].sum() < SECOND_COLOUR_SHARE * main_mass:
+                continue
+            classes = {_FIRST_HUE + hb for hb in cl}
+            if classes & unsung:
+                continue
+            rows2 = sum(pair_rows[x, y] for x in ga for y in classes)
+            if rows2[text_rows].sum() < 0.6 * rows2.sum():
+                continue  # spread over the picture: background, not lyrics
+            picked.append(_FIRST_HUE + max(cl, key=lambda hb: hist[hb]))
+            for c in classes:
+                sung |= _class_group(c)
+            rows = rows + rows2
+
+    # TJ draws backing parts (추임새) in yellow rather than white; they are
+    # wiped into the same sung colour. Another colour that switches into a
+    # sung colour in the lyric rows is such a second unsung colour.
+    raw_best = best[0] / (WHITE_PRIOR if a == WHITE else 1.0)
+    extra = []
     for top, a2, b2, rows2 in sorted(cands, key=lambda c: -c[0]):
-        if a2 != a or top < SECOND_COLOUR_SHARE * best[0] or b2 < _FIRST_HUE:
+        if a2 == a or a2 < _FIRST_HUE or b2 not in sung or top < EXTRA_UNSUNG_SHARE * raw_best:
             continue
-        if any(min(abs(b2 - p) % HUE_BINS, HUE_BINS - abs(b2 - p) % HUE_BINS) < 4 for p in picked):
+        if a2 in sung or any(min(abs(a2 - p) % HUE_BINS, HUE_BINS - abs(a2 - p) % HUE_BINS) < 4
+                             for p in picked + extra):
             continue
-        if rows2[text_rows].sum() < 0.6 * rows2.sum():
-            continue  # spread over the picture: background, not lyrics
-        picked.append(b2)
-        sung |= _class_group(b2)
-        rows = rows + rows2
+        if rows2[text_rows].sum() < 0.7 * rows2.sum():
+            continue
+        extra.append(a2)
+        unsung |= _class_group(a2)
 
     smooth = np.convolve(rows.astype(np.float64), np.ones(3) / 3, mode="same")
     thr = 0.15 * smooth.max()
@@ -582,17 +642,11 @@ def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: flo
         # alone would also pick up background patches beside the line.)
         seen = (u_run >= 2).sum(axis=0)
         cols = np.nonzero(seen >= max(3, TEXT_SEEN * (r1 - r0)))[0]
+        cols = _drop_unwiped_ends(cols, u_run, s_run, text_h)
         if cols.size < 4:
             continue
         x0, x1 = int(cols[0]), int(cols[-1]) + 1
-        raw = np.array([x0 + _front(s_run[t, x0:x1], u_run[t, x0:x1]) for t in range(r1 - r0)],
-                       dtype=np.float64)
-        if raw.size >= 3:
-            # A single noisy frame must not push the (only ever rising) front ahead.
-            med = raw.copy()
-            med[1:-1] = np.median(np.stack([raw[:-2], raw[1:-1], raw[2:]]), axis=0)
-            raw = med
-        fx = np.maximum.accumulate(raw)
+        fx = _front_track(s_run, u_run, x0, x1)
         ft = np.arange(r0, r1, dtype=np.float64) / fps
         span = x1 - x0
         if fx[-1] - x0 < 0.6 * span or fx[0] - x0 > 0.3 * span:
@@ -608,6 +662,56 @@ def _band_lines(band: int, U: np.ndarray, S: np.ndarray, fps: float, text_h: flo
         out.append(TjLine(band, float(ts[0]), float(ts[-1]), x0, x1, xs, ts,
                           text_height=text_h, profile=profile))
     return out
+
+
+UNWIPED_SHARE = 0.1  # a piece of text this little sung (of its unsung count) was never wiped
+UNWIPED_TRAIL_GAP = 1.5  # text heights between a line and an unwiped piece after it
+
+
+def _drop_unwiped_ends(cols: np.ndarray, u_run: np.ndarray, s_run: np.ndarray, text_h: float) -> np.ndarray:
+    """Leave out steady white text beside a line that the wipe never crosses.
+
+    TJ marks duets with a small note holding a white 남/여 just left of the
+    line, and a logo or caption may sit in the row too. Such a piece stays
+    white while the line next to it is wiped: the wipe runs left to right, so
+    text left of wiped text that never turned sung is not part of the line.
+    Pieces after the line are dropped only when well apart from it (a line
+    taken off the screen before its last word is wiped keeps that word).
+    """
+    if cols.size < 2:
+        return cols
+    cut = np.nonzero(np.diff(cols) >= 3)[0] + 1
+    pieces = np.split(cols, cut)
+    if len(pieces) < 2:
+        return cols
+
+    def wiped(p: np.ndarray) -> bool:
+        # Sung colour that is there from the start and never grows (the
+        # marker's own coloured note) is not a wipe.
+        su = s_run[:, p[0]:p[-1] + 1].sum(axis=1).astype(np.int64)
+        uu = u_run[:, p[0]:p[-1] + 1].sum(axis=1).max()
+        return su.max() - su[0] > UNWIPED_SHARE * max(1, uu)
+
+    flags = [wiped(p) for p in pieces]
+    if not any(flags):
+        return cols
+    first = flags.index(True)
+    last = len(flags) - 1 - flags[::-1].index(True)
+    while last < len(pieces) - 1 and pieces[last + 1][0] - pieces[last][-1] < UNWIPED_TRAIL_GAP * text_h:
+        last += 1  # close behind the wiped text: the line's own end, not yet wiped
+    return np.concatenate(pieces[first:last + 1])
+
+
+def _front_track(s_run: np.ndarray, u_run: np.ndarray, x0: int, x1: int) -> np.ndarray:
+    """The (only ever rising) wipe front in columns ``x0..x1``, per frame."""
+    raw = np.array([x0 + _front(s_run[t, x0:x1], u_run[t, x0:x1]) for t in range(len(s_run))],
+                   dtype=np.float64)
+    if raw.size >= 3:
+        # A single noisy frame must not push the (only ever rising) front ahead.
+        med = raw.copy()
+        med[1:-1] = np.median(np.stack([raw[:-2], raw[1:-1], raw[2:]]), axis=0)
+        raw = med
+    return np.maximum.accumulate(raw)
 
 
 def _crossing_times(fx: np.ndarray, ft: np.ndarray, xs: np.ndarray) -> np.ndarray:
@@ -747,6 +851,7 @@ K_GRID = 9  # scales tried to start the matcher
 GOOD_RATIO = 0.08  # |log(width ratio)| for a line to count as fitting...
 GOOD_GAP = 0.7  # ...and how well its spaces must sit on gaps
 LINE_JOIN_COST = 1.5
+FIT_RATIO = 0.1  # |log(width ratio)| of the lines the font's widths are fitted on
 
 
 class _Spans:
@@ -900,6 +1005,7 @@ def match_lines(reading: WipeReading, lyric_words: list[LyricWord]) -> tuple[lis
     widths = list(raw_widths + edge)
     matches, _ = _line_dp(lines, widths, lyric_words, spans, k)
     reading.space_units = space
+    matches = [_trim_extra(reading, m, spans, k, edge) for m in matches]
     good = 0.0
     for m in matches:
         gs = _gap_score(lines[m.tj_line], spans.boundaries(m.w0, m.w1), k)
@@ -911,10 +1017,55 @@ def match_lines(reading: WipeReading, lyric_words: list[LyricWord]) -> tuple[lis
     return matches, coverage, k
 
 
+def _trim_line(ln: TjLine, x0: int, x1: int) -> TjLine:
+    prof = _text_profile(ln)[x0 - ln.x0:x1 - ln.x0]
+    words = [(a, b) for a, b in ln.words if a > x0 and b < x1]
+    return TjLine(ln.band, ln.time_at(x0), ln.time_at(x1), x0, x1, ln.xs, ln.ts, words, ln.text_height, prof)
+
+
+def _trim_extra(reading: WipeReading, m: LineMatch, spans: _Spans, k: float, edge: float) -> LineMatch:
+    """A matched line clearly wider than its words: drop text beyond a gap at
+    either end when what is left fits the words well.
+
+    Countdown dots filling in the row just before the first word, or a mark
+    beside the line, can be wiped too and read as part of the line; timing
+    its words across that extra width would put the first word far too
+    early. Lines that cannot be trimmed to fit keep their match (the
+    coverage check then counts them as not fitting).
+    """
+    if m.ratio <= math.exp(GOOD_RATIO):
+        return m
+    ln = reading.lines[m.tj_line]
+    units = spans.units(m.w0, m.w1)
+    fracs = spans.boundaries(m.w0, m.w1)
+    min_gap = max(3.0, 0.15 * k)
+    best = None
+    cands = [(b, ln.x1) for a, b in ln.words if b - a >= min_gap]
+    cands += [(ln.x0, a) for a, b in ln.words if b - a >= min_gap]
+    for x0, x1 in cands:
+        r = (x1 - x0 + edge) / (k * units)
+        if abs(math.log(r)) >= GOOD_RATIO or (x1 - x0) < 0.5 * (ln.x1 - ln.x0):
+            continue
+        cut = _trim_line(ln, x0, x1)
+        if _gap_score(cut, fracs, k) < GOOD_GAP:
+            continue
+        if best is None or abs(math.log(r)) < abs(math.log(best[0])):
+            best = (r, cut)
+    if best is None:
+        return m
+    _log(f"line at {ln.start:.1f}s: left out columns {ln.x0}-{best[1].x0} / {best[1].x1}-{ln.x1} "
+         "that are not its words")
+    reading.lines[m.tj_line] = best[1]
+    return LineMatch(m.tj_line, m.w0, m.w1, best[0])
+
+
 def _fit_scale(matches: list[LineMatch], raw_widths: np.ndarray, spans: _Spans):
     """Least-squares ``width = k * syllables + k * space * spaces - edge`` over
     the matched lines: the font's syllable width, its space width and how much
     narrower the visible text is than its advance (side bearings, outline)."""
+    # Lines that fit badly (a marker or logo read as part of the line, a
+    # wrong match) would pull the fit: only the ones that already fit count.
+    matches = [m for m in matches if abs(math.log(m.ratio)) < FIT_RATIO]
     if len(matches) < 6:
         return None
     U = np.array([spans.cum[m.w1] - spans.cum[m.w0] for m in matches])
@@ -925,10 +1076,19 @@ def _fit_scale(matches: list[LineMatch], raw_widths: np.ndarray, spans: _Spans):
     A = np.stack([U, N, -np.ones_like(U)], axis=1)
     sol, *_ = np.linalg.lstsq(A, W, rcond=None)
     k, ks, edge = (float(v) for v in sol)
-    if not k > 0:
-        return None
+    clamped = min(0.4 * k, max(0.0, edge)) if k > 0 else 0.0
+    if not k > 0 or clamped != edge:
+        # Lines of similar length leave the edge poorly pinned down, and an
+        # edge out of range drags the syllable width with it: fit the two
+        # widths again with the edge held where it may be.
+        A2 = np.stack([U, N], axis=1)
+        sol2, *_ = np.linalg.lstsq(A2, W + clamped, rcond=None)
+        k, ks = (float(v) for v in sol2)
+        edge = clamped
+        if not k > 0:
+            return None
+        edge = min(0.4 * k, max(0.0, edge))
     space = min(0.9, max(0.15, ks / k))
-    edge = min(0.4 * k, max(0.0, edge))
     return k, space, edge
 
 
