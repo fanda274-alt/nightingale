@@ -36,13 +36,21 @@ const ShaderQuad = ({
   );
 };
 
+// While paused (or before the song starts) the shader's clocks stand still, so
+// render on demand instead of redrawing the same full-screen frame 60 times a
+// second on the GPU.
 export const ShaderVisualizer = ({
   className = 'fixed inset-0',
   onReady,
   ...props
 }: ShaderVisualizerProps) => (
   <div className={className}>
-    <Canvas flat dpr={1} onCreated={() => requestAnimationFrame(() => onReady?.())}>
+    <Canvas
+      flat
+      dpr={1}
+      frameloop={props.isPlaying ? 'always' : 'demand'}
+      onCreated={() => requestAnimationFrame(() => onReady?.())}
+    >
       <ShaderQuad {...props} />
     </Canvas>
   </div>

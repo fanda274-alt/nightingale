@@ -19,6 +19,8 @@ const TIME_FAST_GAIN = 1.4;
 const TIME_SLOW_GAIN = 0.65;
 const TIME_SLOW_FLOOR = 0.35;
 
+const MAX_FRAME_DELTA_SEC = 0.1;
+
 type NumericFieldOf<T> = { [K in keyof T]: T[K] extends number ? K : never }[keyof T];
 
 type ReactiveBinding = {
@@ -199,8 +201,10 @@ export function useReactiveShaderUniforms(
     reactiveBlend: 0,
   });
 
-  useFrame((_, delta) => {
+  useFrame((_, rawDelta) => {
     const reactive = reactiveRef?.current ?? null;
+    // The first frame after an on-demand pause reports the whole pause as delta.
+    const delta = Math.min(rawDelta, MAX_FRAME_DELTA_SEC);
 
     advanceClocks(clocks.current, reactive, delta, isPlaying);
     writeUniforms(uniforms, reactive, clocks.current);
