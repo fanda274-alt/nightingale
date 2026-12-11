@@ -146,6 +146,21 @@ const FolderPicker = ({
   );
 };
 
+// ctranslate2 (Whisper) and other native libraries open files through the
+// ANSI code page on Windows, so model and venv paths containing Korean or
+// other non-ASCII characters (e.g. C:\Users\<Korean name>) can fail to load.
+// Offer a short ASCII folder on the same drive instead.
+const NON_ASCII = /[^\u0020-\u007e]/;
+const WINDOWS_DRIVE = /^([A-Za-z]):[\\/]/;
+
+const asciiFolderSuggestion = (paths: Array<string | null | undefined>): string | undefined => {
+  const risky = paths.find(
+    (path): path is string => typeof path === 'string' && NON_ASCII.test(path),
+  );
+  const drive = risky === undefined ? undefined : WINDOWS_DRIVE.exec(risky)?.[1];
+  return drive === undefined ? undefined : `${drive.toUpperCase()}:\\Nightingale`;
+};
+
 const ChangeDataFolderStep = ({
   onStart,
   folder,
@@ -154,56 +169,74 @@ const ChangeDataFolderStep = ({
   setSeparateCacheFolders,
   cacheFolders,
   setCacheFolder,
-}: ChangeDataStepProps) => (
-  <>
-    <AlertDialogHeader className="w-full place-items-stretch text-left">
-      <AlertDialogTitle>{t('setup.dataFolder')}</AlertDialogTitle>
-      <>
-        <AlertDialogDescription className="mb-2">
-          <Trans
-            id="setup.chooseWhereNightingaleStoresAppDescription"
-            values={{
-              config: <code>config.json</code>,
-              log: <code>nightingale.log</code>,
-              path: <code>~/.nightingale</code>,
-            }}
-          />
-        </AlertDialogDescription>
-        {!separateCacheFolders && <FolderPicker value={folder} onChange={setFolder} />}
-        <Label className="mt-1 gap-1.5 text-xs/relaxed font-normal text-muted-foreground">
-          <Checkbox
-            checked={separateCacheFolders}
-            onCheckedChange={(checked) => setSeparateCacheFolders(checked === true)}
-          />
-          {t('setup.useDifferentFoldersPerCacheType')}
-        </Label>
-        {separateCacheFolders && (
-          <div className="mt-2 flex w-full flex-col gap-3">
-            {cacheFolderLabels.map(([key, label, description]) => (
-              <div key={key} className="flex w-full flex-col gap-1">
-                <div className="text-sm font-medium">{t(label)}</div>
-                <div className="text-xs text-muted-foreground">{t(description)}</div>
-                <FolderPicker
-                  value={cacheFolders[key]}
-                  onChange={(cachePath) => setCacheFolder(key, cachePath)}
-                  buttonLabel={t('setup.chooseFolder')}
-                />
-              </div>
-            ))}
-          </div>
+}: ChangeDataStepProps) => {
+  const suggestedFolder = asciiFolderSuggestion([folder]);
+
+  return (
+    <>
+      <AlertDialogHeader className="w-full place-items-stretch text-left">
+        <AlertDialogTitle>{t('setup.dataFolder')}</AlertDialogTitle>
+        <>
+          <AlertDialogDescription className="mb-2">
+            <Trans
+              id="setup.chooseWhereNightingaleStoresAppDescription"
+              values={{
+                config: <code>config.json</code>,
+                log: <code>nightingale.log</code>,
+                path: <code>~/.nightingale</code>,
+              }}
+            />
+          </AlertDialogDescription>
+          {!separateCacheFolders && <FolderPicker value={folder} onChange={setFolder} />}
+          {!separateCacheFolders && suggestedFolder !== undefined && (
+            <div className="mt-1 flex w-full flex-col gap-2">
+              <AlertDialogDescription className="text-left">
+                {t('setup.nonAsciiPathWarning')}
+              </AlertDialogDescription>
+              <Button
+                variant="outline"
+                className="w-fit"
+                onClick={() => setFolder(suggestedFolder)}
+              >
+                {t('setup.useSuggestedFolder', { folder: suggestedFolder })}
+              </Button>
+            </div>
+          )}
+          <Label className="mt-1 gap-1.5 text-xs/relaxed font-normal text-muted-foreground">
+            <Checkbox
+              checked={separateCacheFolders}
+              onCheckedChange={(checked) => setSeparateCacheFolders(checked === true)}
+            />
+            {t('setup.useDifferentFoldersPerCacheType')}
+          </Label>
+          {separateCacheFolders && (
+            <div className="mt-2 flex w-full flex-col gap-3">
+              {cacheFolderLabels.map(([key, label, description]) => (
+                <div key={key} className="flex w-full flex-col gap-1">
+                  <div className="text-sm font-medium">{t(label)}</div>
+                  <div className="text-xs text-muted-foreground">{t(description)}</div>
+                  <FolderPicker
+                    value={cacheFolders[key]}
+                    onChange={(cachePath) => setCacheFolder(key, cachePath)}
+                    buttonLabel={t('setup.chooseFolder')}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      </AlertDialogHeader>
+      <AlertDialogFooter>
+        {EXIT_SUPPORTED && (
+          <AlertDialogCancel onClick={() => void exit()}>{t('setup.exit')}</AlertDialogCancel>
         )}
-      </>
-    </AlertDialogHeader>
-    <AlertDialogFooter>
-      {EXIT_SUPPORTED && (
-        <AlertDialogCancel onClick={() => void exit()}>{t('setup.exit')}</AlertDialogCancel>
-      )}
-      <AlertDialogAction onClick={() => void onStart()}>
-        {t('common.actions.continue')}
-      </AlertDialogAction>
-    </AlertDialogFooter>
-  </>
-);
+        <AlertDialogAction onClick={() => void onStart()}>
+          {t('common.actions.continue')}
+        </AlertDialogAction>
+      </AlertDialogFooter>
+    </>
+  );
+};
 
 type LoadStepProps = {
   action: string;
