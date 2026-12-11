@@ -341,8 +341,21 @@ def karaoke_meta(title: str) -> tuple[str, str]:
     if " - " in t:
         song, artist = t.split(" - ", 1)
         if song.strip() and artist.strip():
-            return artist.strip(), song.strip()
+            return _strip_tj_trail(artist.strip()), _strip_tj_trail(song.strip())
     return "", t or (title or "").strip()
+
+
+# TJ가 괄호 없이 끝에 붙이는 표시: '밤양갱 / 남자키', '좋은날 MR', '봄날 Inst.'
+_TJ_TRAIL_RE = re.compile(
+    r"[\s/|·]+(?:남자\s*키|여자\s*키|mr(?![a-z0-9.])|inst\.?|instrumental|멜로디(?:\s*mr)?|melody)\s*$", re.I)
+
+
+def _strip_tj_trail(text: str) -> str:
+    prev = None
+    while prev != text:
+        prev = text
+        text = _TJ_TRAIL_RE.sub("", text).strip(" -_|·/")
+    return text or prev
 
 
 def is_tj_upload(entry: dict) -> bool:
@@ -728,7 +741,6 @@ _TJ_REJECT_WORDS = ("shorts", "#shorts", "미리듣기", "preview", "teaser", "�
 _FEAT_TAIL_RE = re.compile(r"\s*(?:\(|\[)?\s*(?:feat\.?|ft\.|featuring|prod\.?\s*by|prod\.)\s.*$", re.I)
 _ARTIST_SPLIT_RE = re.compile(r"\s*(?:,|&|/|\+|\s[x×]\s|\sand\s|\s그리고\s|·)\s*", re.I)
 
-TJ_MIN_TITLE = 0.7
 TJ_MIN_ARTIST = 0.7
 
 
@@ -737,24 +749,65 @@ def _is_extra_tag(inner: str) -> bool:
     return any(_has_word(low, w) for w in _TJ_EXTRA_WORDS)
 
 
+def _scripts(text: str) -> set[str]:
+    """글자 종류: 'hangul', 'latin', 'kana', 'han'. 숫자·기호는 세지 않습니다."""
+    out: set[str] = set()
+    for ch in unicodedata.normalize("NFKC", text or ""):
+        o = ord(ch)
+        if 0xAC00 <= o <= 0xD7A3 or 0x1100 <= o <= 0x11FF or 0x3130 <= o <= 0x318F:
+            out.add("hangul")
+        elif ch.isascii() and ch.isalpha():
+            out.add("latin")
+        elif 0x3040 <= o <= 0x30FF:
+            out.add("kana")
+        elif 0x4E00 <= o <= 0x9FFF:
+            out.add("han")
+        elif ch.isalpha():
+            out.add("other")
+    return out
+
+
+def _canon(text: str) -> str:
+    """비교용 표기: 대소문자·띄어쓰기·문장부호·전각/반각 차이를 없앱니다 ('&'는 'and')."""
+    t = unicodedata.normalize("NFKC", text or "").lower()
+    t = re.sub(r"\s*&\s*", " and ", t)
+    return normalize(t)
+
+
 def tj_variants(text: str) -> set[str]:
     """한 이름의 비교용 표기들: '좋은날(Good Day)' → {'좋은날goodday', '좋은날', 'goodday'}.
 
     덧붙인 괄호((Feat. X), (Live), (MR) …)는 빼고, 이름의 다른 표기인 괄호는 따로 넣습니다.
+    괄호가 다른 표기로 인정되는 건 괄호 안과 밖의 글자 종류가 다를 때(한글 ↔ 영문)뿐입니다.
+    'Love (Me)'나 '봄날 (2)'처럼 같은 글자 종류의 괄호는 이름의 일부라서 통째로만 비교해요.
     """
     t = unicodedata.normalize("NFKC", text or "").lower()
     t = _FEAT_TAIL_RE.sub("", t)
     out: set[str] = set()
-    inners = [m.group(1) for m in BRACKET_RE.finditer(t)]
-    outside = BRACKET_RE.sub(" ", t)
     kept = BRACKET_RE.sub(lambda m: " " if _is_extra_tag(m.group(1)) else m.group(0), t)
-    out.add(normalize(kept))
-    out.add(normalize(outside))
-    for inner in inners:
-        if not _is_extra_tag(inner):
-            out.add(normalize(inner))
+    kept = _strip_tj_trail(kept.strip())
+    out.add(_canon(kept))
+    inners = [m.group(1) for m in BRACKET_RE.finditer(kept)]
+    outside = BRACKET_RE.sub(" ", kept)
+    if inners:
+        outside_scripts = _scripts(outside)
+        alt = [inner for inner in inners if _scripts(inner) and _scripts(inner) != outside_scripts]
+        if alt and len(alt) == len(inners):
+            out.add(_canon(outside))
+            for inner in alt:
+                out.add(_canon(inner))
     out.discard("")
     return out
+
+
+def title_matches(query: str, cand: str) -> bool:
+    """제목이 같은 곡인지: 표기 하나가 통째로 같아야 합니다.
+
+    띄어쓰기·문장부호·대소문자·전각/반각 차이와 TJ 표시((MR), (Inst.), 키·판 표시,
+    피처링)는 무시하지만, 앞부분만 같은 제목('Love' ↔ 'Love Me', '봄날' ↔ '봄날2',
+    '사랑해' ↔ '사랑해요')은 다른 곡으로 봅니다.
+    """
+    return bool(tj_variants(query) & tj_variants(cand))
 
 
 def tj_artist_variants(text: str) -> set[str]:
@@ -801,34 +854,57 @@ def _words_in(text: str, words: tuple[str, ...]) -> list[str]:
     return [w for w in words if _has_word(low, w)]
 
 
+# 가수를 확인하지 못한 영상(한쪽은 한글, 다른 쪽은 영문 이름만 있어서 비교할 수 없을 때)은
+# 제목이 통째로 같고 길이가 이만큼 안에 들 때만 받습니다.
+TJ_UNCONFIRMED_MAX_DIFF = 20.0
+
+
+def _artist_from_unsplit(c_title: str, q_artists: set[str]) -> tuple[str, str]:
+    """'좋은날 (아이유)'처럼 '곡 - 가수'로 나뉘지 않은 제목에서 괄호 속 가수를 떼어 냅니다."""
+    for m in BRACKET_RE.finditer(c_title):
+        if _canon(m.group(1)) in q_artists:
+            rest = (c_title[:m.start()] + " " + c_title[m.end():]).strip()
+            return m.group(1).strip(), re.sub(r"\s{2,}", " ", rest)
+    return "", c_title
+
+
 def judge_tj_candidate(cand: Candidate, title: str, artist: str, duration: float | None) -> TjMatch | None:
-    """이 TJ 영상이 찾는 곡이 맞으면 점수와 함께, 확실하지 않으면 None."""
+    """이 TJ 영상이 찾는 곡이 맞으면 점수와 함께, 확실하지 않으면 None.
+
+    제목은 통째로 같아야 합니다(title_matches). 가수는 이름 표기 하나가 같으면 확인된 것이고,
+    'IU' ↔ '아이유'처럼 양쪽이 서로 다른 글자로만 적혀 있어 비교할 수 없으면 길이가 가까울 때만
+    'artist_unconfirmed'로 받습니다. 같은 글자 종류인데 다르면 다른 가수입니다.
+    """
     if "live_stream" in cand.notes or "too_short" in cand.notes:
         return None
     if _words_in(cand.title, _TJ_REJECT_WORDS):
         return None
     c_artist, c_title = (cand.artist, cand.song_title) if (cand.artist or cand.song_title) else karaoke_meta(cand.title)
     q_title = strip_tags(title)
-    title_sim = name_similarity(tj_variants(q_title), tj_variants(c_title))
-    if title_sim < TJ_MIN_TITLE:
-        return None
-
-    notes: list[str] = []
     q_artists = tj_artist_variants(artist)
+    notes: list[str] = []
+    if not c_artist and q_artists:
+        c_artist, c_title = _artist_from_unsplit(c_title, q_artists)
+        if c_artist:
+            notes.append("artist_in_title")
+    if not title_matches(q_title, c_title):
+        return None
+    title_sim = 1.0
+
+    diff = abs(float(cand.duration) - float(duration)) if duration and cand.duration else None
     if q_artists:
         artist_sim = name_similarity(q_artists, tj_artist_variants(c_artist)) if c_artist else 0.0
         if artist_sim < TJ_MIN_ARTIST:
-            # 제목에서 가수를 못 나눈 영상: 가수 이름이 제목 어딘가에 있으면 인정합니다.
-            whole = normalize(cand.title)
-            if any(len(a) >= 2 and a in whole for a in q_artists):
-                artist_sim = 0.7
-                notes.append("artist_in_title")
+            q_scripts, c_scripts = _scripts(artist), _scripts(c_artist)
+            # 한쪽이 '아이유(IU)'처럼 두 표기를 다 가졌다면 비교할 수 있었는데 다른 것이니 다른 가수.
+            if (c_scripts and q_scripts and not (q_scripts & c_scripts)
+                    and diff is not None and diff <= TJ_UNCONFIRMED_MAX_DIFF):
+                artist_sim = 0.0
+                notes.append("artist_unconfirmed")
             else:
                 return None
     else:
-        # 가수를 모르면 제목이 정확히 같을 때만 믿습니다.
-        if title_sim < 1.0:
-            return None
+        # 가수를 모르면 제목만 믿습니다 (이미 통째로 같음).
         artist_sim = 0.0
         notes.append("no_artist")
 
@@ -838,8 +914,7 @@ def judge_tj_candidate(cand: Candidate, title: str, artist: str, duration: float
         if not _has_word(asked, w):
             score -= 20
             notes.append(f"variant:{w}")
-    if duration and cand.duration:
-        diff = abs(float(cand.duration) - float(duration))
+    if diff is not None:
         # TJ 영상은 시작 안내·끝맺음이 달라 길이가 조금 달라요. 너무 다르면 다른 곡(판)입니다.
         if diff > max(45.0, 0.3 * float(duration)):
             return None
@@ -848,14 +923,19 @@ def judge_tj_candidate(cand: Candidate, title: str, artist: str, duration: float
 
 
 def pick_tj_match(cands: list[Candidate], title: str, artist: str, duration: float | None) -> TjMatch | None:
-    best: TjMatch | None = None
-    for cand in cands:
-        if not cand.id:
-            continue
-        m = judge_tj_candidate(cand, title, artist, duration)
-        if m is not None and (best is None or m.score > best.score):
-            best = m
-    return best
+    matches = [m for m in (judge_tj_candidate(c, title, artist, duration) for c in cands if c.id) if m is not None]
+    if not matches:
+        return None
+    confirmed = [m for m in matches if "artist_unconfirmed" not in m.notes]
+    if confirmed:
+        return max(confirmed, key=lambda m: m.score)
+    # 가수를 확인하지 못한 영상뿐이면, 그 가수가 한 명일 때만 고릅니다
+    # (같은 제목을 다른 가수 둘이 불렀다면 어느 쪽인지 알 수 없어요).
+    artists = {frozenset(tj_artist_variants(m.candidate.artist or karaoke_meta(m.candidate.title)[0]))
+               for m in matches}
+    if len(artists) > 1:
+        return None
+    return max(matches, key=lambda m: m.score)
 
 
 def find_tj_video(title: str, artist: str, duration: float | None, tools: Tools,
