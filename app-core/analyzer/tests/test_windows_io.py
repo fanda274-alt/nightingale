@@ -189,6 +189,30 @@ class StaleTempSweepTest(unittest.TestCase):
         self.assertEqual(audio.sweep_stale_temp_dirs(root="/nonexistent/없는 폴더"), 0)
 
 
+class EnsureWavTest(unittest.TestCase):
+    def test_mono_wav_is_converted_to_stereo_44k(self):
+        import importlib.util
+        import wave
+
+        stubs = {name: types.ModuleType(name) for name in ("torch", "soundfile", "gpu", "whisper_compat")}
+        stubs["torch"].Tensor = object
+        stubs["gpu"].gpu_model = None
+        stubs["whisper_compat"].progress = None
+        spec = importlib.util.spec_from_file_location("stems_real", os.path.join(ANALYZER, "stems.py"))
+        stems = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(sys.modules, stubs):
+            spec.loader.exec_module(stems)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "녹음 (모노).wav")
+            subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=1:sample_rate=48000",
+                            "-ac", "1", src], check=True)
+            out = stems._ensure_wav(src, tmp)
+            self.assertNotEqual(out, src)
+            with wave.open(out) as w:
+                self.assertEqual((w.getnchannels(), w.getframerate()), (2, 44100))
+
+
 def _load_real_whisper_compat():
     """whisper_compat itself, with torch and gpu stood in (neither is installed here)."""
     import importlib.util

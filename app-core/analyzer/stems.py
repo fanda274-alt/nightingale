@@ -14,7 +14,7 @@ KARAOKE_MODEL = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
 
 
 def _ensure_wav(audio_path: str, work_dir: str) -> str:
-    """Convert input audio to WAV so plain `soundfile` can decode it.
+    """Convert input audio to 44.1 kHz stereo WAV so plain `soundfile` can decode it.
 
     We deliberately avoid `torchaudio.load`/`torchaudio.save` here: in
     torchaudio >= 2.9 those go through `torchcodec`, which `dlopen`s the
@@ -22,8 +22,8 @@ def _ensure_wav(audio_path: str, work_dir: str) -> str:
     ships a static `ffmpeg` binary, and target machines aren't guaranteed to
     have the FFmpeg shared libs installed, so torchcodec fails to load.
     """
-    if audio_path.lower().endswith(".wav"):
-        return audio_path
+    # A .wav is converted too: Demucs needs exactly stereo 44.1 kHz, and a mono
+    # or 48 kHz WAV from the user's library crashed or skewed separation.
     wav_path = os.path.join(work_dir, "input.wav")
     run_ffmpeg(["-y", "-i", audio_path, "-ar", "44100", "-ac", "2", wav_path], "Audio decode")
     return wav_path
