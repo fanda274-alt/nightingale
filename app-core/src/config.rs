@@ -596,7 +596,7 @@ impl AppConfig {
         let path = config_path();
 
         let loaded = if path.is_file() {
-            std::fs::read_to_string(&path).ok().and_then(|s| {
+            read_config_text(&path).and_then(|s| {
                 let has_library_source_key = serde_json::from_str::<serde_json::Value>(&s)
                     .ok()
                     .and_then(|value| {
@@ -934,6 +934,25 @@ fn keep_unreadable_config(path: &Path, contents: &str, error: &serde_json::Error
     }
 }
 
+/// Reads `config.json` as text. A file that is not UTF-8 (saved by hand in an
+/// editor's local code page, say with a Korean library path) used to read as
+/// missing, so defaults were saved over it with no copy kept; keep it aside
+/// like any other file that does not parse.
+fn read_config_text(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(error) => {
+            tracing::warn!("config.json is not UTF-8 ({error}); starting from defaults");
+            let backup = path.with_extension("json.unreadable");
+            if let Err(error) = write_atomic(&backup, error.as_bytes()) {
+                tracing::warn!("failed keeping the unreadable config: {error}");
+            }
+            None
+        }
+    }
+}
+
 fn locked_update<T, R, E>(
     lock: &Mutex<()>,
     load: impl FnOnce() -> T,
@@ -980,7 +999,28 @@ pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> 
 mod write_atomic_tests {
     use std::sync::Mutex;
 
-    use super::{locked_update, write_atomic};
+    use super::{locked_update, read_config_text, write_atomic};
+
+    #[test]
+    fn a_config_that_is_not_utf8_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("nightingale-cp949-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        // "노래" in CP949, as Notepad's ANSI encoding saves it.
+        let local = b"{\"last_folder\":\"D:/\xb3\xeb\xb7\xa1\"}".to_vec();
+        std::fs::write(&path, &local).unwrap();
+
+        assert_eq!(read_config_text(&path), None);
+        assert_eq!(
+            std::fs::read(dir.join("config.json.unreadable")).unwrap(),
+            local
+        );
+
+        std::fs::write(&path, "{\"a\":\"노래\"}").unwrap();
+        assert_eq!(read_config_text(&path).unwrap(), "{\"a\":\"노래\"}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn concurrent_updates_are_all_kept() {
