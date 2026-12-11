@@ -85,6 +85,39 @@ void test('a paused transport leaves the video alone', () => {
   }
 });
 
+void test('a seek while paused moves the paused frame at once', () => {
+  const policy = new VideoSyncPolicy();
+  const paused = video({ currentTime: 10.2, paused: true });
+  // The pause itself (the drained stop a little past the frame) leaves it alone.
+  assert.deepEqual(
+    policy.decide(
+      tick({ shouldPlay: false, phase: 'stopped', clockTime: 10.4, target: 10.4 }),
+      paused,
+    ),
+    { transport: 'none', seekTo: null, rateFactor: 1 },
+  );
+  const d = policy.decide(
+    tick({ shouldPlay: false, phase: 'stopped', clockTime: 60, target: 60, nowMs: 5000 }),
+    paused,
+  );
+  assert.deepEqual(d, { transport: 'none', seekTo: 60, rateFactor: 1 });
+  // Kept inside a shorter video, and not again while that seek is under way.
+  assert.equal(
+    policy.decide(
+      tick({ shouldPlay: false, phase: 'stopped', clockTime: 200, target: 200, nowMs: 6000 }),
+      paused,
+    ).seekTo,
+    180 - 0.05,
+  );
+  assert.equal(
+    policy.decide(
+      tick({ shouldPlay: false, phase: 'stopped', target: 90, nowMs: 7000 }),
+      video({ currentTime: 60, paused: true, seeking: true }),
+    ).seekTo,
+    null,
+  );
+});
+
 void test('a clock that skips a few ticks is not a hold', () => {
   const policy = new VideoSyncPolicy();
   // Same audible time for 200 ms of ticks (coarse audio updates, a late frame).

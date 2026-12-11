@@ -107,7 +107,7 @@ export class VideoSyncPolicy {
 
     if (!tick.shouldPlay) {
       this.resetDrift();
-      return NOTHING;
+      return this.paused(tick, video);
     }
 
     const target = clampToVideo(tick.target, video.duration);
@@ -125,6 +125,24 @@ export class VideoSyncPolicy {
       return { transport: 'none', seekTo: null, rateFactor: this.rateFactor() };
     }
     return this.follow(tick.nowMs, video.currentTime - target, target);
+  }
+
+  /**
+   * Paused by the user. The frame is left alone (the audio that already went
+   * out plays on a moment, and a seek here would only cost a decode), except
+   * after a seek while paused: the stopped clock then stands somewhere else
+   * and the picture moves there now instead of on resume.
+   */
+  private paused(tick: VideoSyncTick, video: SyncedVideoState): VideoSyncDecision {
+    if (tick.phase !== 'stopped' || video.seeking) {
+      return NOTHING;
+    }
+    const target = clampToVideo(tick.target, video.duration);
+    if (Math.abs(video.currentTime - target) <= DRIFT_SEEK_SEC) {
+      return NOTHING;
+    }
+    this.lastSeekMs = tick.nowMs;
+    return { transport: 'none', seekTo: target, rateFactor: 1 };
   }
 
   /**
