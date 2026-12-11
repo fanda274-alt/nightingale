@@ -709,8 +709,10 @@ def recognize_korean(pcm: bytes, rate: int = 16000) -> str:
 
 # 화면 가사만 읽으면 돼서 작게 받습니다 (360p 우선, 최대 480p, 소리 포함).
 # 분석기는 가로 640px로 읽으니 360p(640x360)면 충분하고, 차 안 Wi-Fi에서도 금방 받아요.
+# 480p 이하가 없는 영상(드물게 고화질만 있는 업로드)은 720p까지 받습니다. 그보다 크면
+# 읽는 데 오래 걸리니 받지 않고 AI 정렬에 맡깁니다.
 TJ_TIMING_FORMAT = {
-    "format": "bv*[height<=480]+ba/b[height<=480]",
+    "format": "bv*[height<=480]+ba/b[height<=480]/bv*[height<=720]+ba/b[height<=720]",
     "format_sort": ["res:360", "vcodec:h264", "acodec:aac"],
     "merge_output_format": "mp4",
 }
