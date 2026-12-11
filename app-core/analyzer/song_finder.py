@@ -895,11 +895,13 @@ def _names_query(entry: object, query: str) -> bool:
             and query_match(query, entry.get("title") or "", "") >= 1.0)
 
 
-def search_karaoke(query: str, tools: Tools, log: Callable[[str], None]) -> list[Candidate]:
+def search_karaoke(query: str, tools: Tools, log: Callable[[str], None],
+                   failures: list[Exception] | None = None) -> list[Candidate]:
     """TJ노래방 채널 안에서 찾고, 찾는 곡이 없으면 유튜브 전체에서 TJ노래방 영상만 골라 더 찾습니다.
 
     채널 검색은 맞는 곡이 없어도 같은 가수의 다른 곡 같은 엉뚱한 영상을 돌려줄 때가 있어서,
-    결과가 있어도 제목에 검색어가 다 든 영상이 없으면 넓게 한 번 더 찾아요."""
+    결과가 있어도 제목에 검색어가 다 든 영상이 없으면 넓게 한 번 더 찾아요.
+    두 검색 중 하나만 실패하면 나머지 결과를 돌려주고, 그 오류는 failures에 담아요."""
     from urllib.parse import quote
 
     from yt_dlp import YoutubeDL
@@ -912,6 +914,8 @@ def search_karaoke(query: str, tools: Tools, log: Callable[[str], None]) -> list
         entries = list((info or {}).get("entries") or [])
     except Exception as exc:
         print(f"[song_finder] TJ channel search failed: {exc}", file=sys.stderr)
+        if failures is not None:
+            failures.append(exc)
     if not any(_names_query(e, query) for e in entries):
         try:
             with YoutubeDL(opts) as ydl:
@@ -920,6 +924,8 @@ def search_karaoke(query: str, tools: Tools, log: Callable[[str], None]) -> list
             if not entries:
                 raise
             print(f"[song_finder] TJ wide search failed: {exc}", file=sys.stderr)
+            if failures is not None:
+                failures.append(exc)
             info = None
         entries += [e for e in (info or {}).get("entries") or [] if isinstance(e, dict) and is_tj_upload(e)]
     return rank_karaoke(entries, query)
@@ -1631,8 +1637,15 @@ def find_tj_video(title: str, artist: str, duration: float | None, tools: Tools,
                   log: Callable[[str], None],
                   search: Callable[[str, Tools, Callable[[str], None]], list[Candidate]] | None = None,
                   ) -> TjMatch | None:
-    """TJ노래방 채널에서 곡을 찾습니다. '제목 가수'로 먼저, 없으면 제목만으로 한 번 더."""
-    search = search or search_karaoke
+    """TJ노래방 채널에서 곡을 찾습니다. '제목 가수'로 먼저, 없으면 제목만으로 한 번 더.
+
+    못 찾았는데 그 사이 검색 하나가 연결 문제(끊김·시간 초과·유튜브의 일시 차단)로
+    실패했다면 None 대신 그 오류를 올려요: None은 앱이 'TJ 영상 없음'으로 기억해
+    다시 찾지 않으니, 차 안의 약한 Wi-Fi 한 번이 그렇게 정하면 안 돼요."""
+    failures: list[Exception] = []
+    if search is None:
+        def search(query: str, tools: Tools, log: Callable[[str], None]) -> list[Candidate]:
+            return search_karaoke(query, tools, log, failures)
     q_title = strip_tags(title).strip()
     queries = [f"{q_title} {artist}".strip()]
     if artist.strip():
@@ -1642,6 +1655,9 @@ def find_tj_video(title: str, artist: str, duration: float | None, tools: Tools,
         match = pick_tj_match(cands, title, artist, duration)
         if match is not None:
             return match
+    passing = [e for e in failures if classify_error(str(e), "search_failed") in ("network", "rate_limited")]
+    if passing:
+        raise passing[-1]
     return None
 
 
