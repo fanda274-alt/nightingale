@@ -123,7 +123,10 @@ const lineClass = (
 
 const hasReading = (word: Word): boolean => typeof word.reading === 'string' && word.reading !== '';
 
-const wordKey = (word: Word): string => `${word.start}-${word.end}-${word.word}`;
+// The index keeps keys unique when squeezed estimated timings repeat a word
+// ("la la la") with the same rounded start and end.
+const wordKey = (word: Word, index: number): string =>
+  `${index}-${word.start}-${word.end}-${word.word}`;
 
 type SegmentVisibility = {
   segment: Segment;
@@ -325,7 +328,7 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
           >
             {seg.words.map((word, wi) => (
               <WordToken
-                key={wordKey(word)}
+                key={wordKey(word, wi)}
                 word={word}
                 hasReading={segHasReading}
                 isLast={wi === seg.words.length - 1}
@@ -356,7 +359,7 @@ function LyricsDisplayImpl(props: LyricsDisplayProps) {
           >
             {nextSeg.words.map((word, wi) => (
               <WordToken
-                key={wordKey(word)}
+                key={wordKey(word, wi)}
                 word={word}
                 hasReading={nextHasReading}
                 isLast={wi === nextSeg.words.length - 1}
