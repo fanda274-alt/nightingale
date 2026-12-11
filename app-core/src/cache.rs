@@ -261,11 +261,21 @@ pub(crate) fn sanitize_key(key: &str) -> String {
     }
 }
 
+/// Slowest and fastest tempo the player offers (the song details buttons stop
+/// at these).
+const MIN_TEMPO: f64 = 0.5;
+const MAX_TEMPO: f64 = 2.0;
+
+/// Rounds a tempo to the 0.1 steps the variants are named by, inside the
+/// player's range. A tiny value such as 0.04 used to round to 0.0, and the
+/// transcript timings were then divided by zero; a value from an old client or
+/// a hand-edited request beyond 2.0 asked rubberband for a variant the UI
+/// never offers.
 pub(crate) fn normalize_tempo(tempo: f64) -> f64 {
     if !tempo.is_finite() || tempo <= 0.0 {
         1.0
     } else {
-        (tempo * 10.0).round() / 10.0
+        ((tempo * 10.0).round() / 10.0).clamp(MIN_TEMPO, MAX_TEMPO)
     }
 }
 
@@ -717,7 +727,22 @@ pub fn change_app_data_path(new_path: PathBuf) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::write_file_atomic;
+    use super::{format_tempo, normalize_tempo, write_file_atomic};
+
+    #[test]
+    fn tempo_never_rounds_to_zero_and_stays_in_the_players_range() {
+        assert_eq!(normalize_tempo(0.04), 0.5);
+        assert_eq!(normalize_tempo(0.3), 0.5);
+        assert_eq!(normalize_tempo(0.5), 0.5);
+        assert_eq!(normalize_tempo(1.26), 1.3);
+        assert_eq!(normalize_tempo(2.0), 2.0);
+        assert_eq!(normalize_tempo(3.7), 2.0);
+        assert_eq!(normalize_tempo(0.0), 1.0);
+        assert_eq!(normalize_tempo(-1.0), 1.0);
+        assert_eq!(normalize_tempo(f64::NAN), 1.0);
+        assert_eq!(normalize_tempo(f64::INFINITY), 1.0);
+        assert_eq!(format_tempo(0.04), "0.5");
+    }
 
     #[test]
     fn atomic_write_replaces_the_file_and_leaves_no_temporary() {
