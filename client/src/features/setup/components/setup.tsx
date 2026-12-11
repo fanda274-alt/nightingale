@@ -146,6 +146,21 @@ const FolderPicker = ({
   );
 };
 
+// ctranslate2 (Whisper) and other native libraries open files through the
+// ANSI code page on Windows, so model and venv paths containing Korean or
+// other non-ASCII characters (e.g. C:\Users\<Korean name>) can fail to load.
+// Offer a short ASCII folder on the same drive instead.
+const NON_ASCII = /[^\u0020-\u007e]/;
+const WINDOWS_DRIVE = /^([A-Za-z]):[\\/]/;
+
+const asciiFolderSuggestion = (paths: Array<string | null | undefined>): string | undefined => {
+  const risky = paths.find(
+    (path): path is string => typeof path === 'string' && NON_ASCII.test(path),
+  );
+  const drive = risky === undefined ? undefined : WINDOWS_DRIVE.exec(risky)?.[1];
+  return drive === undefined ? undefined : `${drive.toUpperCase()}:\\Nightingale`;
+};
+
 const ChangeDataFolderStep = ({
   onStart,
   folder,
@@ -154,56 +169,74 @@ const ChangeDataFolderStep = ({
   setSeparateCacheFolders,
   cacheFolders,
   setCacheFolder,
-}: ChangeDataStepProps) => (
-  <>
-    <AlertDialogHeader className="w-full place-items-stretch text-left">
-      <AlertDialogTitle>{t('setup.dataFolder')}</AlertDialogTitle>
-      <>
-        <AlertDialogDescription className="mb-2">
-          <Trans
-            id="setup.chooseWhereNightingaleStoresAppDescription"
-            values={{
-              config: <code>config.json</code>,
-              log: <code>nightingale.log</code>,
-              path: <code>~/.nightingale</code>,
-            }}
-          />
-        </AlertDialogDescription>
-        {!separateCacheFolders && <FolderPicker value={folder} onChange={setFolder} />}
-        <Label className="mt-1 gap-1.5 text-xs/relaxed font-normal text-muted-foreground">
-          <Checkbox
-            checked={separateCacheFolders}
-            onCheckedChange={(checked) => setSeparateCacheFolders(checked === true)}
-          />
-          {t('setup.useDifferentFoldersPerCacheType')}
-        </Label>
-        {separateCacheFolders && (
-          <div className="mt-2 flex w-full flex-col gap-3">
-            {cacheFolderLabels.map(([key, label, description]) => (
-              <div key={key} className="flex w-full flex-col gap-1">
-                <div className="text-sm font-medium">{t(label)}</div>
-                <div className="text-xs text-muted-foreground">{t(description)}</div>
-                <FolderPicker
-                  value={cacheFolders[key]}
-                  onChange={(cachePath) => setCacheFolder(key, cachePath)}
-                  buttonLabel={t('setup.chooseFolder')}
-                />
-              </div>
-            ))}
-          </div>
+}: ChangeDataStepProps) => {
+  const suggestedFolder = asciiFolderSuggestion([folder]);
+
+  return (
+    <>
+      <AlertDialogHeader className="w-full place-items-stretch text-left">
+        <AlertDialogTitle>{t('setup.dataFolder')}</AlertDialogTitle>
+        <>
+          <AlertDialogDescription className="mb-2">
+            <Trans
+              id="setup.chooseWhereNightingaleStoresAppDescription"
+              values={{
+                config: <code>config.json</code>,
+                log: <code>nightingale.log</code>,
+                path: <code>~/.nightingale</code>,
+              }}
+            />
+          </AlertDialogDescription>
+          {!separateCacheFolders && <FolderPicker value={folder} onChange={setFolder} />}
+          {!separateCacheFolders && suggestedFolder !== undefined && (
+            <div className="mt-1 flex w-full flex-col gap-2">
+              <AlertDialogDescription className="text-left">
+                {t('setup.nonAsciiPathWarning')}
+              </AlertDialogDescription>
+              <Button
+                variant="outline"
+                className="w-fit"
+                onClick={() => setFolder(suggestedFolder)}
+              >
+                {t('setup.useSuggestedFolder', { folder: suggestedFolder })}
+              </Button>
+            </div>
+          )}
+          <Label className="mt-1 gap-1.5 text-xs/relaxed font-normal text-muted-foreground">
+            <Checkbox
+              checked={separateCacheFolders}
+              onCheckedChange={(checked) => setSeparateCacheFolders(checked === true)}
+            />
+            {t('setup.useDifferentFoldersPerCacheType')}
+          </Label>
+          {separateCacheFolders && (
+            <div className="mt-2 flex w-full flex-col gap-3">
+              {cacheFolderLabels.map(([key, label, description]) => (
+                <div key={key} className="flex w-full flex-col gap-1">
+                  <div className="text-sm font-medium">{t(label)}</div>
+                  <div className="text-xs text-muted-foreground">{t(description)}</div>
+                  <FolderPicker
+                    value={cacheFolders[key]}
+                    onChange={(cachePath) => setCacheFolder(key, cachePath)}
+                    buttonLabel={t('setup.chooseFolder')}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      </AlertDialogHeader>
+      <AlertDialogFooter>
+        {EXIT_SUPPORTED && (
+          <AlertDialogCancel onClick={() => void exit()}>{t('setup.exit')}</AlertDialogCancel>
         )}
-      </>
-    </AlertDialogHeader>
-    <AlertDialogFooter>
-      {EXIT_SUPPORTED && (
-        <AlertDialogCancel onClick={() => void exit()}>{t('setup.exit')}</AlertDialogCancel>
-      )}
-      <AlertDialogAction onClick={() => void onStart()}>
-        {t('common.actions.continue')}
-      </AlertDialogAction>
-    </AlertDialogFooter>
-  </>
-);
+        <AlertDialogAction onClick={() => void onStart()}>
+          {t('common.actions.continue')}
+        </AlertDialogAction>
+      </AlertDialogFooter>
+    </>
+  );
+};
 
 type LoadStepProps = {
   action: string;
@@ -229,23 +262,54 @@ const LoadStep = ({ action, percent }: LoadStepProps) => (
 
 type ErrorStepProps = {
   error: string;
+  onRetry: () => void;
 };
 
-const ErrorStep = ({ error }: ErrorStepProps) => (
-  <>
-    <AlertDialogHeader className="min-w-0 w-full">
-      <AlertDialogTitle>{t('setup.somethingWentWrong')}</AlertDialogTitle>
-      <AlertDialogDescription className="max-h-[50svh] min-w-0 w-full overflow-y-auto text-left">
-        <code className="block whitespace-pre-wrap [overflow-wrap:anywhere]">{error}</code>
-      </AlertDialogDescription>
-    </AlertDialogHeader>
-    {EXIT_SUPPORTED && (
+type ErrorHintKey = Extract<TranslationKey, `setup.errorHint.${string}`>;
+
+// Setup errors come from ffmpeg/uv/pip in English; on the car PC the likely
+// causes are few, so name the cause and the next step in the user's language
+// above the raw log.
+const errorHints: Array<[RegExp, ErrorHintKey]> = [
+  [/Not enough disk space|os error 112|No space left/i, 'setup.errorHint.diskSpace'],
+  [
+    /vc_redist|Visual C\+\+|WinError 126|WinError 1114|DLL load failed/i,
+    'setup.errorHint.vcRuntime',
+  ],
+  [/os error 32|being used by another process/i, 'setup.errorHint.fileInUse'],
+  [
+    /Download failed|timed out|timeout|connection|dns error|failed to resolve|network|error sending request|os error 1005[0-9]|os error 11001|HTTP 5\d\d/i,
+    'setup.errorHint.network',
+  ],
+];
+
+const errorHint = (error: string): ErrorHintKey | undefined =>
+  errorHints.find(([pattern]) => pattern.test(error))?.[1];
+
+const ErrorStep = ({ error, onRetry }: ErrorStepProps) => {
+  const hint = errorHint(error);
+
+  return (
+    <>
+      <AlertDialogHeader className="min-w-0 w-full">
+        <AlertDialogTitle>{t('setup.somethingWentWrong')}</AlertDialogTitle>
+        {hint && <AlertDialogDescription className="text-left">{t(hint)}</AlertDialogDescription>}
+        <AlertDialogDescription className="text-left">
+          {t('setup.errorHint.retryKeepsProgress')}
+        </AlertDialogDescription>
+        <AlertDialogDescription className="max-h-[50svh] min-w-0 w-full overflow-y-auto text-left">
+          <code className="block whitespace-pre-wrap [overflow-wrap:anywhere]">{error}</code>
+        </AlertDialogDescription>
+      </AlertDialogHeader>
       <AlertDialogFooter>
-        <AlertDialogAction onClick={() => void exit()}>{t('setup.exit')}</AlertDialogAction>
+        {EXIT_SUPPORTED && (
+          <AlertDialogCancel onClick={() => void exit()}>{t('setup.exit')}</AlertDialogCancel>
+        )}
+        <AlertDialogAction onClick={onRetry}>{t('setup.retry')}</AlertDialogAction>
       </AlertDialogFooter>
-    )}
-  </>
-);
+    </>
+  );
+};
 
 type FinalStepProps = {
   onFinish: () => void;
@@ -346,6 +410,11 @@ export const Setup = () => {
     [cacheFolders, dataPathPinned, overrideFolder, separateCacheFolders],
   );
 
+  const retrySetup = useCallback(() => {
+    setSetupProgress({ step: 'clearvendor', percent: 0, action: '' });
+    void startSetup();
+  }, [startSetup]);
+
   const invalidatePostSetupState = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: CONFIG }),
@@ -409,12 +478,12 @@ export const Setup = () => {
           } else if (step === 'finish') {
             void invalidatePostSetupState();
             setShouldRunSetup(false);
-          } else if (step === 'error' && EXIT_SUPPORTED) {
-            void exit();
+          } else if (step === 'error') {
+            retrySetup();
           }
         }
       },
-      [invalidatePostSetupState, setShouldRunSetup, shouldRunSetup, startSetup, step],
+      [invalidatePostSetupState, retrySetup, setShouldRunSetup, shouldRunSetup, startSetup, step],
     ),
   );
 
@@ -461,7 +530,7 @@ export const Setup = () => {
           />
         );
       case 'error':
-        return <ErrorStep error={action} />;
+        return <ErrorStep error={action} onRetry={retrySetup} />;
     }
 
     step satisfies never;
@@ -479,6 +548,7 @@ export const Setup = () => {
     startSetup,
     dataPathPinned,
     invalidatePostSetupState,
+    retrySetup,
     setShouldRunSetup,
     setupProgress,
   ]);

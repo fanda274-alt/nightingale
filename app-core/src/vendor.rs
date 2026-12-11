@@ -1,11 +1,12 @@
 use std::{
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 #[allow(unused_imports)]
-use tracing::info;
+use tracing::{info, warn};
 use ts_rs::TS;
 
 use crate::{
@@ -54,6 +55,51 @@ pub fn clear_vendor_dir() -> Result<(), String> {
             .map_err(|e| format!("Failed to clear vendor directory: {e}"))?;
     }
     Ok(())
+}
+
+/// Readies an existing vendor folder for another setup run without throwing
+/// away what already works: on a slow connection, wiping it meant downloading
+/// ffmpeg, uv, Python and every wheel again. Only pieces that no longer run
+/// (a power cut mid-install, a half-written file) are removed so their step
+/// redoes them; `uv pip install` then adds or upgrades whatever is missing.
+fn prepare_vendor_for_rerun() {
+    let dir = vendor_dir();
+    if !dir.is_dir() {
+        return;
+    }
+    // Setup is not finished until it says so again.
+    let _ = std::fs::remove_file(ready_marker());
+    for scratch in ["_tmp_ffmpeg", "_tmp_uv"] {
+        let _ = std::fs::remove_dir_all(dir.join(scratch));
+    }
+
+    for (binary, arg) in [(ffmpeg_path(), "-version"), (uv_path(), "--version")] {
+        if binary.is_file() && !runs_ok(&binary, &[arg]) {
+            warn!(
+                "[vendor] {} does not run; reinstalling it",
+                binary.display()
+            );
+            let _ = std::fs::remove_file(&binary);
+        }
+    }
+
+    let python = python_path();
+    if python.is_file() && !runs_ok(&python, &["-I", "-c", "pass"]) {
+        warn!("[vendor] venv Python does not run; recreating the venv");
+        let _ = std::fs::remove_dir_all(dir.join("venv"));
+        if find_installed_python().is_some_and(|base| !runs_ok(&base, &["-I", "-c", "pass"])) {
+            let _ = std::fs::remove_dir_all(dir.join("python"));
+        }
+    }
+}
+
+fn runs_ok(program: &Path, args: &[&str]) -> bool {
+    silent_command(program)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 pub(crate) fn ffmpeg_path() -> PathBuf {
@@ -213,9 +259,9 @@ pub fn run_vendor_setup(
         emit(
             SetupStep::ClearVendor,
             14,
-            "Clearing vendor folder...".to_string(),
+            "Checking previously installed tools...".to_string(),
         );
-        clear_vendor_dir()?;
+        prepare_vendor_for_rerun();
     }
 
     emit(SetupStep::Ffmpeg, 24, "Downloading ffmpeg...".to_string());
@@ -269,14 +315,250 @@ pub fn run_vendor_setup(
 }
 
 // ─── Download helpers ───────────────────────────────────────────────
+//
+// Setup has to survive slow 2.4 GHz Wi-Fi that drops out and power that is
+// cut when the car stops. Downloads therefore go to a `.part` file next to
+// the destination, resume with an HTTP Range request (guarded by If-Range so
+// a "latest" asset that changed in the meantime restarts cleanly), retry with
+// backoff while they keep making progress, and only appear under their final
+// name once complete.
 
-fn download_to_file(url: &str, dest: &Path) -> Result<(), String> {
-    let resp = ureq::get(url).call().map_err(|e| e.to_string())?;
+/// Failed attempts in a row that made no progress before a download gives up.
+const DOWNLOAD_ATTEMPTS_WITHOUT_PROGRESS: u32 = 6;
+
+fn download_agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_resolve(Some(Duration::from_secs(30)))
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        // ureq has no idle timeout, so cap each attempt instead: a stalled
+        // connection costs at most this long, and the next attempt resumes
+        // from what was already written.
+        .timeout_recv_body(Some(Duration::from_secs(300)))
+        .http_status_as_error(false)
+        .build();
+    config.into()
+}
+
+fn partial_path(dest: &Path) -> PathBuf {
+    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+    name.push(".part");
+    dest.with_file_name(name)
+}
+
+fn validator_path(part: &Path) -> PathBuf {
+    let mut name = part.file_name().unwrap_or_default().to_os_string();
+    name.push(".validator");
+    part.with_file_name(name)
+}
+
+fn file_len(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+fn remove_partial(part: &Path) {
+    let _ = std::fs::remove_file(part);
+    let _ = std::fs::remove_file(validator_path(part));
+}
+
+enum AttemptError {
+    /// Network trouble or a server hiccup: try again.
+    Retry(String),
+    /// The server says the file is not there (404 and the like).
+    Fatal(String),
+}
+
+/// Parses the start offset and total size from `Content-Range: bytes a-b/total`.
+fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
+    let rest = value.trim().strip_prefix("bytes")?.trim_start();
+    let (range, total) = rest.split_once('/')?;
+    let (start, _) = range.split_once('-')?;
+    let start = start.trim().parse().ok()?;
+    let total = total.trim().parse().ok();
+    Some((start, total))
+}
+
+fn header_str<'a>(resp: &'a ureq::http::Response<ureq::Body>, name: &str) -> Option<&'a str> {
+    resp.headers().get(name).and_then(|v| v.to_str().ok())
+}
+
+fn download_attempt(agent: &ureq::Agent, url: &str, part: &Path) -> Result<(), AttemptError> {
+    use std::io::Write;
+
+    let validator_file = validator_path(part);
+    let validator = std::fs::read_to_string(&validator_file).ok();
+    let offset = match validator {
+        Some(_) => file_len(part),
+        // Without an ETag/Last-Modified we cannot tell whether the bytes on
+        // disk belong to the file the server has now, so start over.
+        None => 0,
+    };
+
+    let mut req = agent.get(url);
+    if offset > 0
+        && let Some(v) = validator.as_deref()
+    {
+        req = req
+            .header("Range", format!("bytes={offset}-"))
+            .header("If-Range", v.trim());
+    }
+    let resp = req.call().map_err(|e| AttemptError::Retry(e.to_string()))?;
+
+    let status = resp.status().as_u16();
+    let (append, expected_total) = match status {
+        206 if offset > 0 => {
+            let (start, total) = header_str(&resp, "content-range")
+                .and_then(parse_content_range)
+                .unwrap_or((u64::MAX, None));
+            if start != offset {
+                remove_partial(part);
+                return Err(AttemptError::Retry(format!(
+                    "server resumed at the wrong offset ({start} instead of {offset})"
+                )));
+            }
+            (true, total)
+        }
+        200 => {
+            let total = header_str(&resp, "content-length").and_then(|v| v.trim().parse().ok());
+            (false, total)
+        }
+        416 => {
+            // Our partial file is longer than the remote one: it changed.
+            remove_partial(part);
+            return Err(AttemptError::Retry("HTTP 416 while resuming".to_string()));
+        }
+        408 | 429 | 500..=599 => return Err(AttemptError::Retry(format!("HTTP {status}"))),
+        _ => return Err(AttemptError::Fatal(format!("HTTP {status} for {url}"))),
+    };
+
+    if !append {
+        let new_validator =
+            header_str(&resp, "etag").or_else(|| header_str(&resp, "last-modified"));
+        match new_validator {
+            Some(v) => {
+                let _ = std::fs::write(&validator_file, v);
+            }
+            None => {
+                let _ = std::fs::remove_file(&validator_file);
+            }
+        }
+    }
+
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append)
+        .open(part)
+        .map_err(|e| AttemptError::Fatal(format!("Cannot write {}: {e}", part.display())))?;
+
     let mut body = resp.into_body();
     let mut reader = body.as_reader();
-    let mut file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
-    std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
+    let copied = std::io::copy(&mut reader, &mut file);
+    let flushed = file.flush().and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = copied {
+        return Err(AttemptError::Retry(e.to_string()));
+    }
+    flushed.map_err(|e| AttemptError::Fatal(format!("Cannot write {}: {e}", part.display())))?;
+
+    let len = file_len(part);
+    if let Some(total) = expected_total
+        && len != total
+    {
+        if len > total {
+            remove_partial(part);
+        }
+        return Err(AttemptError::Retry(format!(
+            "download ended early ({len} of {total} bytes)"
+        )));
+    }
     Ok(())
+}
+
+fn download_to_file(url: &str, dest: &Path) -> Result<(), String> {
+    download_to_file_with(&download_agent(), url, dest, Duration::from_secs(2))
+}
+
+fn download_to_file_with(
+    agent: &ureq::Agent,
+    url: &str,
+    dest: &Path,
+    base_backoff: Duration,
+) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create {parent:?}: {e}"))?;
+    }
+    let part = partial_path(dest);
+    let mut stalled = 0u32;
+    loop {
+        let before = file_len(&part);
+        match download_attempt(agent, url, &part) {
+            Ok(()) => {
+                std::fs::rename(&part, dest).map_err(|e| {
+                    format!("Cannot move download into place {}: {e}", dest.display())
+                })?;
+                let _ = std::fs::remove_file(validator_path(&part));
+                return Ok(());
+            }
+            Err(AttemptError::Fatal(e)) => {
+                remove_partial(&part);
+                return Err(format!("Download failed: {e}"));
+            }
+            Err(AttemptError::Retry(e)) => {
+                if file_len(&part) > before {
+                    stalled = 0;
+                } else {
+                    stalled += 1;
+                }
+                warn!("[vendor] download of {url} interrupted ({e}); retry {stalled}");
+                if stalled >= DOWNLOAD_ATTEMPTS_WITHOUT_PROGRESS {
+                    return Err(format!(
+                        "Download failed after {stalled} attempts without progress ({url}): {e}"
+                    ));
+                }
+                std::thread::sleep(base_backoff * 2u32.saturating_pow(stalled.min(4)));
+            }
+        }
+    }
+}
+
+/// Downloads `url` to `archive` (resuming a previous partial download) and
+/// hands it to `install`. If installing fails — typically a corrupt archive
+/// left by a power cut — the archive is downloaded again from scratch once.
+/// The archive is deleted after a successful install.
+fn download_and_install(
+    url: &str,
+    archive: &Path,
+    mut install: impl FnMut(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut last_err = String::new();
+    for _ in 0..2 {
+        if !archive.is_file() {
+            download_to_file(url, archive)?;
+        }
+        match install(archive) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(archive);
+                return Ok(());
+            }
+            Err(e) => {
+                warn!("[vendor] installing {} failed: {e}", archive.display());
+                let _ = std::fs::remove_file(archive);
+                last_err = e;
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// Copies `src` to `dest` through a temporary name, so a power cut never
+/// leaves a truncated binary under the final name.
+fn install_file_atomically(src: &Path, dest: &Path) -> Result<(), String> {
+    let tmp = partial_path(dest);
+    std::fs::copy(src, &tmp).map_err(|e| format!("Failed to copy {}: {e}", dest.display()))?;
+    mark_executable(&tmp)?;
+    std::fs::rename(&tmp, dest).map_err(|e| format!("Failed to install {}: {e}", dest.display()))
 }
 
 fn extract_archive(archive: &Path, dest_dir: &Path) -> Result<(), String> {
@@ -381,6 +663,10 @@ fn ffmpeg_download_url() -> Result<&'static str, String> {
     }
 }
 
+fn downloads_dir() -> PathBuf {
+    vendor_dir().join("downloads")
+}
+
 pub fn step_download_ffmpeg() -> Result<(), String> {
     let dest = ffmpeg_path();
     if dest.is_file() {
@@ -388,39 +674,46 @@ pub fn step_download_ffmpeg() -> Result<(), String> {
     }
 
     let url = ffmpeg_download_url()?;
-
-    let tmp_dir = vendor_dir().join("_tmp_ffmpeg");
-    let _ = std::fs::create_dir_all(&tmp_dir);
-
     let ext = if url.ends_with(".tar.xz") {
         "tar.xz"
     } else {
         "zip"
     };
-    let archive = tmp_dir.join(format!("ffmpeg.{ext}"));
+    let archive = downloads_dir().join(format!("ffmpeg.{ext}"));
+    let binary_name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
 
-    let result: Result<(), String> = (|| {
-        download_to_file(url, &archive)?;
+    download_and_install(url, &archive, |archive| {
+        extract_single_binary(
+            archive,
+            &vendor_dir().join("_tmp_ffmpeg"),
+            binary_name,
+            &dest,
+        )
+    })
+}
 
-        extract_archive(&archive, &tmp_dir)?;
-
-        let binary_name = if cfg!(windows) {
-            "ffmpeg.exe"
-        } else {
-            "ffmpeg"
-        };
-        let found = find_file_in(&tmp_dir, binary_name)
+/// Extracts `archive` into a scratch folder and installs the one binary
+/// named `binary_name` from it as `dest`.
+fn extract_single_binary(
+    archive: &Path,
+    tmp_dir: &Path,
+    binary_name: &str,
+    dest: &Path,
+) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(tmp_dir);
+    std::fs::create_dir_all(tmp_dir).map_err(|e| format!("Cannot create {tmp_dir:?}: {e}"))?;
+    let result = (|| {
+        extract_archive(archive, tmp_dir)?;
+        let found = find_file_in(tmp_dir, binary_name)
             .ok_or_else(|| format!("Could not find {binary_name} in downloaded archive"))?;
-
-        std::fs::copy(&found, &dest).map_err(|e| format!("Failed to copy ffmpeg: {e}"))?;
-        mark_executable(&dest)?;
-        Ok(())
+        install_file_atomically(&found, dest)
     })();
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    result?;
-
-    Ok(())
+    let _ = std::fs::remove_dir_all(tmp_dir);
+    result
 }
 
 // ─── Step 2: Download uv ────────────────────────────────────────────
@@ -453,34 +746,70 @@ pub fn step_download_uv() -> Result<(), String> {
     }
 
     let url = uv_download_url()?;
-
-    let tmp_dir = vendor_dir().join("_tmp_uv");
-    let _ = std::fs::create_dir_all(&tmp_dir);
-
     let ext = if url.ends_with(".zip") {
         "zip"
     } else {
         "tar.gz"
     };
-    let archive = tmp_dir.join(format!("uv.{ext}"));
+    let archive = downloads_dir().join(format!("uv.{ext}"));
+    let binary_name = if cfg!(windows) { "uv.exe" } else { "uv" };
 
-    let result: Result<(), String> = (|| {
-        download_to_file(url, &archive)?;
-        extract_archive(&archive, &tmp_dir)?;
+    download_and_install(url, &archive, |archive| {
+        extract_single_binary(archive, &vendor_dir().join("_tmp_uv"), binary_name, &dest)
+    })
+}
 
-        let binary_name = if cfg!(windows) { "uv.exe" } else { "uv" };
-        let found = find_file_in(&tmp_dir, binary_name)
-            .ok_or_else(|| format!("Could not find {binary_name} in downloaded archive"))?;
+// ─── uv helpers ──────────────────────────────────────────────────────
 
-        std::fs::copy(&found, &dest).map_err(|e| format!("Failed to copy uv: {e}"))?;
-        mark_executable(&dest)?;
-        Ok(())
-    })();
+/// How often a uv command is run before setup gives up. uv keeps every
+/// wheel it finished downloading in its cache, so a retry after a Wi-Fi
+/// drop only fetches what is still missing.
+const UV_ATTEMPTS: u64 = 3;
 
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    result?;
+fn uv_command() -> Command {
+    let mut cmd = silent_command(uv_path());
+    // Slow, flaky Wi-Fi: wait longer for reads, retry more, and download a
+    // few wheels at a time instead of dozens in parallel. Older uv builds
+    // ignore variables they don't know.
+    cmd.env("UV_HTTP_TIMEOUT", "180")
+        .env("UV_HTTP_RETRIES", "8")
+        .env("UV_CONCURRENT_DOWNLOADS", "4")
+        .env("UV_NO_PROGRESS", "1");
+    cmd
+}
 
-    Ok(())
+/// The last lines of a command's stderr: enough to see the actual error
+/// without burying the setup screen in a pip log.
+fn stderr_tail(stderr: &[u8]) -> String {
+    const MAX_LINES: usize = 30;
+    let text = String::from_utf8_lossy(stderr);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let start = lines.len().saturating_sub(MAX_LINES);
+    lines[start..].join("\n")
+}
+
+fn run_uv<S: AsRef<std::ffi::OsStr>>(
+    what: &str,
+    args: &[S],
+    envs: &[(&str, &str)],
+) -> Result<(), String> {
+    let mut last_err = String::new();
+    for attempt in 1..=UV_ATTEMPTS {
+        let output = uv_command()
+            .args(args)
+            .envs(envs.iter().copied())
+            .output()
+            .map_err(|e| format!("Failed to run uv ({what}): {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        last_err = stderr_tail(&output.stderr);
+        warn!("[vendor] {what} failed (attempt {attempt}/{UV_ATTEMPTS}): {last_err}");
+        if attempt < UV_ATTEMPTS {
+            std::thread::sleep(Duration::from_secs(5 * attempt));
+        }
+    }
+    Err(format!("{what} failed: {last_err}"))
 }
 
 // ─── Step 3: Install Python via uv ──────────────────────────────────
@@ -491,18 +820,15 @@ pub fn step_install_python() -> Result<(), String> {
         return Ok(());
     }
 
-    let output = silent_command(uv_path())
-        .args(["python", "install", "3.10", "--install-dir"])
-        .arg(&python_dir)
-        .output()
-        .map_err(|e| format!("Failed to run uv: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("uv python install failed: {stderr}"));
-    }
-
-    Ok(())
+    let args: [&std::ffi::OsStr; 4] = [
+        "python".as_ref(),
+        "install".as_ref(),
+        "3.10".as_ref(),
+        "--install-dir".as_ref(),
+    ];
+    let mut args = args.to_vec();
+    args.push(python_dir.as_os_str());
+    run_uv("uv python install", &args, &[])
 }
 
 fn has_python_in(dir: &PathBuf) -> bool {
@@ -556,20 +882,13 @@ pub fn step_create_venv() -> Result<(), String> {
     let installed_python = find_installed_python()
         .ok_or("Could not find installed Python — run python install first")?;
 
-    let output = silent_command(uv_path())
-        .args(["venv"])
-        .arg(&venv_dir)
-        .arg("--python")
-        .arg(&installed_python)
-        .output()
-        .map_err(|e| format!("Failed to run uv venv: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("uv venv failed: {stderr}"));
-    }
-
-    Ok(())
+    let args: [&std::ffi::OsStr; 4] = [
+        "venv".as_ref(),
+        venv_dir.as_os_str(),
+        "--python".as_ref(),
+        installed_python.as_os_str(),
+    ];
+    run_uv("uv venv", &args, &[])
 }
 
 // ─── Step 5: Install packages ────────────────────────────────────────
@@ -675,10 +994,72 @@ fn query_cuda_index(nvidia_smi: &str) -> &'static str {
     }
 }
 
+/// Rough free space a fresh analyzer environment needs on the vendor drive
+/// (wheels in uv's cache plus the unpacked venv), before any models.
+fn required_free_bytes(device: &str) -> u64 {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    if device == "cuda" { 14 * GIB } else { 5 * GIB }
+}
+
+fn torch_installed() -> bool {
+    let venv = vendor_dir().join("venv");
+    let site_packages = if cfg!(windows) {
+        venv.join("Lib").join("site-packages")
+    } else {
+        // lib/python3.10/site-packages
+        venv.join("lib").join("python3.10").join("site-packages")
+    };
+    site_packages.join("torch").is_dir()
+}
+
+/// Free bytes on the drive holding `path`, asked of the vendored Python so no
+/// platform-specific code is needed here. `None` when it cannot be measured.
+fn free_bytes(python: &Path, path: &Path) -> Option<u64> {
+    let output = silent_command(python)
+        .args([
+            "-I",
+            "-c",
+            "import shutil, sys; print(shutil.disk_usage(sys.argv[1]).free)",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+}
+
+fn format_gib(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+}
+
+fn check_free_space(device: &str) -> Result<(), String> {
+    // A rerun on top of an installed environment only adds a little.
+    if torch_installed() {
+        return Ok(());
+    }
+    let need = required_free_bytes(device);
+    let dir = vendor_dir();
+    match free_bytes(&python_path(), &dir) {
+        Some(free) if free < need => Err(format!(
+            "Not enough disk space: setup needs about {} free on the drive of {}, but only {} is available.",
+            format_gib(need),
+            dir.display(),
+            format_gib(free)
+        )),
+        Some(_) => Ok(()),
+        None => {
+            warn!("[vendor] could not measure free disk space; continuing");
+            Ok(())
+        }
+    }
+}
+
 pub fn step_install_packages() -> Result<(), String> {
     let gpu = detect_gpu();
+    check_free_space(gpu.device)?;
 
-    let uv = uv_path();
     let py = python_path();
     let py_str = py.to_string_lossy().to_string();
     let index = gpu.torch_index;
@@ -691,15 +1072,18 @@ pub fn step_install_packages() -> Result<(), String> {
         ("audio-separator>=0.25", "whisperx>=3.8.7rc1")
     };
 
-    let cython_out = silent_command(&uv)
-        .args(["pip", "install", "cython", "setuptools", "--python"])
-        .arg(&py)
-        .output()
-        .map_err(|e| format!("Failed to install build deps: {e}"))?;
-    if !cython_out.status.success() {
-        let stderr = String::from_utf8_lossy(&cython_out.stderr);
-        return Err(format!("Build deps install failed: {stderr}"));
-    }
+    run_uv(
+        "Build deps install",
+        &[
+            "pip",
+            "install",
+            "cython",
+            "setuptools",
+            "--python",
+            &py_str,
+        ],
+        &[],
+    )?;
 
     let mut pkg_args: Vec<&str> = vec![
         "pip",
@@ -731,15 +1115,15 @@ pub fn step_install_packages() -> Result<(), String> {
     pkg_args.push("--python");
     pkg_args.push(&py_str);
 
-    let output = silent_command(&uv)
-        .args(&pkg_args)
-        .output()
-        .map_err(|e| format!("Failed to run uv pip install: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Package install failed: {stderr}"));
-    }
+    // Without a GPU, take torch from PyTorch's CPU index: on Linux the PyPI
+    // wheel is the multi-GB CUDA build. (On Windows PyPI already ships the
+    // CPU build, so this changes where it comes from, not what it is.)
+    let torch_backend: &[(&str, &str)] = if gpu.device == "cpu" && !cfg!(target_os = "macos") {
+        &[("UV_TORCH_BACKEND", "cpu")]
+    } else {
+        &[]
+    };
+    run_uv("Package install", &pkg_args, torch_backend)?;
 
     if gpu.device == "cuda" {
         let torch_args: Vec<&str> = vec![
@@ -759,16 +1143,7 @@ pub fn step_install_packages() -> Result<(), String> {
             "--index-url",
             index,
         ];
-
-        let output = silent_command(&uv)
-            .args(&torch_args)
-            .output()
-            .map_err(|e| format!("Failed to install CUDA PyTorch: {e}"))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("CUDA PyTorch install failed: {stderr}"));
-        }
+        run_uv("CUDA PyTorch install", &torch_args, &[])?;
 
         let nemo_args: Vec<&str> = vec![
             "pip",
@@ -777,16 +1152,7 @@ pub fn step_install_packages() -> Result<(), String> {
             "--python",
             &py_str,
         ];
-
-        let output = silent_command(&uv)
-            .args(&nemo_args)
-            .output()
-            .map_err(|e| format!("Failed to install NeMo: {e}"))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("NeMo install failed: {stderr}"));
-        }
+        run_uv("NeMo install", &nemo_args, &[])?;
 
         // `faster-whisper` pulls the CPU `onnxruntime` wheel and
         // `audio-separator[gpu]` pulls `onnxruntime-gpu`; both install under
@@ -804,19 +1170,56 @@ pub fn step_install_packages() -> Result<(), String> {
             "--python",
             &py_str,
         ];
-
-        let output = silent_command(&uv)
-            .args(&ort_args)
-            .output()
-            .map_err(|e| format!("Failed to reinstall onnxruntime-gpu: {e}"))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("onnxruntime-gpu reinstall failed: {stderr}"));
-        }
+        run_uv("onnxruntime-gpu reinstall", &ort_args, &[])?;
     }
 
-    Ok(())
+    verify_python_imports(&py)
+}
+
+/// What a failed import check means on Windows, where the usual cause is a
+/// missing or outdated Microsoft Visual C++ runtime: python-build-standalone
+/// ships `vcruntime140.dll` but torch also needs `msvcp140.dll`, which only
+/// the VC++ Redistributable installs.
+fn import_failure_message(stderr: &str) -> String {
+    let dll_problem = [
+        "WinError 126",
+        "WinError 1114",
+        "DLL load failed",
+        "Visual C++",
+    ]
+    .iter()
+    .any(|needle| stderr.contains(needle));
+    if dll_problem {
+        format!(
+            "Python packages were installed but could not be loaded. The Microsoft Visual C++ \
+             Redistributable (x64) is missing or outdated: install the latest one from \
+             https://aka.ms/vs/17/release/vc_redist.x64.exe and run setup again.\n{stderr}"
+        )
+    } else {
+        format!("Python packages were installed but could not be loaded:\n{stderr}")
+    }
+}
+
+/// Loads the native libraries analysis depends on, so a broken environment
+/// fails here, with advice, instead of on the first song.
+fn verify_python_imports(py: &Path) -> Result<(), String> {
+    let output = silent_command(py)
+        .args([
+            "-I",
+            "-c",
+            "import torch, ctranslate2, onnxruntime, soundfile",
+        ])
+        .output()
+        .map_err(|e| format!("Failed to run the installed Python: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let tail = format!(
+        "{}\n{}",
+        stderr_tail(&output.stdout),
+        stderr_tail(&output.stderr)
+    );
+    Err(import_failure_message(tail.trim()))
 }
 
 // ─── Step 6: Extract analyzer scripts ────────────────────────────────
@@ -841,4 +1244,267 @@ pub fn refresh_analyzer_scripts_if_ready() -> Result<(), String> {
 
 pub fn mark_ready() -> Result<(), String> {
     std::fs::write(ready_marker(), "ok").map_err(|e| format!("Failed to mark ready: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{Arc, Mutex},
+    };
+
+    use super::*;
+
+    type Handler = Box<dyn Fn(usize, &str) -> Vec<u8> + Send>;
+
+    /// A one-thread HTTP server: request `i` gets `handler(i, request_head)`
+    /// written back verbatim, then the connection is closed. Returns the base
+    /// URL and the request heads it saw.
+    fn serve(requests: usize, handler: Handler) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/file.bin", listener.local_addr().expect("addr"));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_in_thread = seen.clone();
+        std::thread::spawn(move || {
+            for i in 0..requests {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).to_lowercase();
+                let reply = handler(i, &head);
+                seen_in_thread.lock().expect("lock").push(head);
+                let _ = stream.write_all(&reply);
+                let _ = stream.flush();
+            }
+        });
+        (url, seen)
+    }
+
+    fn response(status: &str, headers: &[String], body: &[u8]) -> Vec<u8> {
+        let mut out = format!("HTTP/1.1 {status}\r\nConnection: close\r\n");
+        for h in headers {
+            out.push_str(h);
+            out.push_str("\r\n");
+        }
+        out.push_str("\r\n");
+        let mut out = out.into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn payload(len: usize, seed: u8) -> Vec<u8> {
+        (0..len)
+            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+            .collect()
+    }
+
+    fn quick_download(url: &str, dest: &Path) -> Result<(), String> {
+        download_to_file_with(&download_agent(), url, dest, Duration::from_millis(1))
+    }
+
+    #[test]
+    fn parses_content_range() {
+        assert_eq!(
+            parse_content_range("bytes 400-999/1000"),
+            Some((400, Some(1000)))
+        );
+        assert_eq!(parse_content_range("bytes 5-9/*"), Some((5, None)));
+        assert_eq!(parse_content_range("items 1-2/3"), None);
+    }
+
+    #[test]
+    fn resumes_a_download_cut_off_midway() {
+        let data = payload(1000, 7);
+        let served = data.clone();
+        let (url, seen) = serve(
+            2,
+            Box::new(move |i, head| match i {
+                // Promise 1000 bytes, deliver 400, drop the connection.
+                0 => response(
+                    "200 OK",
+                    &["Content-Length: 1000".into(), "ETag: \"v1\"".into()],
+                    &served[..400],
+                ),
+                _ if head.contains("range: bytes=400-") && head.contains("if-range: \"v1\"") => {
+                    response(
+                        "206 Partial Content",
+                        &[
+                            "Content-Length: 600".into(),
+                            "Content-Range: bytes 400-999/1000".into(),
+                            "ETag: \"v1\"".into(),
+                        ],
+                        &served[400..],
+                    )
+                }
+                _ => response(
+                    "500 Internal Server Error",
+                    &["Content-Length: 0".into()],
+                    b"",
+                ),
+            }),
+        );
+        let dir = tempdir();
+        let dest = dir.join("file.bin");
+
+        quick_download(&url, &dest).expect("download");
+
+        assert_eq!(std::fs::read(&dest).expect("read"), data);
+        assert!(!partial_path(&dest).exists());
+        assert!(!validator_path(&partial_path(&dest)).exists());
+        assert_eq!(seen.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn restarts_when_the_remote_file_changed() {
+        let new = payload(300, 99);
+        let served = new.clone();
+        let (url, _) = serve(
+            1,
+            // Ignores the Range because If-Range no longer matches.
+            Box::new(move |_, _| {
+                response(
+                    "200 OK",
+                    &["Content-Length: 300".into(), "ETag: \"v2\"".into()],
+                    &served,
+                )
+            }),
+        );
+        let dir = tempdir();
+        let dest = dir.join("file.bin");
+        let part = partial_path(&dest);
+        std::fs::write(&part, payload(120, 1)).expect("write part");
+        std::fs::write(validator_path(&part), "\"v1\"").expect("write validator");
+
+        quick_download(&url, &dest).expect("download");
+
+        assert_eq!(std::fs::read(&dest).expect("read"), new);
+    }
+
+    #[test]
+    fn partial_without_validator_is_not_resumed() {
+        let data = payload(50, 3);
+        let served = data.clone();
+        let (url, seen) = serve(
+            1,
+            Box::new(move |_, _| response("200 OK", &["Content-Length: 50".into()], &served)),
+        );
+        let dir = tempdir();
+        let dest = dir.join("file.bin");
+        std::fs::write(partial_path(&dest), b"garbage from a power cut").expect("write");
+
+        quick_download(&url, &dest).expect("download");
+
+        assert_eq!(std::fs::read(&dest).expect("read"), data);
+        assert!(!seen.lock().expect("lock")[0].contains("range:"));
+    }
+
+    #[test]
+    fn missing_file_fails_without_retrying() {
+        let (url, seen) = serve(
+            3,
+            Box::new(|_, _| response("404 Not Found", &["Content-Length: 0".into()], b"")),
+        );
+        let dir = tempdir();
+        let dest = dir.join("file.bin");
+
+        let err = quick_download(&url, &dest).expect_err("404 must fail");
+
+        assert!(err.contains("404"), "{err}");
+        assert!(!dest.exists() && !partial_path(&dest).exists());
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn gives_up_after_attempts_without_progress() {
+        let (url, seen) = serve(
+            DOWNLOAD_ATTEMPTS_WITHOUT_PROGRESS as usize,
+            Box::new(|_, _| {
+                response(
+                    "503 Service Unavailable",
+                    &["Content-Length: 0".into()],
+                    b"",
+                )
+            }),
+        );
+        let dir = tempdir();
+
+        let err = quick_download(&url, &dir.join("file.bin")).expect_err("must give up");
+
+        assert!(err.contains("503"), "{err}");
+        assert_eq!(
+            seen.lock().expect("lock").len(),
+            DOWNLOAD_ATTEMPTS_WITHOUT_PROGRESS as usize
+        );
+    }
+
+    #[test]
+    fn install_failure_downloads_the_archive_again() {
+        let good = payload(64, 5);
+        let served = good.clone();
+        let (url, seen) = serve(
+            1,
+            Box::new(move |_, _| response("200 OK", &["Content-Length: 64".into()], &served)),
+        );
+        let dir = tempdir();
+        let archive = dir.join("tool.zip");
+        // A corrupt archive left over from an earlier run.
+        std::fs::write(&archive, b"truncated").expect("write");
+
+        let mut installed = Vec::new();
+        download_and_install(&url, &archive, |path| {
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            if bytes != good {
+                return Err("corrupt archive".into());
+            }
+            installed = bytes;
+            Ok(())
+        })
+        .expect("install");
+
+        assert_eq!(installed, good);
+        assert!(!archive.exists(), "archive is removed after install");
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn stderr_tail_keeps_the_last_lines() {
+        let text: String = (0..100).map(|i| format!("line {i}\n\n")).collect();
+        let tail = stderr_tail(text.as_bytes());
+        assert_eq!(tail.lines().count(), 30);
+        assert!(tail.starts_with("line 70") && tail.ends_with("line 99"));
+    }
+
+    #[test]
+    fn dll_load_errors_point_to_the_vc_runtime() {
+        let msg = import_failure_message(
+            "OSError: [WinError 1114] A dynamic link library (DLL) initialization routine failed. Error loading c10.dll",
+        );
+        assert!(msg.contains("vc_redist.x64.exe"), "{msg}");
+        let other = import_failure_message("ModuleNotFoundError: No module named 'ctranslate2'");
+        assert!(!other.contains("vc_redist"), "{other}");
+    }
+
+    #[test]
+    fn cpu_needs_less_space_than_cuda() {
+        assert!(required_free_bytes("cpu") < required_free_bytes("cuda"));
+    }
+
+    fn tempdir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nightingale-vendor-test-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).expect("tempdir");
+        dir
+    }
 }
