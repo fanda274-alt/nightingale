@@ -122,8 +122,9 @@ fn read_machine_id() -> Option<String> {
 
 #[cfg(target_os = "windows")]
 fn read_machine_id() -> Option<String> {
-    use std::process::Command;
-    let out = Command::new("reg")
+    // Hidden: a console program started from the windowed app would flash a
+    // console window otherwise.
+    let out = crate::vendor::silent_command("reg")
         .args([
             "query",
             "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Cryptography",
