@@ -957,6 +957,51 @@ pub(crate) fn has_gpu_acceleration() -> bool {
     }
 }
 
+/// Installed memory in GiB, or `None` where it can't be read (macOS, where
+/// Apple Silicon analyses on the GPU anyway).
+pub(crate) fn total_memory_gib() -> Option<f64> {
+    total_memory_bytes().map(|bytes| bytes as f64 / f64::from(1u32 << 30))
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn total_memory_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut status = MEMORYSTATUSEX {
+        dwLength: u32::try_from(std::mem::size_of::<MEMORYSTATUSEX>()).ok()?,
+        ..MEMORYSTATUSEX::default()
+    };
+    // SAFETY: `status` is a writable MEMORYSTATUSEX with dwLength set, as the
+    // call requires; it only writes into that struct.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    (ok != 0 && status.ullTotalPhys > 0).then_some(status.ullTotalPhys)
+}
+
+#[cfg(target_os = "linux")]
+fn total_memory_bytes() -> Option<u64> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    meminfo_total_bytes(&meminfo)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn total_memory_bytes() -> Option<u64> {
+    None
+}
+
+#[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+fn meminfo_total_bytes(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find(|line| line.starts_with("MemTotal:"))?;
+    let kib: u64 = line
+        .trim_start_matches("MemTotal:")
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse()
+        .ok()?;
+    kib.checked_mul(1024).filter(|bytes| *bytes > 0)
+}
+
 #[cfg(not(target_os = "macos"))]
 fn nvidia_smi_path() -> Option<&'static str> {
     let ok = silent_command("nvidia-smi")
@@ -1257,6 +1302,14 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn meminfo_total() {
+        let meminfo = "MemTotal:        7968292 kB\nMemFree:          123456 kB\n";
+        assert_eq!(meminfo_total_bytes(meminfo), Some(7_968_292 * 1024));
+        assert_eq!(meminfo_total_bytes("MemFree: 1 kB\n"), None);
+        assert_eq!(meminfo_total_bytes("MemTotal: x kB\n"), None);
+    }
 
     type Handler = Box<dyn Fn(usize, &str) -> Vec<u8> + Send>;
 

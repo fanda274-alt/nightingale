@@ -200,6 +200,35 @@ pub fn clear_library_sources() -> Result<AppConfig, String> {
     Ok(config)
 }
 
+/// PCs with less installed memory than this that analyse on the CPU get the
+/// light analysis settings suggested. 8 GB PCs report about 7.7 GiB.
+const LIGHT_SETTINGS_MEMORY_GIB: f64 = 12.0;
+
+/// True when the saved Whisper settings are heavier than the light ones a fresh
+/// install picks on this kind of PC (no GPU for analysis, under 12 GB of
+/// memory), and the user has not answered the notice about it yet. A config
+/// kept from an older install over a new build is the usual case.
+pub fn light_analysis_settings_suggested() -> bool {
+    let config = AppConfig::load();
+    config.light_settings_notice_dismissed != Some(true)
+        && config.has_heavy_transcription_settings()
+        && !vendor::has_gpu_acceleration()
+        && vendor::total_memory_gib().is_some_and(|gib| gib < LIGHT_SETTINGS_MEMORY_GIB)
+}
+
+/// Answers the light-settings notice: with `apply`, switches the Whisper
+/// settings to the light ones (the vocal separator stays as chosen). Either
+/// way the notice is not shown again.
+pub fn answer_light_analysis_settings(apply: bool) -> AppConfig {
+    let (config, ()) = AppConfig::update(|config| {
+        if apply {
+            config.apply_light_transcription_settings();
+        }
+        config.light_settings_notice_dismissed = Some(true);
+    });
+    config
+}
+
 pub fn startup() -> Result<(), String> {
     init_library().map_err(|e| e.to_string())?;
 

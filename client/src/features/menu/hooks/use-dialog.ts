@@ -11,6 +11,7 @@ export type DialogMode =
   | 'leaderboards'
   | 'about'
   | 'clear-playback-queue'
+  | 'light-analysis-settings'
   | 'folder-connect'
   | 'jellyfin-connect'
   | 'navidrome-connect'

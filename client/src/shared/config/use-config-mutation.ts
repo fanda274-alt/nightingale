@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
-import { loadConfig, saveConfig } from '@/bridge/config';
+import { saveConfig } from '@/bridge/config';
 import { t } from '@/i18n';
 import { useConfig } from '@/shared/config/use-config';
 import { CONFIG } from '@/shared/query-keys';
@@ -9,13 +9,13 @@ import type { AppConfig } from '@/types/AppConfig';
 
 export const useConfigMutation = (enabled = true) => {
   const queryClient = useQueryClient();
-  const { data: config } = useConfig(enabled);
+  // Keeps the config query mounted (and fetched) where `enabled`.
+  useConfig(enabled);
 
   return useMutation({
-    mutationFn: async (partialConfig: Partial<AppConfig>) => {
-      const current = config ?? queryClient.getQueryData<AppConfig>(CONFIG) ?? (await loadConfig());
-      return saveConfig({ ...current, ...partialConfig });
-    },
+    // Only the changed fields go out: the backend merges them into the stored
+    // config, so a stale copy here can't revert anything else.
+    mutationFn: async (partialConfig: Partial<AppConfig>) => saveConfig(partialConfig),
     onSuccess: (savedConfig) => {
       queryClient.setQueryData(CONFIG, savedConfig);
       void queryClient.invalidateQueries({ queryKey: CONFIG });

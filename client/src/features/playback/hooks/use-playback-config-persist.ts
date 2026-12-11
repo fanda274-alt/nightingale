@@ -24,7 +24,7 @@ export function usePlaybackConfigPersist(config: AppConfig | null) {
 
       const next = { ...current, ...patch };
       queryClient.setQueryData(CONFIG, next);
-      void saveConfig(next).then((savedConfig) => queryClient.setQueryData(CONFIG, savedConfig));
+      void saveConfig(patch).then((savedConfig) => queryClient.setQueryData(CONFIG, savedConfig));
     },
     [configRef, queryClient],
   );

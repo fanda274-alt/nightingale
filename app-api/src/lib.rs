@@ -350,6 +350,16 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
             Ok(serde_json::to_value(config).map_err(serde_err)?)
         }
         "save_config" => blocking(move || save_config_cmd(events, payload)).await?,
+        "light_analysis_settings_suggested" => {
+            let suggested = blocking(app_core::light_analysis_settings_suggested).await?;
+            Ok(Value::Bool(suggested))
+        }
+        "answer_light_analysis_settings" => {
+            let args: AnswerLightAnalysisSettingsArgs = deserialize(payload)?;
+            let config =
+                blocking(move || app_core::answer_light_analysis_settings(args.apply)).await?;
+            Ok(serde_json::to_value(config).map_err(serde_err)?)
+        }
         "analyzer_setup_refresh_needed" => Ok(Value::Bool(
             blocking(|| AppConfig::load().analyzer_setup_refresh_needed()).await?,
         )),
@@ -1207,21 +1217,36 @@ struct SongTargetLanguageArgs {
 }
 
 #[derive(Deserialize)]
+struct AnswerLightAnalysisSettingsArgs {
+    apply: bool,
+}
+
+#[derive(Deserialize)]
 struct SaveConfigArgs {
-    config: AppConfig,
+    /// The fields the page changed. Preferred: a save then can't undo what
+    /// setup or another window saved after the page loaded its copy.
+    #[serde(default)]
+    changes: Option<serde_json::Map<String, Value>>,
+    /// The page's whole copy (clients from before `changes`). Fields the page
+    /// never edits are kept as stored all the same.
+    #[serde(default)]
+    config: Option<Box<AppConfig>>,
 }
 
 fn save_config_cmd(events: EventEmitter, payload: Value) -> CmdResult {
-    let SaveConfigArgs { mut config } = deserialize(payload)?;
+    let SaveConfigArgs { changes, config } = deserialize(payload)?;
     // Under the config lock, so a window size saved at the same moment is
     // neither lost nor overwritten with the page's stale copy.
-    let (config, was_auto_analyze) = AppConfig::update(|current| {
+    let (config, was_auto_analyze) = AppConfig::try_update(|current| {
         let was_auto_analyze = current.auto_analyze();
-        config.desktop_window = std::mem::take(&mut current.desktop_window);
-        config.playback_window = std::mem::take(&mut current.playback_window);
-        *current = config;
-        was_auto_analyze
-    });
+        let applied = match (changes, config) {
+            (Some(changes), _) => current.apply_page_changes(changes),
+            (None, Some(page)) => current.apply_page_copy(&page),
+            (None, None) => return Err(ApiError::bad_request("invalid args: no config changes")),
+        };
+        applied.map_err(|e| ApiError::bad_request(format!("invalid config: {e}")))?;
+        Ok(was_auto_analyze)
+    })?;
     events.0.set_monitor_gain(config.mic_monitor_gain());
     if config.auto_analyze() && !was_auto_analyze {
         let _ = app_core::enqueue(SongTarget::Filter {

@@ -233,6 +233,26 @@ impl LibrarySource {
 
 pub(crate) const ANALYZER_SETUP_REFRESH_VERSION: u32 = 1;
 
+const LIGHT_WHISPER_MODEL: &str = "large-v3-turbo";
+const LIGHT_BEAM_SIZE: u32 = 2;
+const LIGHT_BATCH_SIZE: u32 = 1;
+
+/// Config keys that setup, the library and the window code own. The settings
+/// page never edits them, so a save from the page must not overwrite them with
+/// the copy it loaded earlier (e.g. before setup picked the data folder).
+const SERVER_OWNED_KEYS: &[&str] = &[
+    "data_path",
+    "cache_paths",
+    "last_folder",
+    "library_source",
+    "library_sources",
+    "custom_backgrounds",
+    "language_overrides",
+    "analyzer_setup_version",
+    "desktop_window",
+    "playback_window",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AppConfig {
@@ -307,6 +327,14 @@ pub struct AppConfig {
     pub language_overrides: Option<HashMap<String, String>>,
     #[serde(default)]
     pub analyzer_setup_version: Option<u32>,
+    /// `true` once the user answered the notice that suggests lighter analysis
+    /// settings for a CPU-only PC with little memory, either way.
+    pub light_settings_notice_dismissed: Option<bool>,
+    /// Keys this build does not know, kept so a save does not drop what a
+    /// newer (or older) build wrote into the same `config.json`.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 fn default_data_path_option() -> Option<PathBuf> {
@@ -380,6 +408,8 @@ impl Default for AppConfig {
             language: None,
             language_overrides: None,
             analyzer_setup_version: None,
+            light_settings_notice_dismissed: None,
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -526,9 +556,13 @@ impl AppConfig {
                     })
                     .unwrap_or(false);
 
-                serde_json::from_str::<Self>(&s)
-                    .ok()
-                    .map(|config| (config, has_library_source_key))
+                match serde_json::from_str::<Self>(&s) {
+                    Ok(config) => Some((config, has_library_source_key)),
+                    Err(error) => {
+                        keep_unreadable_config(&path, &s, &error);
+                        None
+                    }
+                }
             })
         } else {
             None
@@ -648,10 +682,72 @@ impl AppConfig {
 
     /// Settings that let a CPU-only PC with 8 GB of memory finish an analysis.
     pub(crate) fn fill_light_analysis_defaults(&mut self) {
-        self.whisper_model = Some("large-v3-turbo".to_string());
-        self.beam_size = Some(2);
-        self.batch_size = Some(1);
+        self.apply_light_transcription_settings();
         self.separator = Some("demucs".to_string());
+    }
+
+    /// The Whisper part of [`AppConfig::fill_light_analysis_defaults`]. The
+    /// vocal separator is left alone: the user chose it for how the
+    /// instrumental sounds, and the analyzer already runs the Roformer model
+    /// with less overlap on such PCs and retries a song that ran out of
+    /// memory with Demucs.
+    pub(crate) fn apply_light_transcription_settings(&mut self) {
+        self.whisper_model = Some(LIGHT_WHISPER_MODEL.to_string());
+        self.beam_size = Some(LIGHT_BEAM_SIZE);
+        self.batch_size = Some(LIGHT_BATCH_SIZE);
+    }
+
+    /// True when the saved Whisper settings use more memory than
+    /// [`AppConfig::apply_light_transcription_settings`] would, e.g. a config
+    /// kept from an install that predates the light defaults.
+    pub(crate) fn has_heavy_transcription_settings(&self) -> bool {
+        let large_model = self.asr_engine() == "whisper"
+            && matches!(
+                self.whisper_model(),
+                "large-v3" | "large-v2" | "large-v1" | "large"
+            );
+        large_model || self.beam_size() > LIGHT_BEAM_SIZE || self.batch_size() > LIGHT_BATCH_SIZE
+    }
+
+    /// Applies the settings page's changes to this (freshly loaded) config.
+    ///
+    /// Only keys the page may edit are taken: the page's copy can be older
+    /// than what setup, the library or the window code saved since, so
+    /// `data_path`, `cache_paths`, `analyzer_setup_version`, the library
+    /// sources, window sizes and the like always stay as stored. Keys this
+    /// build does not know are ignored too.
+    pub fn apply_page_changes(
+        &mut self,
+        changes: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), serde_json::Error> {
+        let known = match serde_json::to_value(Self::default())? {
+            serde_json::Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        let mut merged = match serde_json::to_value(&*self)? {
+            serde_json::Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        let mut changed = false;
+        for (key, value) in changes {
+            if known.contains_key(&key) && !SERVER_OWNED_KEYS.contains(&key.as_str()) {
+                merged.insert(key, value);
+                changed = true;
+            }
+        }
+        if changed {
+            *self = serde_json::from_value(serde_json::Value::Object(merged))?;
+        }
+        Ok(())
+    }
+
+    /// Like [`AppConfig::apply_page_changes`] for a page that sends its whole
+    /// copy of the config (builds before `changes` existed).
+    pub fn apply_page_copy(&mut self, page: &Self) -> Result<(), serde_json::Error> {
+        match serde_json::to_value(page)? {
+            serde_json::Value::Object(map) => self.apply_page_changes(map),
+            _ => Ok(()),
+        }
     }
 
     pub fn whisper_model(&self) -> &str {
@@ -739,6 +835,20 @@ fn has_plaintext_secret(src: &LibrarySource) -> bool {
 static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
 /// Loads, changes and saves under `lock`, saving only when `change` succeeds.
+/// [`AppConfig::load`] starts from defaults and saves them when `config.json`
+/// does not parse (say a field whose type another build changed). Keep the
+/// old file next to it first, so the settings in it can still be recovered.
+fn keep_unreadable_config(path: &Path, contents: &str, error: &serde_json::Error) {
+    tracing::warn!("config.json could not be read ({error}); starting from defaults");
+    if contents.trim().is_empty() {
+        return;
+    }
+    let backup = path.with_extension("json.unreadable");
+    if let Err(error) = write_atomic(&backup, contents.as_bytes()) {
+        tracing::warn!("failed keeping the unreadable config: {error}");
+    }
+}
+
 fn locked_update<T, R, E>(
     lock: &Mutex<()>,
     load: impl FnOnce() -> T,
@@ -795,9 +905,8 @@ mod write_atomic_tests {
         let path = dir.join("config.json");
         write_atomic(&path, b"[]").unwrap();
         let lock = Mutex::new(());
-        let load = || -> Vec<String> {
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
-        };
+        let load =
+            || -> Vec<String> { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
         let save = |names: &Vec<String>| {
             write_atomic(&path, &serde_json::to_vec(names).unwrap()).unwrap();
         };
@@ -863,5 +972,184 @@ mod write_atomic_tests {
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("profiles.json")]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod page_save_tests {
+    use std::path::PathBuf;
+
+    use serde_json::json;
+
+    use super::AppConfig;
+
+    fn object(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        match value {
+            serde_json::Value::Object(map) => map,
+            _ => panic!("not an object"),
+        }
+    }
+
+    /// What `config.json` looks like after setup and a few window moves.
+    fn stored() -> AppConfig {
+        let mut config: AppConfig = serde_json::from_value(json!({
+            "data_path": "D:/Nightingale",
+            "cache_paths": null,
+            "whisper_model": "large-v3-turbo",
+            "beam_size": 2,
+            "separator": "karaoke",
+            "tj_timing": false,
+            "analyzer_setup_version": 1,
+            "desktop_window": { "width": 1280, "height": 720, "maximized": false },
+        }))
+        .unwrap();
+        config.language_overrides = Some([("abc".to_string(), "ko".to_string())].into());
+        config
+    }
+
+    #[test]
+    fn page_changes_touch_only_the_changed_fields() {
+        let mut config = stored();
+        config
+            .apply_page_changes(object(json!({ "beam_size": 4, "dark_mode": false })))
+            .unwrap();
+
+        assert_eq!(config.beam_size, Some(4));
+        assert_eq!(config.dark_mode, Some(false));
+        assert_eq!(config.whisper_model.as_deref(), Some("large-v3-turbo"));
+        assert_eq!(config.separator.as_deref(), Some("karaoke"));
+        assert_eq!(config.tj_timing, Some(false));
+        assert_eq!(config.analyzer_setup_version, Some(1));
+        assert_eq!(config.data_path, Some(PathBuf::from("D:/Nightingale")));
+        assert_eq!(config.desktop_window.width, Some(1280));
+    }
+
+    #[test]
+    fn page_changes_can_clear_a_field() {
+        let mut config = stored();
+        config.language = Some("ko".to_string());
+        config
+            .apply_page_changes(object(json!({ "language": null })))
+            .unwrap();
+        assert_eq!(config.language, None);
+    }
+
+    #[test]
+    fn stale_page_copy_keeps_server_owned_fields() {
+        // The page loaded its copy before setup ran: default data path, no
+        // setup version, no window sizes, no language overrides.
+        let page = AppConfig {
+            data_path: Some(PathBuf::from("C:/stale")),
+            beam_size: Some(5),
+            ..AppConfig::default()
+        };
+
+        let mut config = stored();
+        config.apply_page_copy(&page).unwrap();
+
+        assert_eq!(config.data_path, Some(PathBuf::from("D:/Nightingale")));
+        assert_eq!(config.analyzer_setup_version, Some(1));
+        assert_eq!(config.desktop_window.width, Some(1280));
+        assert_eq!(
+            config
+                .language_overrides
+                .as_ref()
+                .and_then(|map| map.get("abc")),
+            Some(&"ko".to_string())
+        );
+        assert_eq!(config.beam_size, Some(5));
+    }
+
+    #[test]
+    fn page_cannot_write_server_owned_or_unknown_keys() {
+        let mut config = stored();
+        config
+            .apply_page_changes(object(json!({
+                "data_path": "C:/elsewhere",
+                "analyzer_setup_version": null,
+                "cache_paths": { "models": "C:/x" },
+                "made_up_key": 1,
+            })))
+            .unwrap();
+
+        assert_eq!(config.data_path, Some(PathBuf::from("D:/Nightingale")));
+        assert_eq!(config.analyzer_setup_version, Some(1));
+        assert!(config.cache_paths.is_none());
+        assert!(!config.extra.contains_key("made_up_key"));
+    }
+
+    #[test]
+    fn page_change_of_the_wrong_type_is_an_error() {
+        let mut config = stored();
+        let before = serde_json::to_value(&config).unwrap();
+        assert!(
+            config
+                .apply_page_changes(object(json!({ "beam_size": "lots" })))
+                .is_err()
+        );
+        assert_eq!(serde_json::to_value(&config).unwrap(), before);
+    }
+
+    #[test]
+    fn old_config_loads_with_defaults_and_keeps_unknown_keys() {
+        // A config.json written by an older build: no tj_timing,
+        // analyzer_setup_version or light-settings answer; a field this build
+        // dropped; the old name of mic monitoring.
+        let old = json!({
+            "data_path": "C:/Users/me/.nightingale",
+            "whisper_model": "large-v3",
+            "beam_size": 5,
+            "batch_size": 8,
+            "separator": "karaoke",
+            "mic_mirroring": true,
+            "removed_setting": { "kept": [1, 2] },
+        });
+        let config: AppConfig = serde_json::from_value(old).unwrap();
+
+        assert_eq!(config.tj_timing, None);
+        assert!(config.tj_timing());
+        assert_eq!(config.analyzer_setup_version, None);
+        assert!(config.analyzer_setup_refresh_needed());
+        assert_eq!(config.light_settings_notice_dismissed, None);
+        assert_eq!(config.mic_monitoring, Some(true));
+        assert!(!config.extra.contains_key("mic_mirroring"));
+        assert!(config.desktop_window.width.is_none());
+        assert!(config.library_sources.is_empty());
+
+        let mut saved = config.clone();
+        saved
+            .apply_page_changes(object(json!({ "dark_mode": true })))
+            .unwrap();
+        let written = serde_json::to_value(&saved).unwrap();
+        assert_eq!(written["removed_setting"], json!({ "kept": [1, 2] }));
+        assert_eq!(written["mic_monitoring"], json!(true));
+        assert_eq!(written["dark_mode"], json!(true));
+        assert_eq!(written["separator"], json!("karaoke"));
+    }
+
+    #[test]
+    fn heavy_transcription_settings() {
+        let mut config: AppConfig = serde_json::from_value(json!({
+            "whisper_model": "large-v3",
+            "beam_size": 5,
+            "batch_size": 8,
+            "separator": "karaoke",
+        }))
+        .unwrap();
+        assert!(config.has_heavy_transcription_settings());
+
+        config.apply_light_transcription_settings();
+        assert!(!config.has_heavy_transcription_settings());
+        // The vocal separator is the user's choice and stays.
+        assert_eq!(config.separator.as_deref(), Some("karaoke"));
+
+        // Unset analysis settings mean large-v3 / beam 8 / batch 8.
+        assert!(AppConfig::default().has_heavy_transcription_settings());
+
+        let mut light = AppConfig::default();
+        light.fill_light_analysis_defaults();
+        assert!(!light.has_heavy_transcription_settings());
+        assert_eq!(light.separator.as_deref(), Some("demucs"));
     }
 }
