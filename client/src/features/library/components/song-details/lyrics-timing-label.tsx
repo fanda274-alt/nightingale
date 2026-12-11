@@ -19,6 +19,10 @@ export const LyricsTimingLabel = ({ song }: { song: Song }) => {
     queryFn: () => loadLyricsTiming(song.file_hash),
     enabled,
     staleTime: Infinity,
+    // A re-timing (realign, align LRC) takes is_analyzed false and back to
+    // true, so the key comes back to the same value; drop the old answer as
+    // soon as the key moves on, or the label kept naming the previous timing.
+    cacheTime: 0,
   });
 
   if (!enabled || timing === undefined || timing === null) {
