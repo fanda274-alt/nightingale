@@ -240,6 +240,10 @@ pub fn analysis_defaults() -> AnalysisDefaults {
 pub fn startup() -> Result<(), String> {
     init_library().map_err(|e| e.to_string())?;
 
+    // Before the queue is read: a re-timing cut off by the app closing gets
+    // its previous timing back (and its song marked analyzed), so it is not
+    // resumed as a song with no timing at all.
+    analyzer::settle_interrupted_retimings(&CacheDir::new());
     let interrupted_analysis = AnalysisQueue::take_interrupted();
 
     let mut config = AppConfig::load();
@@ -260,9 +264,6 @@ pub fn startup() -> Result<(), String> {
 
     let cache_path = cache.path.clone();
     std::thread::spawn(move || {
-        analyzer::settle_interrupted_retimings(&CacheDir {
-            path: cache_path.clone(),
-        });
         let removed = cache::sweep_stale_partial_files(&cache_path, cache::STALE_PARTIAL_AGE);
         if removed > 0 {
             tracing::info!("Removed {removed} partial file(s) left by interrupted writes");
