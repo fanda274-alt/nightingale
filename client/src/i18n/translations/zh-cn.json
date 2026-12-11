@@ -828,6 +828,8 @@
   "songFinder.errors.search_failed": "搜索失败，请稍后再试",
   "songFinder.errors.voice_failed": "无法把语音转成文字，请再试一次",
   "songFinder.errors.rate_limited": "YouTube 暂时限制了请求，请稍后再试",
+  "songFinder.errors.job_running": "正在添加到曲库，请稍后再试",
+  "songFinder.errors.job_not_found": "这首歌已不在列表中",
   "songFinder.errors.generic": "出了点问题",
   "songFinder.search.label": "要找的歌",
   "songFinder.search.placeholder": "歌手和歌名，例如 IU Good Day",

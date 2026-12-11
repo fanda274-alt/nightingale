@@ -71,6 +71,9 @@ const SAME_ARTIST_MAX_DELTA_SECS: f64 = 90.0;
 
 /// How far a match by another (or an unknown) artist may differ in length.
 const OTHER_ARTIST_MAX_DELTA_SECS: f64 = 15.0;
+/// Largest length difference for taking a result on its own when the artist
+/// only partly matches or is unknown.
+const AUTO_PICK_LOOSE_DELTA_SECS: f64 = 3.0;
 
 /// What one song is searched by.
 #[derive(Debug, Clone, PartialEq)]
@@ -280,6 +283,27 @@ fn name_rank(ours: &[String], theirs: &[String]) -> Option<u8> {
     contains.then_some(1)
 }
 
+/// Whether a scored result is sure enough to be registered without anyone
+/// choosing it. Looser matches stay in the editor's list only, because a
+/// wrong song's lyrics are worse than transcribing the vocals.
+pub(crate) fn auto_pick_ok(query: &SongQuery, found: &Found<'_>) -> bool {
+    if name_rank(&query.titles, &name_variants(found.track)) != Some(0) {
+        return false;
+    }
+    let delta = (query.duration_secs > 0.0 && found.duration_secs > 0.0)
+        .then(|| (query.duration_secs - found.duration_secs).abs());
+    let artist = if query.artists.is_empty() {
+        None
+    } else {
+        name_rank(&query.artists, &artist_variants(found.artist))
+    };
+    match artist {
+        Some(0) => true,
+        Some(_) => delta.is_some_and(|d| d <= AUTO_PICK_LOOSE_DELTA_SECS),
+        None => found.has_synced && delta.is_some_and(|d| d <= AUTO_PICK_LOOSE_DELTA_SECS),
+    }
+}
+
 /// Lower is better; `None` means the result is not this song.
 pub(crate) fn score(query: &SongQuery, found: &Found<'_>) -> Option<i64> {
     let title = name_rank(&query.titles, &name_variants(found.track))?;
@@ -405,7 +429,7 @@ pub(crate) fn script_language<S: AsRef<str>>(lines: &[S]) -> Option<&'static str
     }
     if letters == 0 {
         None
-    } else if hangul * 4 >= letters && hangul >= kana {
+    } else if hangul * 2 >= letters && hangul >= kana {
         Some("ko")
     } else if kana * 10 >= letters {
         Some("ja")
@@ -417,8 +441,8 @@ pub(crate) fn script_language<S: AsRef<str>>(lines: &[S]) -> Option<&'static str
 #[cfg(test)]
 mod tests {
     use super::{
-        Found, GOOD_ENOUGH, MAX_SEARCHES, SongQuery, artist_variants, clean_name, name_variants,
-        normalize_key, score, script_language, search_plan, windows_fit,
+        Found, GOOD_ENOUGH, MAX_SEARCHES, SongQuery, artist_variants, auto_pick_ok, clean_name,
+        name_variants, normalize_key, score, script_language, search_plan, windows_fit,
     };
 
     fn found<'a>(track: &'a str, artist: &'a str, duration_secs: f64) -> Found<'a> {
@@ -471,6 +495,22 @@ mod tests {
                 "BTS"
             ]
         );
+    }
+
+    #[test]
+    fn only_a_sure_match_is_taken_without_asking() {
+        let query = SongQuery::new("사랑", "IU", "", 200.0);
+        // Same artist, title only contained: listed, never registered by itself.
+        assert!(!auto_pick_ok(&query, &found("사랑이 잘", "IU", 230.0)));
+        assert!(auto_pick_ok(&query, &found("사랑", "IU", 230.0)));
+        // Unknown artist: needs synced lyrics and nearly the same length.
+        let unknown = SongQuery::new("Stay", "", "", 200.0);
+        assert!(!auto_pick_ok(&unknown, &found("Stay", "Someone", 201.0)));
+        let synced = Found {
+            has_synced: true,
+            ..found("Stay", "Someone", 201.0)
+        };
+        assert!(auto_pick_ok(&unknown, &synced));
     }
 
     #[test]

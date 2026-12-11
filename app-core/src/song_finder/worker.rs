@@ -18,16 +18,9 @@ use crate::cache::nightingale_dir;
 
 static STORE: OnceLock<Mutex<SongFinderStore>> = OnceLock::new();
 static WORKER_RUNNING: AtomicBool = AtomicBool::new(false);
-static WORKER_THREAD: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
-
-/// Stops the process of the job the worker is on, after that job was removed.
-pub(crate) fn cancel_running_job() {
-    let thread = *WORKER_THREAD
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(thread) = thread {
-        super::runner::stop_runs(Some(thread));
-    }
+/// Stops the processes of job `id` after it was removed.
+pub(crate) fn cancel_job(id: &str) {
+    super::runner::stop_job(id);
 }
 
 fn job_exists(id: &str) -> bool {
@@ -97,7 +90,13 @@ fn process_job(id: &str, runner: &dyn FinderRunner, lib: &dyn LibraryOps, folder
         return;
     };
 
-    if let Err(error) = run_job(id, input, runner, lib, folder) {
+    let result = super::runner::for_job(id, || run_job(id, input, runner, lib, folder));
+    if let Err(error) = result {
+        if super::runner::shutting_down() {
+            // The app is closing and stopped this job; it stays as it was and
+            // is picked up again on the next start.
+            return;
+        }
         update_job(true, id, |job| {
             job.status = JobStatus::Failed;
             job.progress = None;
@@ -293,6 +292,9 @@ fn add_to_library(
 }
 
 fn next_job() -> Option<(String, Result<PathBuf, String>)> {
+    if super::runner::shutting_down() {
+        return None;
+    }
     if env_status().state != EnvState::Ready {
         return None;
     }
@@ -313,9 +315,6 @@ pub(crate) fn ensure_worker() {
         return;
     }
     std::thread::spawn(|| {
-        *WORKER_THREAD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::thread::current().id());
         loop {
             while let Some((id, folder)) = next_job() {
                 match folder {

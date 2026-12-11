@@ -828,6 +828,8 @@
   "songFinder.errors.search_failed": "La recherche n'a pas abouti. Réessayez dans un instant",
   "songFinder.errors.voice_failed": "Impossible de transcrire ce que vous avez dit. Réessayez",
   "songFinder.errors.rate_limited": "YouTube limite les demandes pour le moment. Réessayez dans un instant",
+  "songFinder.errors.job_running": "Le titre est en cours d'ajout à la bibliothèque. Réessayez dans un instant",
+  "songFinder.errors.job_not_found": "Ce titre n'est plus dans la liste",
   "songFinder.errors.generic": "Un problème est survenu",
   "songFinder.search.label": "Chanson à chercher",
   "songFinder.search.placeholder": "Artiste et titre, ex. IU Good Day",

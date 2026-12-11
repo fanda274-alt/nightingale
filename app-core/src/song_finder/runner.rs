@@ -1,11 +1,12 @@
 //! Runs `song_finder.py` sub-commands and reads their JSON-line output.
 
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::thread::ThreadId;
 
 use serde::Deserialize;
 use tracing::info;
@@ -158,13 +159,34 @@ fn mode_arg(mode: DownloadMode) -> &'static str {
 /// Runs the real script with the song finder venv's Python.
 pub(crate) struct PythonRunner;
 
-/// Every running song finder process and the thread that started it, so
-/// cancelling a job or closing the app can stop it (and the yt-dlp and ffmpeg
-/// processes under it) instead of leaving it to finish on its own.
-static RUNNING: Mutex<Vec<(u32, ThreadId)>> = Mutex::new(Vec::new());
+/// Every running song finder process and the job it works for (`None` for a
+/// search or voice lookup outside a job), so removing a job or closing the app
+/// can stop it (and the yt-dlp and ffmpeg processes under it) instead of
+/// leaving it to finish on its own.
+static RUNNING: Mutex<Vec<(u32, Option<String>)>> = Mutex::new(Vec::new());
+
+/// Set once the app is closing: no new process starts after that.
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// The job the worker thread is running, recorded with each process it starts.
+    static CURRENT_JOB: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Runs `work` with `id` recorded as the job its processes belong to.
+pub(super) fn for_job<R>(id: &str, work: impl FnOnce() -> R) -> R {
+    CURRENT_JOB.with(|job| *job.borrow_mut() = Some(id.to_string()));
+    let result = work();
+    CURRENT_JOB.with(|job| *job.borrow_mut() = None);
+    result
+}
+
+fn current_job() -> Option<String> {
+    CURRENT_JOB.with(|job| job.borrow().clone())
+}
 
 /// Runs read the shared Python environment; the yt-dlp upgrade replaces
-/// packages in it, so it waits until no run is using it.
+/// packages in it, so it only runs while no run is using it.
 static ENV_LOCK: RwLock<()> = RwLock::new(());
 
 pub(super) fn env_read() -> RwLockReadGuard<'static, ()> {
@@ -173,25 +195,45 @@ pub(super) fn env_read() -> RwLockReadGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-pub(super) fn env_write() -> RwLockWriteGuard<'static, ()> {
-    ENV_LOCK
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// `None` while a search or download is running; the caller skips its work
+/// rather than make new searches wait behind it.
+pub(super) fn try_env_write() -> Option<RwLockWriteGuard<'static, ()>> {
+    match ENV_LOCK.try_write() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
 }
 
-fn running() -> std::sync::MutexGuard<'static, Vec<(u32, ThreadId)>> {
+fn running() -> std::sync::MutexGuard<'static, Vec<(u32, Option<String>)>> {
     RUNNING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Stops the processes started by `thread`, or every one when `None`.
-pub(crate) fn stop_runs(thread: Option<ThreadId>) {
+pub(crate) fn shutting_down() -> bool {
+    SHUTTING_DOWN.load(Ordering::SeqCst)
+}
+
+/// Stops the processes started for job `id`.
+pub(crate) fn stop_job(id: &str) {
     let pids: Vec<u32> = running()
         .iter()
-        .filter(|(_, owner)| thread.is_none_or(|thread| *owner == thread))
+        .filter(|(_, job)| job.as_deref() == Some(id))
         .map(|(pid, _)| *pid)
         .collect();
+    for pid in pids {
+        kill_tree(pid);
+    }
+}
+
+/// Stops every process and lets no new one start; called when the app exits.
+pub(crate) fn shut_down() {
+    let pids: Vec<u32> = {
+        let running = running();
+        SHUTTING_DOWN.store(true, Ordering::SeqCst);
+        running.iter().map(|(pid, _)| *pid).collect()
+    };
     for pid in pids {
         kill_tree(pid);
     }
@@ -245,11 +287,20 @@ impl PythonRunner {
             .stderr(Stdio::piped());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command
-            .spawn()
-            .map_err(|e| JobError::new("not_ready", format!("failed to start Python: {e}")))?;
+        // Checked under the same lock `shut_down` takes, so no process
+        // starts after the app has begun closing.
+        let mut child = {
+            let mut running = running();
+            if shutting_down() {
+                return Err(JobError::new("cancelled", "the app is closing"));
+            }
+            let child = command
+                .spawn()
+                .map_err(|e| JobError::new("not_ready", format!("failed to start Python: {e}")))?;
+            running.push((child.id(), current_job()));
+            child
+        };
         let pid = child.id();
-        running().push((pid, std::thread::current().id()));
 
         let stderr_logger = child.stderr.take().map(|stderr| {
             std::thread::spawn(move || {

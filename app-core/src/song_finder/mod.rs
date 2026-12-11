@@ -255,7 +255,7 @@ pub fn song_finder_remove(id: &str) -> Result<(), String> {
         removed.status,
         JobStatus::Searching | JobStatus::Downloading
     ) {
-        worker::cancel_running_job();
+        worker::cancel_job(&removed.id);
     }
     Ok(())
 }
@@ -263,7 +263,7 @@ pub fn song_finder_remove(id: &str) -> Result<(), String> {
 /// Stops every song finder process; called when the app exits so downloads
 /// do not finish behind its back and come back as duplicates.
 pub(crate) fn song_finder_shutdown() {
-    runner::stop_runs(None);
+    runner::shut_down();
 }
 
 pub fn song_finder_clear_finished() -> Result<(), String> {

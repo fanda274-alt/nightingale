@@ -828,6 +828,8 @@
   "songFinder.errors.search_failed": "검색하지 못했어요. 잠시 뒤 다시 해 주세요",
   "songFinder.errors.voice_failed": "말을 글자로 바꾸지 못했어요. 다시 해 주세요",
   "songFinder.errors.rate_limited": "유튜브가 잠시 요청을 막았어요. 잠시 뒤 다시 해 주세요",
+  "songFinder.errors.job_running": "지금 라이브러리에 추가하는 중이에요. 잠시 뒤 다시 해 주세요",
+  "songFinder.errors.job_not_found": "이미 목록에서 빠진 곡이에요",
   "songFinder.errors.generic": "문제가 생겼어요",
   "songFinder.search.label": "찾을 노래",
   "songFinder.search.placeholder": "가수와 제목, 예: 아이유 좋은 날",

@@ -126,8 +126,13 @@ fn check(output: std::io::Result<Output>, what: &str) -> Result<(), String> {
 }
 
 fn upgrade_ytdlp() {
-    // Wait for running searches and downloads; new ones wait for this.
-    let _env = super::runner::env_write();
+    // Packages are only replaced while nothing uses them. If a search or
+    // download is already running, skip this launch's upgrade instead of
+    // making every new search wait for that download and then the upgrade.
+    let Some(_env) = super::runner::try_env_write() else {
+        info!("[song-finder] a job is running, so yt-dlp is not upgraded this time");
+        return;
+    };
     let result = check(
         silent_command(uv_path())
             .args([

@@ -204,7 +204,13 @@ impl LibraryOps for RealLibrary {
                 .map_err(|e| e.to_string())?;
         }
         let inserted = library_db::insert_song(&song).map_err(|e| e.to_string())?;
-        if !inserted && !matches!(library_db::load_song_by_hash(&song.file_hash), Ok(Some(_))) {
+        let listed_here = || {
+            matches!(
+                library_db::load_song_by_hash(&song.file_hash),
+                Ok(Some(row)) if row.path == song.path
+            )
+        };
+        if !inserted && !listed_here() {
             return Err("could not add the song to the library".to_string());
         }
         if mode == DownloadMode::Karaoke {

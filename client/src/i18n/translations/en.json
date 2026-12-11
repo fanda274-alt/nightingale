@@ -828,6 +828,8 @@
   "songFinder.errors.search_failed": "The search didn't work. Please try again in a moment",
   "songFinder.errors.voice_failed": "Couldn't turn what you said into text. Please try again",
   "songFinder.errors.rate_limited": "YouTube is holding back requests for now. Please try again in a moment",
+  "songFinder.errors.job_running": "It's being added to the library right now. Try again in a moment",
+  "songFinder.errors.job_not_found": "This song is no longer in the list",
   "songFinder.errors.generic": "Something went wrong",
   "songFinder.search.label": "Song to search for",
   "songFinder.search.placeholder": "Artist and title, e.g. IU Good Day",

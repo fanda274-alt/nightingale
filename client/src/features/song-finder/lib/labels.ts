@@ -24,6 +24,8 @@ const ERROR_KEYS = new Map<string, TranslationKey>([
   ['search_failed', 'songFinder.errors.search_failed'],
   ['voice_failed', 'songFinder.errors.voice_failed'],
   ['rate_limited', 'songFinder.errors.rate_limited'],
+  ['job_running', 'songFinder.errors.job_running'],
+  ['job_not_found', 'songFinder.errors.job_not_found'],
   ['not_understood', 'songFinder.errors.not_understood'],
   ['no_results', 'songFinder.errors.no_results'],
   ['not_ready', 'songFinder.errors.not_ready'],

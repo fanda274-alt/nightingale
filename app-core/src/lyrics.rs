@@ -103,10 +103,24 @@ const SIDECAR_LRC_MAX_BYTES: u64 = 1024 * 1024;
 /// with lyrics (closest in length first) so the editor can still offer them.
 struct LrclibResults {
     matches: Vec<LrclibCandidate>,
+    /// Index into `matches` of the best result sure enough to take without
+    /// asking (see `lyrics_search::auto_pick_ok`).
+    auto_pick: Option<usize>,
     others: Vec<LrclibCandidate>,
 }
 
-fn lrclib_search(agent: &ureq::Agent, params: &[(&'static str, String)]) -> Vec<LrclibCandidate> {
+/// Each LRCLIB request may take this long before it is given up.
+const LRCLIB_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+/// The whole lookup for one song stops after this long, so a slow or broken
+/// connection never holds up analysis; the song then falls back to transcription.
+const LRCLIB_LOOKUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// `None` when the request itself failed (no connection, timeout, bad reply),
+/// so the caller can stop instead of sending the remaining searches.
+fn lrclib_search(
+    agent: &ureq::Agent,
+    params: &[(&'static str, String)],
+) -> Option<Vec<LrclibCandidate>> {
     let query: Vec<String> = params
         .iter()
         .map(|(key, value)| format!("{key}={}", urlencoding::encode(value)))
@@ -120,14 +134,14 @@ fn lrclib_search(agent: &ureq::Agent, params: &[(&'static str, String)]) -> Vec<
         Ok(r) => r,
         Err(e) => {
             warn!("[lrclib] Search request failed: {e}");
-            return Vec::new();
+            return None;
         }
     };
     match resp.into_body().read_json() {
-        Ok(r) => r,
+        Ok(r) => Some(r),
         Err(e) => {
             warn!("[lrclib] Failed to parse search results: {e}");
-            Vec::new()
+            None
         }
     }
 }
@@ -167,6 +181,7 @@ fn lrclib_results(song: &Song) -> LrclibResults {
     let query = SongQuery::new(&song.title, &song.artist, &song.album, song.duration_secs);
     let mut results = LrclibResults {
         matches: Vec::new(),
+        auto_pick: None,
         others: Vec::new(),
     };
     if !query.is_searchable() {
@@ -178,12 +193,22 @@ fn lrclib_results(song: &Song) -> LrclibResults {
         song.title, song.artist, song.duration_secs, song.album, query.titles, query.artists
     );
 
-    let agent = ureq::Agent::new_with_defaults();
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(LRCLIB_REQUEST_TIMEOUT))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    let started = std::time::Instant::now();
     let mut seen = HashSet::new();
-    let mut scored: Vec<(i64, LrclibCandidate)> = Vec::new();
+    let mut scored: Vec<(i64, bool, LrclibCandidate)> = Vec::new();
 
     for params in lyrics_search::search_plan(&query) {
-        let found = lrclib_search(&agent, &params);
+        if started.elapsed() >= LRCLIB_LOOKUP_BUDGET {
+            warn!("[lrclib] Lookup took too long; giving up on the remaining searches");
+            break;
+        }
+        let Some(found) = lrclib_search(&agent, &params) else {
+            break;
+        };
         info!(
             "[lrclib] Search {params:?} returned {} results",
             found.len()
@@ -209,17 +234,24 @@ fn lrclib_results(song: &Song) -> LrclibResults {
                 has_synced: candidate.synced_lyrics.is_some(),
             };
             match lyrics_search::score(&query, &found) {
-                Some(score) => scored.push((score, candidate)),
+                Some(score) => {
+                    let sure = lyrics_search::auto_pick_ok(&query, &found);
+                    scored.push((score, sure, candidate));
+                }
                 None => results.others.push(candidate),
             }
         }
-        if scored.iter().any(|(score, _)| *score <= GOOD_ENOUGH) {
+        if scored
+            .iter()
+            .any(|(score, sure, _)| *sure && *score <= GOOD_ENOUGH)
+        {
             break;
         }
     }
 
-    scored.sort_by_key(|(score, _)| *score);
-    results.matches = scored.into_iter().map(|(_, c)| c).collect();
+    scored.sort_by_key(|(score, _, _)| *score);
+    results.auto_pick = scored.iter().position(|(_, sure, _)| *sure);
+    results.matches = scored.into_iter().map(|(_, _, c)| c).collect();
     results
         .others
         .sort_by_key(|c| ((c.duration_secs - song.duration_secs).abs() * 10.0).round() as i64);
@@ -237,6 +269,7 @@ pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
     let LrclibResults {
         mut matches,
         others,
+        ..
     } = lrclib_results(song);
     matches.extend(others);
     matches
@@ -644,7 +677,11 @@ pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathB
         return Some(existing);
     }
 
-    let Some(pick) = lrclib_results(song).matches.into_iter().next() else {
+    let results = lrclib_results(song);
+    let Some(pick) = results
+        .auto_pick
+        .and_then(|index| results.matches.into_iter().nth(index))
+    else {
         info!("[lrclib] No matching lyrics found; the vocals will be transcribed instead");
         return None;
     };
