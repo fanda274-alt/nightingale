@@ -189,21 +189,81 @@ fn migrate_cache_data_to_targets(targets: &CachePaths) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a setup run is in flight, and the last progress it reported.
+struct SetupRunState {
+    running: bool,
+    last: Option<SetupProgress>,
+}
+
+static SETUP_RUN: std::sync::Mutex<SetupRunState> = std::sync::Mutex::new(SetupRunState {
+    running: false,
+    last: None,
+});
+
+fn setup_run_state() -> std::sync::MutexGuard<'static, SetupRunState> {
+    SETUP_RUN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Marks a setup run as in flight until dropped.
+struct SetupRun(());
+
+impl Drop for SetupRun {
+    fn drop(&mut self) {
+        let mut state = setup_run_state();
+        state.running = false;
+        state.last = None;
+    }
+}
+
+/// Starts a setup run, or returns the progress of the one already running.
+fn begin_setup_run() -> Result<SetupRun, Option<SetupProgress>> {
+    let mut state = setup_run_state();
+    if state.running {
+        return Err(state.last.clone());
+    }
+    state.running = true;
+    state.last = None;
+    Ok(SetupRun(()))
+}
+
+fn record_setup_progress(progress: &SetupProgress) {
+    setup_run_state().last = Some(progress.clone());
+}
+
 pub fn run_vendor_setup(
     folders: SetupFolders,
     mut on_progress: impl FnMut(SetupProgress) + Send,
     mut on_data_migrated: impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
+    // A second Continue press before the first progress arrived, or the
+    // window reloading mid-setup and the user pressing Continue again, used to
+    // start a second run that wrote the same `.part` downloads and the same
+    // venv at once. Show the running one's progress instead; its finish or
+    // error reaches the window as usual.
+    let _run = match begin_setup_run() {
+        Ok(run) => run,
+        Err(last) => {
+            info!("[vendor] setup is already running; not starting another run");
+            if let Some(progress) = last {
+                on_progress(progress);
+            }
+            return Ok(());
+        }
+    };
     // The running analyzer locks files in the venv (and the vendor folder
     // that may be cleared or moved below) on Windows; keep it stopped until
     // setup returns.
     let _analyzer_paused = crate::analyzer::pause_for_setup();
     let mut emit = |step: SetupStep, percent: usize, action: String| {
-        on_progress(SetupProgress {
+        let progress = SetupProgress {
             step,
             percent,
             action,
-        });
+        };
+        record_setup_progress(&progress);
+        on_progress(progress);
     };
 
     let mut cleared_vendor = false;
@@ -1528,6 +1588,24 @@ mod tests {
         assert_eq!(installed, good);
         assert!(!archive.exists(), "archive is removed after install");
         assert_eq!(seen.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn a_second_setup_run_waits_for_the_first() {
+        let first = begin_setup_run().expect("no run in flight");
+        assert!(matches!(begin_setup_run(), Err(None)));
+        record_setup_progress(&SetupProgress {
+            step: SetupStep::Dependencies,
+            percent: 70,
+            action: "Installing python dependencies...".to_string(),
+        });
+        match begin_setup_run() {
+            Err(Some(progress)) => assert_eq!(progress.percent, 70),
+            _ => panic!("a second run started while the first was running"),
+        }
+        drop(first);
+        let again = begin_setup_run();
+        assert!(again.is_ok(), "a run can start once the first ended");
     }
 
     #[test]
