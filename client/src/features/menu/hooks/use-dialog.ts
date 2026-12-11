@@ -12,6 +12,7 @@ export type DialogMode =
   | 'about'
   | 'clear-playback-queue'
   | 'light-analysis-settings'
+  | 'remote-control'
   | 'folder-connect'
   | 'jellyfin-connect'
   | 'navidrome-connect'

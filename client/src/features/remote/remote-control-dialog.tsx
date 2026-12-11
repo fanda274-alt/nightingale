@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
 import { loadRemoteInfo, type RemoteInfo } from '@/bridge/remote-control';
+import { useDialogNav } from '@/features/menu/hooks/use-dialog-nav';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import {
@@ -139,6 +140,12 @@ type RemoteControlDialogProps = {
 
 /** Host side of the phone link: the QR code phones scan to control Nightingale. */
 export function RemoteControlDialog({ open, onOpenChange }: RemoteControlDialogProps) {
+  const close = () => onOpenChange(false);
+
+  // Gamepad/keyboard: the dialog only shows a code, so back and confirm both
+  // dismiss it; without this a controller had no way to close it.
+  useDialogNav({ open, itemCount: 1, onBack: close, onConfirm: close });
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-sm">
