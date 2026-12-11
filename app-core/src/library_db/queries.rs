@@ -399,10 +399,7 @@ fn iteration_order(mut query: SongQuery, filters: &LibraryMenuFilters) -> SongQu
 }
 
 fn deserialize_payloads(payloads: Vec<String>) -> Result<Vec<Song>, NightingaleError> {
-    payloads
-        .into_iter()
-        .map(|payload| Ok(serde_json::from_str(&payload)?))
-        .collect()
+    Ok(super::songs::deserialize_songs_lossy(payloads))
 }
 
 pub(crate) fn load_songs_page(params: &LoadSongsParams) -> Result<SongsStore, NightingaleError> {

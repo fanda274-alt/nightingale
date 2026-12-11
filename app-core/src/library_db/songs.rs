@@ -73,9 +73,22 @@ pub(crate) fn transcript_source_to_db(t: Option<TranscriptSource>) -> Option<Str
 }
 
 fn deserialize_songs(payloads: Vec<String>) -> Result<Vec<Song>, NightingaleError> {
+    Ok(deserialize_songs_lossy(payloads))
+}
+
+/// One row whose payload no longer parses (a corrupt page after a power cut,
+/// or a row written by a newer version) used to fail the whole load, and the
+/// callers' `unwrap_or_default` then showed an empty library. Skip such rows.
+pub(super) fn deserialize_songs_lossy(payloads: Vec<String>) -> Vec<Song> {
     payloads
         .into_iter()
-        .map(|payload| Ok(serde_json::from_str(&payload)?))
+        .filter_map(|payload| match serde_json::from_str::<Song>(&payload) {
+            Ok(song) => Some(song),
+            Err(error) => {
+                tracing::warn!("[library_db] skipping unreadable song row: {error}");
+                None
+            }
+        })
         .collect()
 }
 
@@ -227,13 +240,33 @@ pub(crate) fn delete_songs_not_in_paths(
     source_id: &str,
     paths: &[String],
 ) -> Result<(), NightingaleError> {
-    with_conn_mut(|conn| {
-        let source = songs::source_id.eq(source_id);
-        if paths.is_empty() {
-            diesel::delete(songs::table.filter(source)).execute(conn)?;
-        } else {
-            diesel::delete(songs::table.filter(source.and(songs::path.ne_all(paths))))
-                .execute(conn)?;
+    with_conn_mut(|conn| delete_songs_not_in_paths_on(conn, source_id, paths))
+}
+
+/// Rows deleted per statement; far below SQLite's bound-parameter limit.
+const DELETE_CHUNK: usize = 500;
+
+/// The set difference is computed here rather than as `path NOT IN (...)`:
+/// binding one parameter per scanned file exceeded SQLite's 32766-variable
+/// limit on large karaoke folders, the delete failed (silently, at the call
+/// site) and songs removed from disk were never pruned.
+fn delete_songs_not_in_paths_on(
+    conn: &mut SqliteConnection,
+    source_id: &str,
+    paths: &[String],
+) -> Result<(), NightingaleError> {
+    let keep: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    conn.transaction::<_, NightingaleError, _>(|conn| {
+        let stale: Vec<i64> = songs::table
+            .filter(songs::source_id.eq(source_id))
+            .select((songs::id, songs::path))
+            .load::<(i64, String)>(conn)?
+            .into_iter()
+            .filter(|(_, path)| !keep.contains(path.as_str()))
+            .map(|(id, _)| id)
+            .collect();
+        for chunk in stale.chunks(DELETE_CHUNK) {
+            diesel::delete(songs::table.filter(songs::id.eq_any(chunk))).execute(conn)?;
         }
         Ok(())
     })
@@ -301,10 +334,22 @@ pub(crate) fn load_songs_by_hashes(file_hashes: &[String]) -> Result<Vec<Song>, 
         return Ok(Vec::new());
     }
     with_conn(|conn| {
-        let payloads = songs::table
-            .filter(songs::file_hash.eq_any(file_hashes))
-            .select(songs::payload)
-            .load::<String>(conn)?;
+        // Chunked: exporting a whole large library passed more hashes than
+        // SQLite's bound-parameter limit and failed outright.
+        let mut seen = HashSet::new();
+        let unique: Vec<&String> = file_hashes
+            .iter()
+            .filter(|hash| seen.insert(hash.as_str()))
+            .collect();
+        let mut payloads = Vec::new();
+        for chunk in unique.chunks(DELETE_CHUNK) {
+            payloads.extend(
+                songs::table
+                    .filter(songs::file_hash.eq_any(chunk))
+                    .select(songs::payload)
+                    .load::<String>(conn)?,
+            );
+        }
         deserialize_songs(payloads)
     })
 }
@@ -468,4 +513,63 @@ pub(crate) fn backfill_source_ids(
         }
         Ok(updated)
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use diesel::connection::SimpleConnection;
+
+    use super::*;
+
+    #[test]
+    fn one_unreadable_row_does_not_hide_the_library() {
+        let valid = r#"{"path":"/usb/a.mp3","file_hash":"a","title":"A","artist":"",
+            "album":"","duration_secs":1.0,"album_art_path":null,"is_analyzed":false,
+            "language":null,"is_video":false}"#;
+        let songs = deserialize_songs_lossy(vec![
+            valid.to_string(),
+            "{\"path\":".to_string(),
+            valid.replace("\"a\"", "\"b\""),
+        ]);
+        let hashes: Vec<_> = songs.iter().map(|song| song.file_hash.as_str()).collect();
+        assert_eq!(hashes, ["a", "b"]);
+    }
+
+    #[test]
+    fn prune_handles_more_paths_than_sqlite_variables() {
+        let path = std::env::temp_dir().join(format!(
+            "nightingale-prune-{}.db",
+            std::process::id()
+        ));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        let mut conn = super::super::connection::open_connection(&path).unwrap();
+        conn.batch_execute(
+            "INSERT INTO songs (path, file_hash, source_id, title, artist, album,
+                duration_secs, is_analyzed, is_video, payload) VALUES
+             ('/usb/a.mp3', 'a', 'usb', 'a', '', '', 1.0, 0, 0, '{}'),
+             ('/usb/b.mp3', 'b', 'usb', 'b', '', '', 1.0, 0, 0, '{}'),
+             ('/usb/gone.mp3', 'c', 'usb', 'c', '', '', 1.0, 0, 0, '{}'),
+             ('/other/gone.mp3', 'd', 'other', 'd', '', '', 1.0, 0, 0, '{}');",
+        )
+        .unwrap();
+        let mut keep: Vec<String> = (0..40_000).map(|i| format!("/usb/{i}.mp3")).collect();
+        keep.push("/usb/a.mp3".into());
+        keep.push("/usb/b.mp3".into());
+
+        delete_songs_not_in_paths_on(&mut conn, "usb", &keep).unwrap();
+
+        let mut remaining: Vec<String> = songs::table
+            .select(songs::path)
+            .load::<String>(&mut conn)
+            .unwrap();
+        remaining.sort();
+        assert_eq!(remaining, ["/other/gone.mp3", "/usb/a.mp3", "/usb/b.mp3"]);
+        drop(conn);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
 }

@@ -289,7 +289,17 @@ pub fn is_cover_art_path(input: &Path) -> bool {
 }
 
 fn serve_file(request: Request, file_path: &Path) {
-    let file_len = match std::fs::metadata(file_path) {
+    // One handle for both the length and the body: a stem or transcoded video
+    // that is replaced (rename) between a path `metadata` and a later `open`
+    // would otherwise be served with the old file's length.
+    let mut file = match std::fs::File::open(file_path) {
+        Ok(f) => f,
+        Err(_) => {
+            let _ = request.respond(with_cors(server_error("open")));
+            return;
+        }
+    };
+    let file_len = match file.metadata() {
         Ok(m) => m.len(),
         Err(_) => {
             let _ = request.respond(with_cors(server_error("metadata")));
@@ -321,13 +331,6 @@ fn serve_file(request: Request, file_path: &Path) {
     }
 
     if let ByteRange::Partial { start, end } = byte_range {
-        let mut file = match std::fs::File::open(file_path) {
-            Ok(f) => f,
-            Err(_) => {
-                let _ = request.respond(with_cors(server_error("open")));
-                return;
-            }
-        };
         // Stream the range from disk instead of buffering it: a `bytes=0-`
         // request for a source video would otherwise copy the whole file into
         // memory, which hurts on 8 GB machines while analysis is running.
@@ -349,7 +352,7 @@ fn serve_file(request: Request, file_path: &Path) {
         let resp = Response::new(
             StatusCode(206),
             Vec::new(),
-            file.take(chunk_len),
+            ExactLen::new(file, chunk_len),
             Some(data_length),
             None,
         )
@@ -361,17 +364,56 @@ fn serve_file(request: Request, file_path: &Path) {
         return;
     }
 
-    match std::fs::File::open(file_path) {
-        Ok(file) => {
-            let resp = Response::from_file(file)
-                .with_header(content_type)
-                .with_header(accept_ranges)
-                .with_header(no_sniff);
-            let _ = request.respond(with_cors(resp));
+    let Ok(data_length) = usize::try_from(file_len) else {
+        let _ = request.respond(with_cors(server_error("length")));
+        return;
+    };
+    // Bound the body to the advertised Content-Length: `Response::from_file`
+    // copies to EOF, so a file still being written (a transcode or stem in
+    // progress) sent more bytes than announced and corrupted the keep-alive
+    // connection for the next request.
+    let resp = Response::new(
+        StatusCode(200),
+        Vec::new(),
+        ExactLen::new(file, file_len),
+        Some(data_length),
+        None,
+    )
+    .with_header(content_type)
+    .with_header(accept_ranges)
+    .with_header(no_sniff);
+    let _ = request.respond(with_cors(resp));
+}
+
+/// Yields exactly `remaining` bytes of `inner`: never more (a growing file),
+/// and an error instead of a silent short body when the file shrank, so the
+/// connection is dropped rather than left waiting for bytes that never come.
+struct ExactLen<R> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R: Read> ExactLen<R> {
+    fn new(inner: R, remaining: u64) -> Self {
+        Self { inner, remaining }
+    }
+}
+
+impl<R: Read> Read for ExactLen<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.remaining == 0 || buf.is_empty() {
+            return Ok(0);
         }
-        Err(_) => {
-            let _ = request.respond(with_cors(server_error("read")));
+        let want = usize::try_from(self.remaining).map_or(buf.len(), |r| r.min(buf.len()));
+        let n = self.inner.read(&mut buf[..want])?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "media file shrank while it was being served",
+            ));
         }
+        self.remaining -= n as u64;
+        Ok(n)
     }
 }
 
@@ -452,7 +494,7 @@ fn serve_file_region(request: Request, path: &Path, offset: u64, total: u64, mim
     let mut response = Response::new(
         status,
         Vec::new(),
-        file.take(length),
+        ExactLen::new(file, length),
         Some(data_length),
         None,
     );
@@ -546,6 +588,10 @@ fn parse_range(range_header: &str, file_len: u64) -> ByteRange {
         last
     } else {
         match end_str.parse::<u64>() {
+            // `bytes=500-100` is syntactically invalid (RFC 9110 §14.1.1), so
+            // the header is ignored; letting it through underflowed the
+            // `end - start + 1` length below.
+            Ok(end) if end < start => return ByteRange::Full,
             Ok(end) => end.min(last),
             Err(_) => return ByteRange::Full,
         }
@@ -694,4 +740,55 @@ fn unauthorized() -> Response<std::io::Cursor<Vec<u8>>> {
 
 fn server_error(stage: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     Response::from_string(format!("server error: {stage}")).with_status_code(StatusCode(500))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn partial(header: &str, len: u64) -> Option<(u64, u64)> {
+        match parse_range(header, len) {
+            ByteRange::Partial { start, end } => Some((start, end)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn reversed_range_is_ignored_instead_of_underflowing() {
+        assert!(matches!(parse_range("bytes=500-100", 1000), ByteRange::Full));
+        assert!(matches!(parse_range("bytes=1-0", 1000), ByteRange::Full));
+    }
+
+    #[test]
+    fn ranges_parse_like_rfc_9110() {
+        assert_eq!(partial("bytes=0-", 1000), Some((0, 999)));
+        assert_eq!(partial("bytes=100-", 1000), Some((100, 999)));
+        assert_eq!(partial("bytes=0-0", 1000), Some((0, 0)));
+        assert_eq!(partial("bytes=900-5000", 1000), Some((900, 999)));
+        assert_eq!(partial("bytes=-100", 1000), Some((900, 999)));
+        assert_eq!(partial("bytes=-5000", 1000), Some((0, 999)));
+        assert!(matches!(parse_range("bytes=1000-", 1000), ByteRange::Unsatisfiable));
+        assert!(matches!(parse_range("bytes=-0", 1000), ByteRange::Unsatisfiable));
+        assert!(matches!(parse_range("items=0-1", 1000), ByteRange::Full));
+        assert!(matches!(parse_range("bytes=0-1,5-6", 1000), ByteRange::Full));
+    }
+
+    #[test]
+    fn exact_len_stops_at_the_advertised_length_of_a_growing_file() {
+        let mut body = Vec::new();
+        ExactLen::new(&b"0123456789"[..], 4)
+            .read_to_end(&mut body)
+            .unwrap();
+        assert_eq!(body, b"0123");
+    }
+
+    #[test]
+    fn exact_len_errors_when_the_file_shrank() {
+        let mut body = Vec::new();
+        let error = ExactLen::new(&b"01"[..], 4)
+            .read_to_end(&mut body)
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
 }

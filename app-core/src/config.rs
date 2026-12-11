@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
@@ -595,8 +597,10 @@ impl AppConfig {
             .library_sources
             .first()
             .map(|entry| entry.source.clone());
-        if let Ok(json) = serde_json::to_string_pretty(&for_disk) {
-            let _ = std::fs::write(&path, json);
+        if let Ok(json) = serde_json::to_string_pretty(&for_disk)
+            && let Err(error) = write_atomic(&path, json.as_bytes())
+        {
+            tracing::warn!("failed writing config: {error}");
         }
     }
 
@@ -690,4 +694,76 @@ fn has_plaintext_secret(src: &LibrarySource) -> bool {
         LibrarySource::Plex { access_token, .. } => access_token,
     };
     !secret.is_empty() && !secret::is_encrypted(secret)
+}
+
+/// Replaces `path` with `contents` so that a power cut leaves either the old
+/// file or the new one, never a truncated mix: the bytes go to a sibling
+/// temporary file, are flushed to disk, and only then renamed over `path`.
+/// A plain `fs::write` truncates first, so the car PC losing power mid-save
+/// emptied `config.json` / `profiles.json` and the next launch silently fell
+/// back to defaults (library folders, settings and every score gone).
+pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(
+        ".{}-{}.part",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let temporary = path.with_file_name(name);
+    let result = (|| {
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod write_atomic_tests {
+    use super::write_atomic;
+
+    #[test]
+    fn replaces_the_file_and_leaves_no_temporary_behind() {
+        let dir = std::env::temp_dir().join(format!("nightingale-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+
+        write_atomic(&path, b"{\"old\":true}").unwrap();
+        write_atomic(&path, b"{\"new\":true}").unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"new\":true}");
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("config.json")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_write_keeps_the_old_file() {
+        let dir =
+            std::env::temp_dir().join(format!("nightingale-atomic-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A directory in the way makes the final rename fail.
+        let path = dir.join("profiles.json");
+        std::fs::create_dir_all(path.join("occupied")).unwrap();
+
+        assert!(write_atomic(&path, b"new").is_err());
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("profiles.json")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

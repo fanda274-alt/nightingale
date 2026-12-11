@@ -58,7 +58,16 @@ pub(super) fn configure(conn: &mut SqliteConnection) -> Result<(), NightingaleEr
     Ok(())
 }
 
+/// Runs every pending schema step and the `user_version` bump in one
+/// transaction. SQLite DDL is transactional, so a power cut mid-upgrade rolls
+/// back to the old version instead of leaving e.g. `songs.genre` added with
+/// `user_version` still 2, after which every launch failed on
+/// "duplicate column name" and the library could not be opened at all.
 pub(super) fn run_migrations(conn: &mut SqliteConnection) -> Result<(), NightingaleError> {
+    conn.immediate_transaction::<_, NightingaleError, _>(run_migration_steps)
+}
+
+fn run_migration_steps(conn: &mut SqliteConnection) -> Result<(), NightingaleError> {
     let version = diesel::sql_query("PRAGMA user_version")
         .get_result::<UserVersion>(conn)?
         .user_version;
@@ -253,4 +262,72 @@ pub(crate) fn rewrite_legacy_jellyfin_paths(cache_dir: &Path) -> Result<(), Nigh
             Ok(())
         })
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn temp_db(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "nightingale-migrations-{name}-{}.db",
+            std::process::id()
+        ));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        path
+    }
+
+    fn columns(conn: &mut SqliteConnection, table: &str) -> Vec<String> {
+        #[derive(QueryableByName)]
+        struct Column {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            name: String,
+        }
+        diesel::sql_query(format!("SELECT name FROM pragma_table_info('{table}')"))
+            .load::<Column>(conn)
+            .unwrap()
+            .into_iter()
+            .map(|column| column.name)
+            .collect()
+    }
+
+    #[test]
+    fn failed_upgrade_rolls_back_every_step() {
+        let path = temp_db("rollback");
+        let mut conn = SqliteConnection::establish(path.to_str().unwrap()).unwrap();
+        // A version-3 database whose `playlists` table is missing makes the
+        // version-4 step fail after its first statement, like a crash would.
+        conn.batch_execute(
+            "CREATE TABLE songs (id INTEGER PRIMARY KEY, path TEXT NOT NULL);
+             CREATE TABLE library_meta (id INTEGER PRIMARY KEY);
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+
+        assert!(run_migrations(&mut conn).is_err());
+
+        assert!(!columns(&mut conn, "songs").contains(&"source_id".to_string()));
+        let version = diesel::sql_query("PRAGMA user_version")
+            .get_result::<UserVersion>(&mut conn)
+            .unwrap()
+            .user_version;
+        assert_eq!(version, 3);
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fresh_database_migrates_to_current_version() {
+        let path = temp_db("fresh");
+        let mut conn = SqliteConnection::establish(path.to_str().unwrap()).unwrap();
+        run_migrations(&mut conn).unwrap();
+        assert!(columns(&mut conn, "songs").contains(&"source_id".to_string()));
+        // Idempotent on the next launch.
+        run_migrations(&mut conn).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+    }
 }
