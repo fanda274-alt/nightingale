@@ -695,6 +695,7 @@
   "setup.beforeYouGetStartedWeDescription": "Bevor du loslegst, müssen wir ein paar Abhängigkeiten installieren: {{ffmpeg}}, {{uv}}, {{python}}, Python-Pakete und {{cuda}}-Wheels (nur NVIDIA-GPUs).",
   "setup.cacheFolders.models": "Modell-Cache",
   "setup.cacheFolders.modelsDescription": "KI- und ASR-Modelldateien",
+  "setup.cacheFolders.nonAsciiPathWarning": "Der Pfad dieses Ordners enthält nicht-englische Zeichen (z. B. einen koreanischen Benutzernamen). Python, seine virtuelle Umgebung oder manche Tools können hier Dateien möglicherweise nicht öffnen. Ein kurzer englischer Pfad ist sicherer.",
   "setup.cacheFolders.songs": "Lieder-Cache",
   "setup.cacheFolders.songsDescription": "Stems, Songtexte, Transkripte, Cover",
   "setup.cacheFolders.vendor": "Vendor-Tools",

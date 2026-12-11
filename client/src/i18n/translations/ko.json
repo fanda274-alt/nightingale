@@ -695,6 +695,7 @@
   "setup.beforeYouGetStartedWeDescription": "시작하기 전에 몇 가지를 설치해야 해요: {{ffmpeg}}, {{uv}}, {{python}}, 파이썬 패키지, {{cuda}} 패키지(NVIDIA 그래픽카드만).",
   "setup.cacheFolders.models": "모델 캐시",
   "setup.cacheFolders.modelsDescription": "AI·음성 인식 모델 파일",
+  "setup.cacheFolders.nonAsciiPathWarning": "이 폴더 경로에 영문이 아닌 글자(예: 한글 사용자 이름)가 들어 있어요. 이러면 파이썬 가상환경이나 일부 도구가 이 폴더의 파일을 열지 못할 수 있으니, 짧은 영문 경로를 쓰는 게 안전해요.",
   "setup.cacheFolders.songs": "곡 캐시",
   "setup.cacheFolders.songsDescription": "분리 음원, 가사, 받아쓰기, 앨범 아트",
   "setup.cacheFolders.vendor": "도구",

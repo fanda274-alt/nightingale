@@ -695,6 +695,7 @@
   "setup.beforeYouGetStartedWeDescription": "Avant de commencer, quelques dépendances doivent être installées : {{ffmpeg}}, {{uv}}, {{python}}, des paquets Python et des paquets {{cuda}} (GPU NVIDIA uniquement).",
   "setup.cacheFolders.models": "Cache modèles",
   "setup.cacheFolders.modelsDescription": "Fichiers des modèles d’IA et de reconnaissance vocale",
+  "setup.cacheFolders.nonAsciiPathWarning": "Le chemin de ce dossier contient des caractères non anglais (par exemple un nom d’utilisateur coréen). Python, son environnement virtuel ou certains outils risquent de ne pas pouvoir y ouvrir de fichiers. Un chemin court en anglais est plus sûr.",
   "setup.cacheFolders.songs": "Cache de chansons",
   "setup.cacheFolders.songsDescription": "Pistes séparées, paroles, transcriptions et pochettes",
   "setup.cacheFolders.vendor": "Outils nécessaires",
