@@ -3,7 +3,7 @@ import { MinusIcon, SquareIcon, XIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router';
 
-import { loadConfig, saveConfig } from '@/bridge/config';
+import { saveConfig } from '@/bridge/config';
 import {
   FULLSCREEN_CHANGE_EVENT,
   isFullScreen as tauriIsFullScreen,
@@ -41,9 +41,8 @@ export function TauriAppShell({ children }: { children: React.ReactNode }) {
     }
 
     const toggleFullscreen = async (): Promise<void> => {
-      const [current, config] = await Promise.all([tauriIsFullScreen(), loadConfig()]);
-      const next = !current;
-      await Promise.all([setFullScreen(next), saveConfig({ ...config, fullscreen: next })]);
+      const next = !(await tauriIsFullScreen());
+      await Promise.all([setFullScreen(next), saveConfig({ fullscreen: next })]);
     };
 
     const onKeyDown = (event: KeyboardEvent): void => {

@@ -8,6 +8,7 @@ import { ViewLyricsDialog } from '@/features/lyrics/components/view-lyrics';
 import { ClearCacheDialog } from '@/features/menu/components/clear-cache';
 import { ExitDialog } from '@/features/menu/components/exit';
 import { InfoDialog } from '@/features/menu/components/info';
+import { LightAnalysisSettingsDialog } from '@/features/menu/components/light-analysis-settings';
 import { Sidebar } from '@/features/menu/components/sidebar/sidebar';
 import { useDialog, type DialogMode } from '@/features/menu/hooks/use-dialog';
 import { useMenuNav } from '@/features/menu/hooks/use-menu-nav';
@@ -69,6 +70,7 @@ export const MenuLayout = () => {
       <EditLyricsDialog />
       <ViewLyricsDialog />
       <ClearCacheDialog />
+      <LightAnalysisSettingsDialog />
       <SourceDialogs mode={mode} />
       <QueuePlaybackListener />
       <Setup />

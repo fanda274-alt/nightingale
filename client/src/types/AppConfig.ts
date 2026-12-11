@@ -38,4 +38,9 @@ playback_hud_view: string | null, song_list_sort: Array<SongSort> | null,
  * Interface language preference (`system` or a BCP 47 tag such as
  * `zh-cn`). `None` follows the system language.
  */
-language: string | null, language_overrides: { [key in string]: string } | null, analyzer_setup_version: number | null, };
+language: string | null, language_overrides: { [key in string]: string } | null, analyzer_setup_version: number | null, 
+/**
+ * `true` once the user answered the notice that suggests lighter analysis
+ * settings for a CPU-only PC with little memory, either way.
+ */
+light_settings_notice_dismissed: boolean | null, };
