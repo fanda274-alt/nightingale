@@ -19,34 +19,13 @@ from unittest import mock
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+from _stubs import enter, load, stubbed  # noqa: E402
 
 import resources  # noqa: E402
 from resources import MachineInfo  # noqa: E402
 
 I3_8GB = MachineInfo(total_gb=7.7, available_gb=4.0, physical_cores=4, logical_cores=8)
-
-
-@contextmanager
-def stubbed_modules(stubs: dict, fresh: tuple = ()):
-    """Install ``stubs`` in sys.modules (and drop ``fresh`` so they re-import
-    against them); restore everything afterwards."""
-    names = set(stubs) | set(fresh)
-    saved = {name: sys.modules.get(name) for name in names}
-    try:
-        for name in fresh:
-            sys.modules.pop(name, None)
-        for name, attrs in stubs.items():
-            module = types.ModuleType(name)
-            module.__dict__.update(attrs)
-            sys.modules[name] = module
-        yield
-    finally:
-        for name, module in saved.items():
-            if module is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = module
 
 
 @contextmanager
@@ -59,12 +38,8 @@ def clean_env():
 
 class SelectProfileTest(unittest.TestCase):
     def setUp(self):
-        self._env = clean_env()
-        self._env.__enter__()
-
-    def tearDown(self):
-        self._env.__exit__(None, None, None)
-        resources.set_active_profile(None)
+        self.addCleanup(resources.set_active_profile, None)
+        enter(self, clean_env())
 
     def test_i3_8gb_cpu_with_app_defaults_is_low_tier(self):
         p = resources.select_profile(
@@ -256,15 +231,10 @@ class FakeHFModel(FakeTorchaudioModel):
 
 class ChunkedEmissionTest(unittest.TestCase):
     def setUp(self):
-        self._stubs = stubbed_modules({
-            "torch": {"cat": lambda pieces, dim: np.concatenate(pieces, axis=dim)},
-        })
-        self._stubs.__enter__()
+        # chunked_emissions imports torch when it runs, so keep the stub up.
+        enter(self, stubbed({"torch": {"cat": lambda pieces, dim: np.concatenate(pieces, axis=dim)}}))
         import chunked_emissions
         self.ce = chunked_emissions
-
-    def tearDown(self):
-        self._stubs.__exit__(None, None, None)
 
     def _audio(self, seconds):
         rng = np.random.default_rng(1)
@@ -326,16 +296,10 @@ class AlignRetryTest(unittest.TestCase):
     """whisper_compat.align_with_fallback on CPU retries with smaller windows."""
 
     def setUp(self):
-        self._stubs = stubbed_modules(
-            {"torch": {"load": lambda *a, **k: None}, "gpu": _gpu_stub()},
-            fresh=("whisper_compat",),
-        )
-        self._stubs.__enter__()
+        self.addCleanup(resources.set_active_profile, None)
+        enter(self, stubbed({"torch": {"load": lambda *a, **k: None}, "gpu": _gpu_stub()},
+                            fresh=("whisper_compat",)))
         self.wc = importlib.import_module("whisper_compat")
-
-    def tearDown(self):
-        self._stubs.__exit__(None, None, None)
-        resources.set_active_profile(None)
 
     def test_cpu_oom_retries_once_with_smaller_chunks(self):
         seen = []
@@ -367,7 +331,7 @@ class AlignRetryTest(unittest.TestCase):
             calls.update(name=name, device=device, compute_type=compute_type, threads=threads)
             return "model"
 
-        with stubbed_modules({"whisperx": {"load_model": load_model}}):
+        with stubbed({"whisperx": {"load_model": load_model}}):
             with resources.using_profile(resources.select_profile("cpu", machine=I3_8GB)):
                 self.wc.load_whisper_model("large-v3", "cpu", "int8")
         self.assertEqual(calls["threads"], 4)
@@ -378,9 +342,8 @@ class ServerRetryTest(unittest.TestCase):
     """server.process_song retries once with the minimal tier on CPU OOM."""
 
     def setUp(self):
-        self._env = clean_env()
-        self._env.__enter__()
-        self._stubs = stubbed_modules(
+        enter(self, clean_env())
+        enter(self, stubbed(
             {
                 "gpu": _gpu_stub(),
                 "whisper_compat": {
@@ -390,22 +353,15 @@ class ServerRetryTest(unittest.TestCase):
                     "set_align_backend": lambda name: None,
                     "set_progress_sink": lambda fn: None,
                 },
-                "audio": {"set_vocal_threshold_pct": lambda pct: None},
-                "pipeline": {"run_pipeline": None},
+                "pipeline": {},
             },
             fresh=("server",),
-        )
-        self._stubs.__enter__()
+        ))
         self.server = importlib.import_module("server")
         self.cmd = {
             "type": "analyze", "audio_path": "song.mp3", "cache_path": "cache", "hash": "h",
             "model": "large-v3", "beam_size": 8, "batch_size": 8, "separator": "karaoke",
         }
-
-    def tearDown(self):
-        self._stubs.__exit__(None, None, None)
-        self._env.__exit__(None, None, None)
-        sys.modules.pop("server", None)
 
     def _run(self, fake_pipeline, cmd=None):
         with mock.patch.object(self.server, "run_pipeline", fake_pipeline), \
@@ -458,7 +414,8 @@ class ServerRetryTest(unittest.TestCase):
 
 class SeparatorKwargsTest(unittest.TestCase):
     def setUp(self):
-        self._stubs = stubbed_modules(
+        self.addCleanup(resources.set_active_profile, None)
+        enter(self, stubbed(
             {
                 "torch": {"Tensor": object},
                 "soundfile": {},
@@ -466,14 +423,8 @@ class SeparatorKwargsTest(unittest.TestCase):
                 "whisper_compat": {"progress": lambda pct, msg: None},
             },
             fresh=("stems",),
-        )
-        self._stubs.__enter__()
+        ))
         self.stems = importlib.import_module("stems")
-
-    def tearDown(self):
-        self._stubs.__exit__(None, None, None)
-        sys.modules.pop("stems", None)
-        resources.set_active_profile(None)
 
     def test_low_tier_passes_overlap_and_soundfile(self):
         class Separator:
@@ -500,9 +451,7 @@ class SeparatorKwargsTest(unittest.TestCase):
 
 class KeyProfileTest(unittest.TestCase):
     def test_vectorized_profile_matches_reference_loop(self):
-        with stubbed_modules({"whisperx": {}}, fresh=("key_detect",)):
-            key_detect = importlib.import_module("key_detect")
-        sys.modules.pop("key_detect", None)
+        key_detect = load("key_detect")
 
         def reference(audio, sr=16000):
             frame, hop = 4096, 1024

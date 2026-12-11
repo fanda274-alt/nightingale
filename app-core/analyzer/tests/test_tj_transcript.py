@@ -9,44 +9,20 @@ import math
 import os
 import sys
 import tempfile
-import types
 import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+from _stubs import load  # noqa: E402
 
-
-def _noop(*_a, **_kw):
-    return None
-
-
-# Heavy modules the pipeline imports: stub them (or fill in names another
-# test's stub left as None).
-for _name, _attrs in {
-    "gpu": {"gpu_model": _noop, "hard_free_gpu": _noop, "log_vram": _noop},
-    "language": {"detect_language_multiwindow": _noop},
-    "whisper_compat": {
-        n: _noop for n in (
-            "progress", "align_device_for", "compute_type_for", "align_with_fallback",
-            "get_align_backend", "load_whisper_model",
-        )
-    },
-    "key_detect": {"detect_key": _noop},
-    "stems": {"separate_stems": _noop, "separate_stems_uvr": _noop},
-    "transcribe": {"transcribe_vocals": _noop},
-}.items():
-    _module = sys.modules.get(_name)
-    if _module is None:
-        _module = types.ModuleType(_name)
-        sys.modules[_name] = _module
-    for _attr, _value in _attrs.items():
-        if getattr(_module, _attr, None) is None:
-            setattr(_module, _attr, _value)
-
-import pipeline  # noqa: E402
 import tj_timing  # noqa: E402
-import tj_transcript as tt  # noqa: E402
+
+# pipeline and tj_transcript import the speech/GPU modules at module level:
+# give them fakes (loaded together so pipeline uses this tj_transcript).
+pipeline, tt = load("pipeline", "tj_transcript", fakes={
+    name: {} for name in ("gpu", "language", "whisper_compat", "key_detect", "stems", "transcribe")
+})
 
 LINES = [f"가사 {i}번 줄 노래" for i in range(10)]
 
