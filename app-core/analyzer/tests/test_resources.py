@@ -390,7 +390,10 @@ class ServerRetryTest(unittest.TestCase):
                     "set_align_backend": lambda name: None,
                     "set_progress_sink": lambda fn: None,
                 },
-                "audio": {"set_vocal_threshold_pct": lambda pct: None},
+                "audio": {
+                    "set_vocal_threshold_pct": lambda pct: None,
+                    "sweep_stale_temp_dirs": lambda *a, **k: None,
+                },
                 "pipeline": {"run_pipeline": None},
             },
             fresh=("server",),
