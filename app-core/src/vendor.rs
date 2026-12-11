@@ -194,6 +194,10 @@ pub fn run_vendor_setup(
     mut on_progress: impl FnMut(SetupProgress) + Send,
     mut on_data_migrated: impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
+    // The running analyzer locks files in the venv (and the vendor folder
+    // that may be cleared or moved below) on Windows; keep it stopped until
+    // setup returns.
+    let _analyzer_paused = crate::analyzer::pause_for_setup();
     let mut emit = |step: SetupStep, percent: usize, action: String| {
         on_progress(SetupProgress {
             step,
@@ -251,9 +255,7 @@ pub fn run_vendor_setup(
         crate::library_db::rebase_song_album_art_cache_paths(&old_songs_cache, new_songs_cache)?;
     }
 
-    let mut cfg = crate::config::AppConfig::load();
-    cfg.cache_paths = separate_targets;
-    cfg.save();
+    crate::config::AppConfig::update(|cfg| cfg.cache_paths = separate_targets);
 
     if !cleared_vendor {
         emit(
@@ -305,9 +307,9 @@ pub fn run_vendor_setup(
 
     mark_ready()?;
 
-    let mut cfg = crate::config::AppConfig::load();
-    cfg.analyzer_setup_version = Some(crate::config::ANALYZER_SETUP_REFRESH_VERSION);
-    cfg.save();
+    crate::config::AppConfig::update(|cfg| {
+        cfg.analyzer_setup_version = Some(crate::config::ANALYZER_SETUP_REFRESH_VERSION);
+    });
 
     emit(SetupStep::Finish, 100, "Done".to_string());
 

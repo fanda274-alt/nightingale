@@ -3,6 +3,8 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{LazyLock, Mutex, MutexGuard, Once, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -15,6 +17,7 @@ use crate::config::AppConfig;
 use crate::error::NightingaleError;
 use crate::library_db;
 use crate::library_model::{LibraryMenuFilters, SongTarget};
+use crate::process_tree::ChildTree;
 use crate::lyrics::{fetch_lrclib_lyrics, lyrics_file_language, write_lyrics_file};
 use crate::song::{Song, SongOrigin, TranscriptSource, compute_file_hash, read_transcript_meta};
 use crate::source::{remote_media_path, source_for_song};
@@ -80,6 +83,21 @@ use crate::vendor::{analyzer_dir, ffmpeg_path, python_path, silent_command};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Longest wait for a starting analyzer to report ready. Importing torch and
+/// the models on an i3 car PC, with Defender scanning each DLL on first load,
+/// took 60-120 s; a Python stuck in an import used to hold the server lock
+/// (and the whole analysis queue) forever.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(300);
+/// How often a start in progress looks for a cancel, shutdown or setup.
+const STARTUP_POLL: Duration = Duration::from_millis(250);
+
+/// Longest a request may go with only heartbeats. The analyzer's heartbeat
+/// thread keeps beating while its main thread is stuck in native code, so the
+/// socket timeout below never fires for such a hang. One step on a CPU-only
+/// PC (separation or transcription of a long song) has taken 15-25 minutes;
+/// two hours leaves a wide margin for long songs and a swapping 8 GB PC.
+const NO_PROGRESS_LIMIT: Duration = Duration::from_secs(2 * 3600);
+
 /// How long the analyzer server may sit unused before it is stopped, so an idle
 /// Python process (and its CUDA context) does not stay resident all session.
 const SERVER_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -91,6 +109,8 @@ const SERVER_EVENT_TIMEOUT: Duration = Duration::from_secs(3600);
 
 struct ServerProcess {
     child: Child,
+    /// The analyzer's ffmpeg children die with it (see `process_tree`).
+    tree: ChildTree,
     reader: BufReader<TcpStream>,
     writer: BufWriter<TcpStream>,
 }
@@ -103,9 +123,62 @@ impl Drop for ServerProcess {
         if let Ok(stream) = self.writer.get_ref().try_clone() {
             let _ = stream.shutdown(Shutdown::Both);
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        kill_child(&mut self.child, &self.tree);
     }
+}
+
+fn kill_child(child: &mut Child, tree: &ChildTree) {
+    tree.kill();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Set when the app is closing; a server still starting gives up.
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+/// Number of setup runs in progress; while any runs, no server starts (it
+/// would lock files in the venv that setup is replacing).
+static SETUP_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+fn setup_running() -> bool {
+    SETUP_RUNS.load(Ordering::SeqCst) > 0
+}
+
+/// A server start or request should stop because the app is closing or setup
+/// is about to replace the venv.
+fn analyzer_stopping() -> bool {
+    SHUTTING_DOWN.load(Ordering::SeqCst) || setup_running()
+}
+
+/// Keeps the analyzer server stopped while setup changes the venv; dropping
+/// it lets analysis start again.
+pub(crate) struct SetupPause(());
+
+impl Drop for SetupPause {
+    fn drop(&mut self) {
+        SETUP_RUNS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Stops the analyzer server before setup touches the venv: on Windows a
+/// running `python.exe` keeps its DLLs and `.pyd` files locked, so reinstalling
+/// packages failed. A request in flight is cut off (that song fails and can be
+/// analyzed again later) and no new server starts until the pause is dropped.
+/// The song finder has a venv of its own and is left alone.
+pub(crate) fn pause_for_setup() -> SetupPause {
+    SETUP_RUNS.fetch_add(1, Ordering::SeqCst);
+    let pause = SetupPause(());
+    if let Some(stream) = lock_unpoisoned(&SERVER_INTERRUPT).as_ref() {
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+    // A starting server sees `setup_running` within `STARTUP_POLL`, and a
+    // request cut off above returns, so this wait is short.
+    if let Some(pid) = lock_unpoisoned(&ANALYZER_SERVER)
+        .take()
+        .map(|server| server.child.id())
+    {
+        info!("[analyzer] Stopped server for setup (pid={pid})");
+    }
+    pause
 }
 
 static ANALYZER_SERVER: LazyLock<Mutex<Option<ServerProcess>>> = LazyLock::new(|| Mutex::new(None));
@@ -199,6 +272,46 @@ fn read_ready_handshake<R: BufRead>(reader: &mut R) -> Result<ReadyHandshake, Ni
     }
 }
 
+/// Reads the ready handshake on a thread of its own, which then goes on
+/// logging the analyzer's stdout, and waits for it at most `timeout`. Gives up
+/// early once `should_stop` says so; the caller then kills the process, which
+/// ends the reading thread.
+fn wait_for_ready_handshake<R: BufRead + Send + 'static>(
+    mut reader: R,
+    timeout: Duration,
+    should_stop: &dyn Fn() -> bool,
+) -> Result<ReadyHandshake, NightingaleError> {
+    let (sender, receiver) = sync_channel(1);
+    std::thread::spawn(move || {
+        let handshake = read_ready_handshake(&mut reader);
+        let _ = sender.send(handshake);
+        drain_lines(reader, |line| info!("[analyzer stdout] {line}"));
+    });
+    let started = Instant::now();
+    loop {
+        match receiver.recv_timeout(STARTUP_POLL) {
+            Ok(handshake) => return handshake,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(NightingaleError::Other(
+                    "Analyzer server output stopped before handshake".into(),
+                ));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        if should_stop() {
+            return Err(NightingaleError::Other(
+                "Analyzer server start was cancelled".into(),
+            ));
+        }
+        if started.elapsed() >= timeout {
+            return Err(NightingaleError::Other(format!(
+                "Analyzer server did not start within {} s",
+                timeout.as_secs()
+            )));
+        }
+    }
+}
+
 fn connect_and_authenticate(
     port: u16,
     token: &str,
@@ -247,7 +360,7 @@ fn connect_and_authenticate(
     Ok((reader, writer))
 }
 
-fn spawn_server() -> Result<ServerProcess, NightingaleError> {
+fn spawn_server(should_stop: &dyn Fn() -> bool) -> Result<ServerProcess, NightingaleError> {
     let python = python_path();
     let script = analyzer_dir().join("server.py");
     let models = models_dir();
@@ -282,29 +395,34 @@ fn spawn_server() -> Result<ServerProcess, NightingaleError> {
     let mut child = cmd
         .spawn()
         .map_err(|e| NightingaleError::Other(format!("Failed to start analyzer server: {e}")))?;
+    let tree = ChildTree::attach(&child);
     let pid = child.id();
     info!("[analyzer] Server process spawned (pid={pid})");
 
+    // Drained from the start: native libraries can fill the stderr pipe while
+    // the analyzer imports them, and a full pipe blocks it before it is ready.
+    if let Some(stderr) = child.stderr.take() {
+        drain_lines_to_log(BufReader::new(stderr), "stderr");
+    }
     let stdout = match child.stdout.take() {
         Some(s) => s,
         None => {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_child(&mut child, &tree);
             return Err(NightingaleError::Other(
                 "Failed to capture server stdout".into(),
             ));
         }
     };
-    let mut stdout_reader = BufReader::new(stdout);
 
-    let handshake = match read_ready_handshake(&mut stdout_reader) {
-        Ok(h) => h,
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(e);
-        }
-    };
+    let handshake =
+        match wait_for_ready_handshake(BufReader::new(stdout), STARTUP_TIMEOUT, should_stop) {
+            Ok(h) => h,
+            Err(e) => {
+                warn!("[analyzer] Server start failed (pid={pid}): {e}");
+                kill_child(&mut child, &tree);
+                return Err(e);
+            }
+        };
     if let Some(device) = handshake.device.as_deref() {
         info!(
             "[analyzer] Handshake ok: device={device} port={}",
@@ -317,8 +435,7 @@ fn spawn_server() -> Result<ServerProcess, NightingaleError> {
     let (reader, writer) = match connect_and_authenticate(handshake.port, &handshake.token) {
         Ok(pair) => pair,
         Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_child(&mut child, &tree);
             return Err(e);
         }
     };
@@ -326,33 +443,37 @@ fn spawn_server() -> Result<ServerProcess, NightingaleError> {
     let interrupt = match writer.get_ref().try_clone() {
         Ok(stream) => stream,
         Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_child(&mut child, &tree);
             return Err(error.into());
         }
     };
     *lock_unpoisoned(&SERVER_INTERRUPT) = Some(interrupt);
 
-    drain_lines_to_log(stdout_reader, "stdout");
-    if let Some(stderr) = child.stderr.take() {
-        drain_lines_to_log(BufReader::new(stderr), "stderr");
-    }
-
     Ok(ServerProcess {
         child,
+        tree,
         reader,
         writer,
     })
 }
 
+/// Starts the server unless one runs. `should_stop` lets a cancel interrupt a
+/// slow start; closing the app or running setup always does.
 fn ensure_server(
     guard: &mut MutexGuard<'_, Option<ServerProcess>>,
+    should_stop: &dyn Fn() -> bool,
 ) -> Result<(), NightingaleError> {
     spawn_idle_watchdog();
     if guard.is_some() {
         return Ok(());
     }
-    let server = spawn_server()?;
+    if setup_running() {
+        return Err(NightingaleError::Other(
+            "Analyzer setup is running; analyze the song again once it finishes".into(),
+        ));
+    }
+    let stop = || analyzer_stopping() || should_stop();
+    let server = spawn_server(&stop)?;
     **guard = Some(server);
     Ok(())
 }
@@ -661,6 +782,7 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
 }
 
 pub fn shutdown_server() {
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
     // Song finder downloads would otherwise finish after the app is gone and
     // be downloaded again as duplicates at the next start.
     crate::song_finder::song_finder_shutdown();
@@ -701,9 +823,7 @@ fn reanalyze_transcript_one(file_hash: &str, language: Option<String>) -> bool {
     if let Some(lang) = language
         && !lang.is_empty()
     {
-        let mut config = AppConfig::load();
-        config.set_language_override(file_hash.to_string(), lang);
-        config.save();
+        AppConfig::update(|config| config.set_language_override(file_hash.to_string(), lang));
     }
     reanalyze(file_hash, false);
     true
@@ -740,9 +860,9 @@ fn realign_one(file_hash: &str, language: Option<String>) -> bool {
     }
 
     if let Some(lang) = language.as_ref().filter(|lang| !lang.is_empty()) {
-        let mut config = AppConfig::load();
-        config.set_language_override(file_hash.to_string(), lang.clone());
-        config.save();
+        AppConfig::update(|config| {
+            config.set_language_override(file_hash.to_string(), lang.clone());
+        });
     }
 
     let cache = CacheDir::new();
@@ -1074,7 +1194,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     loop {
         let mut guard = lock_unpoisoned(&ANALYZER_SERVER);
 
-        if let Err(e) = ensure_server(&mut guard) {
+        if let Err(e) = ensure_server(&mut guard, &|| is_cancelled(initial_hash, file_hash)) {
             if !discard_cancelled_job(initial_hash, file_hash) {
                 warn!("[analyzer] Failed to start server: {e}");
                 update_queue_status(file_hash, QueuedStatus::Failed(e.to_string()));
@@ -1135,6 +1255,16 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
             }
             Ok(SongResult::Error(msg)) => {
                 update_queue_status(file_hash, QueuedStatus::Failed(msg));
+                return;
+            }
+            Ok(SongResult::Stalled(msg)) => {
+                // Not retried: a second hang would hold the queue as long
+                // again. The stuck process is killed to free its memory.
+                warn!("[analyzer] {msg}; killing the server");
+                *guard = None;
+                if !discard_cancelled_job(initial_hash, file_hash) {
+                    update_queue_status(file_hash, QueuedStatus::Failed(msg));
+                }
                 return;
             }
             Err(e) => {
@@ -1365,7 +1495,7 @@ fn run_key_pass(
     let mut retried = false;
     loop {
         let mut guard = lock_unpoisoned(&ANALYZER_SERVER);
-        ensure_server(&mut guard)?;
+        ensure_server(&mut guard, &|| false)?;
         let server = guard
             .as_mut()
             .ok_or_else(|| NightingaleError::Other("analyzer server unavailable".into()))?;
@@ -1384,6 +1514,10 @@ fn run_key_pass(
                 return Err(NightingaleError::Other("key detection failed".into()));
             }
             Ok(SongResult::Error(msg)) => {
+                return Err(NightingaleError::Other(msg));
+            }
+            Ok(SongResult::Stalled(msg)) => {
+                *guard = None;
                 return Err(NightingaleError::Other(msg));
             }
         }
@@ -1452,6 +1586,8 @@ enum SongResult {
     Cancelled,
     Oom(String),
     Error(String),
+    /// Only heartbeats for `NO_PROGRESS_LIMIT`: the analyzer is hung.
+    Stalled(String),
 }
 
 #[derive(Debug, Deserialize)]
@@ -1490,7 +1626,7 @@ fn send_and_monitor(
                 || initial_hash.is_some_and(|initial| state.cancelled.contains(initial))
         })
     };
-    monitor_events(&mut server.reader, is_cancelled, |pct| {
+    monitor_events(&mut server.reader, NO_PROGRESS_LIMIT, is_cancelled, |pct| {
         if let Some(hash) = progress_hash {
             update_queue_status(hash, QueuedStatus::Analyzing(pct as usize));
         }
@@ -1502,10 +1638,12 @@ fn send_and_monitor(
 /// connection after a cancel is the cancel, not a crash.
 fn monitor_events<R: BufRead>(
     reader: &mut R,
+    no_progress_limit: Duration,
     is_cancelled: impl Fn() -> bool,
     mut on_progress: impl FnMut(u32),
 ) -> Result<SongResult, NightingaleError> {
     let mut line_buf = String::new();
+    let mut last_progress = Instant::now();
     loop {
         if is_cancelled() {
             return Ok(SongResult::Cancelled);
@@ -1542,9 +1680,18 @@ fn monitor_events<R: BufRead>(
         match event {
             ServerEvent::Progress { pct, msg } => {
                 // An empty message is the analyzer's heartbeat during a long
-                // step: it only keeps the read timeout from firing.
-                if !msg.is_empty() {
+                // step: it only keeps the read timeout from firing, and it is
+                // sent by a thread of its own even while the step is hung.
+                if msg.is_empty() {
+                    if last_progress.elapsed() >= no_progress_limit {
+                        return Ok(SongResult::Stalled(format!(
+                            "Analyzer made no progress for {} minutes at {pct}%",
+                            no_progress_limit.as_secs() / 60
+                        )));
+                    }
+                } else {
                     info!("[analyzer] progress {pct}% {msg}");
+                    last_progress = Instant::now();
                 }
                 on_progress(pct);
             }
@@ -1610,6 +1757,7 @@ mod tests {
                  {\"type\":\"progress\",\"pct\":40,\"msg\":\"\"}\n\
                  {\"type\":\"done\",\"hash\":\"h\"}\n",
             ),
+            NO_PROGRESS_LIMIT,
             || false,
             |pct| seen.push(pct),
         );
@@ -1623,6 +1771,7 @@ mod tests {
             &mut events(
                 "{\"type\":\"error\",\"kind\":\"oom\",\"msg\":\"메모리가 부족해 이 곡을 분석하지 못했습니다\\n\\nTraceback\"}\n",
             ),
+            NO_PROGRESS_LIMIT,
             || false,
             |_| {},
         );
@@ -1640,7 +1789,7 @@ mod tests {
             calls.set(calls.get() + 1);
             calls.get() > 1
         };
-        let result = monitor_events(&mut events(""), cancelled_after_first_check, |_| {});
+        let result = monitor_events(&mut events(""), NO_PROGRESS_LIMIT, cancelled_after_first_check, |_| {});
         assert!(matches!(result, Ok(SongResult::Cancelled)));
     }
 
@@ -1661,6 +1810,7 @@ mod tests {
         };
         let result = monitor_events(
             &mut BufReader::new(BrokenSocket),
+            NO_PROGRESS_LIMIT,
             cancelled_after_first_check,
             |_| {},
         );
@@ -1669,9 +1819,9 @@ mod tests {
 
     #[test]
     fn closed_connection_without_cancel_is_an_error() {
-        let result = monitor_events(&mut events(""), || false, |_| {});
+        let result = monitor_events(&mut events(""), NO_PROGRESS_LIMIT, || false, |_| {});
         assert!(result.is_err());
-        let result = monitor_events(&mut BufReader::new(BrokenSocket), || false, |_| {});
+        let result = monitor_events(&mut BufReader::new(BrokenSocket), NO_PROGRESS_LIMIT, || false, |_| {});
         assert!(result.is_err());
     }
 
@@ -1700,5 +1850,62 @@ mod tests {
         let held = mutex.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(try_lock_unpoisoned(&mutex).is_none());
         drop(held);
+    }
+
+    #[test]
+    fn heartbeats_without_progress_past_the_limit_are_a_hang() {
+        let heartbeats = "{\"type\":\"progress\",\"pct\":15,\"msg\":\"Separating\"}\n\
+                          {\"type\":\"progress\",\"pct\":15,\"msg\":\"\"}\n\
+                          {\"type\":\"done\"}\n";
+        let result = monitor_events(&mut events(heartbeats), Duration::ZERO, || false, |_| {});
+        match result {
+            Ok(SongResult::Stalled(msg)) => assert!(msg.contains("15%")),
+            _ => panic!("a hang behind heartbeats was not detected"),
+        }
+
+        // Real progress resets the clock, so only heartbeats can time out.
+        let progress = "{\"type\":\"progress\",\"pct\":15,\"msg\":\"Separating\"}\n\
+                        {\"type\":\"progress\",\"pct\":45,\"msg\":\"Saving\"}\n\
+                        {\"type\":\"done\"}\n";
+        let result = monitor_events(&mut events(progress), Duration::ZERO, || false, |_| {});
+        assert!(matches!(result, Ok(SongResult::Done)));
+    }
+
+    const READY: &str = "{\"event\":\"ready\",\"port\":4242,\"token\":\"t\"}\n";
+
+    #[test]
+    fn handshake_arrives_through_the_waiting_reader() {
+        let reader = Cursor::new(format!("loading torch\n{READY}late log\n").into_bytes());
+        let handshake = wait_for_ready_handshake(reader, Duration::from_secs(5), &|| false);
+        assert_eq!(handshake.ok().map(|h| h.port), Some(4242));
+    }
+
+    #[test]
+    fn hung_analyzer_start_times_out() {
+        // The write end stays open and silent, like a Python stuck in import.
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        let started = Instant::now();
+        let result =
+            wait_for_ready_handshake(BufReader::new(reader), Duration::from_millis(300), &|| false);
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(writer);
+    }
+
+    #[test]
+    fn cancel_interrupts_a_slow_start() {
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        let started = Instant::now();
+        let result =
+            wait_for_ready_handshake(BufReader::new(reader), Duration::from_secs(300), &|| true);
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(writer);
+    }
+
+    #[test]
+    fn analyzer_exiting_before_ready_is_an_error() {
+        let result = wait_for_ready_handshake(Cursor::new(b"Traceback\n".to_vec()), Duration::from_secs(5), &|| false);
+        assert!(result.is_err());
     }
 }

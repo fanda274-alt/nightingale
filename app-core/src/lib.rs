@@ -14,6 +14,7 @@ pub mod nge_format;
 mod playback;
 mod playback_queue;
 mod playback_session;
+mod process_tree;
 mod profile;
 mod remote_control;
 mod scanner;
@@ -119,15 +120,16 @@ fn sync_library_meta(config: &AppConfig) -> Result<(), String> {
 
 pub fn replace_library_sources(sources: Vec<LibrarySource>) -> Result<AppConfig, String> {
     library_db::bump_scan_generation();
-    let mut config = AppConfig::load();
-    let previous: Vec<String> = config
-        .library_sources
-        .iter()
-        .map(|entry| entry.id.clone())
-        .collect();
-    config.replace_sources(sources);
-    config.last_folder = None;
-    config.save();
+    let (config, previous) = AppConfig::update(|config| {
+        let previous: Vec<String> = config
+            .library_sources
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect();
+        config.replace_sources(sources);
+        config.last_folder = None;
+        previous
+    });
 
     for id in previous {
         if config.source_by_id(&id).is_none() {
@@ -143,15 +145,16 @@ pub fn replace_library_sources(sources: Vec<LibrarySource>) -> Result<AppConfig,
 }
 
 pub fn set_library_source(source: LibrarySource) -> Result<AppConfig, String> {
-    let mut config = AppConfig::load();
-    let previous = config
-        .library_sources
-        .iter()
-        .find(|entry| entry.source.kind() == source.kind())
-        .map(|entry| entry.id.clone());
-    let entry = config.upsert_source(source);
-    config.last_folder = None;
-    config.save();
+    let (config, (previous, entry)) = AppConfig::update(|config| {
+        let previous = config
+            .library_sources
+            .iter()
+            .find(|entry| entry.source.kind() == source.kind())
+            .map(|entry| entry.id.clone());
+        let entry = config.upsert_source(source);
+        config.last_folder = None;
+        (previous, entry)
+    });
 
     if let Some(previous) = previous
         && previous != entry.id
@@ -169,11 +172,13 @@ pub fn set_library_source(source: LibrarySource) -> Result<AppConfig, String> {
 
 pub fn remove_library_source(id: &str) -> Result<AppConfig, String> {
     library_db::bump_scan_generation();
-    let mut config = AppConfig::load();
-    if !config.remove_source(id) {
-        return Err("library source not found".to_string());
-    }
-    config.save();
+    let (config, ()) = AppConfig::try_update(|config| {
+        if config.remove_source(id) {
+            Ok(())
+        } else {
+            Err("library source not found".to_string())
+        }
+    })?;
     library_db::delete_songs_for_source(id).map_err(|error| error.to_string())?;
     library_db::delete_playlists_for_source(id).map_err(|error| error.to_string())?;
     library_db::analysis_queue_prune_orphans().map_err(|error| error.to_string())?;
@@ -183,11 +188,11 @@ pub fn remove_library_source(id: &str) -> Result<AppConfig, String> {
 
 pub fn clear_library_sources() -> Result<AppConfig, String> {
     library_db::bump_scan_generation();
-    let mut config = AppConfig::load();
-    config.library_sources.clear();
-    config.library_source = None;
-    config.last_folder = None;
-    config.save();
+    let (config, ()) = AppConfig::update(|config| {
+        config.library_sources.clear();
+        config.library_source = None;
+        config.last_folder = None;
+    });
     library_db::replace_all_songs_sorted(&[]).map_err(|error| error.to_string())?;
     library_db::analysis_queue_clear().map_err(|error| error.to_string())?;
     library_db::clear_playlists().map_err(|error| error.to_string())?;
@@ -202,9 +207,12 @@ pub fn startup() -> Result<(), String> {
 
     let mut config = AppConfig::load();
     if config.analysis_settings_unset() && !vendor::has_gpu_acceleration() {
-        config.fill_light_analysis_defaults();
-        tracing::info!("No GPU found: using light analysis settings");
-        config.save();
+        (config, ()) = AppConfig::update(|config| {
+            if config.analysis_settings_unset() {
+                config.fill_light_analysis_defaults();
+                tracing::info!("No GPU found: using light analysis settings");
+            }
+        });
     }
 
     if let Err(e) = library_db::backfill_source_ids(&config.library_sources) {
@@ -212,6 +220,14 @@ pub fn startup() -> Result<(), String> {
     }
 
     let cache = CacheDir::new();
+
+    let cache_path = cache.path.clone();
+    std::thread::spawn(move || {
+        let removed = cache::sweep_stale_partial_files(&cache_path, cache::STALE_PARTIAL_AGE);
+        if removed > 0 {
+            tracing::info!("Removed {removed} partial file(s) left by interrupted writes");
+        }
+    });
 
     if let Err(e) = library_db::rewrite_legacy_jellyfin_paths(&cache.path) {
         tracing::warn!("Failed to migrate legacy Jellyfin paths: {e}");

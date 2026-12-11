@@ -220,6 +220,48 @@ pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()
     file.sync_all()
 }
 
+/// Partial files older than this are left over from a write that was cut off.
+pub(crate) const STALE_PARTIAL_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Removes `.part` / `.tmp` files older than `max_age` under the songs cache
+/// `dir` (down to remote sources' download folders). They are what a write
+/// cut off by a power cut or a kill leaves: the analyzer's MP3/JSON output,
+/// `write_file_atomic`, remote downloads. Nothing removed them unless the same
+/// song was analyzed again, so each could hold tens of megabytes for good.
+/// Only these suffixes, only regular files, no symlinks followed. Returns how
+/// many were removed.
+pub(crate) fn sweep_stale_partial_files(dir: &Path, max_age: std::time::Duration) -> usize {
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    for entry in WalkDir::new(dir)
+        .min_depth(1)
+        .max_depth(3)
+        .follow_links(false)
+        .into_iter()
+        .flatten()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if !(name.ends_with(".part") || name.ends_with(".tmp")) {
+            continue;
+        }
+        let old_enough = entry
+            .metadata()
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= max_age);
+        if old_enough && std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 fn stem_suffix<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
     name.strip_prefix(prefix)
         .and_then(|tail| tail.strip_suffix(".mp3"))
@@ -261,11 +303,21 @@ pub(crate) fn sanitize_key(key: &str) -> String {
     }
 }
 
+/// Slowest and fastest tempo the player offers (the song details buttons stop
+/// at these).
+const MIN_TEMPO: f64 = 0.5;
+const MAX_TEMPO: f64 = 2.0;
+
+/// Rounds a tempo to the 0.1 steps the variants are named by, inside the
+/// player's range. A tiny value such as 0.04 used to round to 0.0, and the
+/// transcript timings were then divided by zero; a value from an old client or
+/// a hand-edited request beyond 2.0 asked rubberband for a variant the UI
+/// never offers.
 pub(crate) fn normalize_tempo(tempo: f64) -> f64 {
     if !tempo.is_finite() || tempo <= 0.0 {
         1.0
     } else {
-        (tempo * 10.0).round() / 10.0
+        ((tempo * 10.0).round() / 10.0).clamp(MIN_TEMPO, MAX_TEMPO)
     }
 }
 
@@ -689,9 +741,7 @@ pub fn change_app_data_path(new_path: PathBuf) -> Result<PathBuf, String> {
         if !same_path(&new_root, &default_root) {
             crate::library_db::rebase_song_album_art_paths(&default_root, &new_root)?;
         }
-        let mut cfg = crate::config::AppConfig::load();
-        cfg.data_path = Some(new_root.clone());
-        cfg.save();
+        crate::config::AppConfig::update(|cfg| cfg.data_path = Some(new_root.clone()));
         crate::library_db::reconnect_library_at_root(&new_root)?;
         return Ok(new_root);
     }
@@ -707,9 +757,7 @@ pub fn change_app_data_path(new_path: PathBuf) -> Result<PathBuf, String> {
     crate::library_db::rebase_song_album_art_paths(&old_root, &new_root)?;
     crate::library_db::reconnect_library_at_root(&new_root)?;
 
-    let mut cfg = crate::config::AppConfig::load();
-    cfg.data_path = Some(new_root.clone());
-    cfg.save();
+    crate::config::AppConfig::update(|cfg| cfg.data_path = Some(new_root.clone()));
     cleanup_migrated_source_entries(&old_root, &migrated);
 
     Ok(new_root)
@@ -717,7 +765,51 @@ pub fn change_app_data_path(new_path: PathBuf) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::write_file_atomic;
+    use std::time::{Duration, SystemTime};
+
+    use super::{format_tempo, normalize_tempo, sweep_stale_partial_files, write_file_atomic};
+
+    #[test]
+    fn stale_partial_files_are_swept_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("ng-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sources = dir.join("sources").join("jellyfin");
+        std::fs::create_dir_all(&sources).expect("dirs");
+        let two_hours_ago = SystemTime::now() - Duration::from_secs(7200);
+        let make = |path: std::path::PathBuf, old: bool| {
+            let file = std::fs::File::create(&path).expect("create");
+            if old {
+                file.set_modified(two_hours_ago).expect("set mtime");
+            }
+            path
+        };
+        let old_mp3 = make(dir.join("h_instrumental.mp3.part"), true);
+        let old_json = make(dir.join("h_transcript.json.1234abcd.tmp"), true);
+        let old_download = make(sources.join("h.part"), true);
+        let writing_now = make(dir.join("g_vocals.mp3.part"), false);
+        let finished = make(dir.join("h_instrumental.mp3"), true);
+
+        assert_eq!(sweep_stale_partial_files(&dir, Duration::from_secs(3600)), 3);
+        assert!(!old_mp3.exists() && !old_json.exists() && !old_download.exists());
+        assert!(writing_now.exists(), "a write in progress is kept");
+        assert!(finished.exists(), "finished files are kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tempo_never_rounds_to_zero_and_stays_in_the_players_range() {
+        assert_eq!(normalize_tempo(0.04), 0.5);
+        assert_eq!(normalize_tempo(0.3), 0.5);
+        assert_eq!(normalize_tempo(0.5), 0.5);
+        assert_eq!(normalize_tempo(1.26), 1.3);
+        assert_eq!(normalize_tempo(2.0), 2.0);
+        assert_eq!(normalize_tempo(3.7), 2.0);
+        assert_eq!(normalize_tempo(0.0), 1.0);
+        assert_eq!(normalize_tempo(-1.0), 1.0);
+        assert_eq!(normalize_tempo(f64::NAN), 1.0);
+        assert_eq!(normalize_tempo(f64::INFINITY), 1.0);
+        assert_eq!(format_tempo(0.04), "0.5");
+    }
 
     #[test]
     fn atomic_write_replaces_the_file_and_leaves_no_temporary() {

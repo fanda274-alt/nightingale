@@ -26,6 +26,16 @@ zip = { version = "4", default-features = false }
 unicode-normalization = "0.1"
 qrcode = { version = "0.14", default-features = false }
 
+# Already in the build through dirs/walkdir; the job object in
+# process_tree.rs needs these features.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [build-dependencies]
 dotenvy = "0.15"
 
