@@ -1055,6 +1055,9 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         }
     };
     let mut retried = false;
+    // The readable out-of-memory text of a first attempt, shown instead of
+    // "Server crashed" when the retry then dies without a message.
+    let mut oom_message: Option<String> = None;
 
     loop {
         let mut guard = lock_unpoisoned(&ANALYZER_SERVER);
@@ -1112,6 +1115,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     info!("[analyzer] Respawning server and retrying with clean GPU");
                     json_str = with_memory_retry(&mut cmd_json, json_str);
                     update_queue_status(file_hash, QueuedStatus::Analyzing(0));
+                    oom_message = Some(msg);
                     continue;
                 }
                 update_queue_status(file_hash, QueuedStatus::Failed(msg));
@@ -1139,10 +1143,8 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     update_queue_status(file_hash, QueuedStatus::Analyzing(0));
                     continue;
                 }
-                update_queue_status(
-                    file_hash,
-                    QueuedStatus::Failed(format!("Server crashed: {e}")),
-                );
+                let failure = oom_message.unwrap_or_else(|| format!("Server crashed: {e}"));
+                update_queue_status(file_hash, QueuedStatus::Failed(failure));
                 return;
             }
         }
