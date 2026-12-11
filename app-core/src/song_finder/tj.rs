@@ -233,6 +233,7 @@ mod tests {
             &self,
             _query: &str,
             _mode: DownloadMode,
+            _song_length: Option<f64>,
         ) -> Result<Vec<SongFinderCandidate>, JobError> {
             Err(JobError::new("search_failed", "not in this test"))
         }

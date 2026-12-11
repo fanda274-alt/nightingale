@@ -5,6 +5,7 @@ mod dedupe;
 mod env;
 mod library;
 mod runner;
+mod song_length;
 mod store;
 mod tj;
 mod types;
@@ -173,7 +174,8 @@ pub fn song_finder_search(query: &str, mode: DownloadMode) -> SearchResponse {
     if query.is_empty() {
         return failed(JobError::new("no_results", ""));
     }
-    match search_for_mode(&PythonRunner, query, mode) {
+    let song_length = || song_length::typed_song_length(query);
+    match search_for_mode(&PythonRunner, query, mode, &song_length) {
         Ok((mut candidates, ranked_for)) if !candidates.is_empty() => {
             let downloaded_ids = lock_store().downloaded_ids.clone();
             mark_already_have(

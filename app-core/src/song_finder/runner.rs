@@ -26,8 +26,14 @@ pub(crate) struct DownloadedFile {
 }
 
 pub(crate) trait FinderRunner: Send + Sync {
-    fn search(&self, query: &str, mode: DownloadMode)
-    -> Result<Vec<SongFinderCandidate>, JobError>;
+    /// `song_length` is the song's real length in seconds when known; audio
+    /// results of that length are preferred.
+    fn search(
+        &self,
+        query: &str,
+        mode: DownloadMode,
+        song_length: Option<f64>,
+    ) -> Result<Vec<SongFinderCandidate>, JobError>;
     fn download(
         &self,
         url: &str,
@@ -73,13 +79,20 @@ fn matched_words(candidate: &SongFinderCandidate, words: &[String]) -> usize {
 /// Searches for `mode`. In video mode real music videos that match the query
 /// as well as the best result come first, and when there is none the song is
 /// searched again for audio. Returns the results and the mode they were
-/// ranked for.
+/// ranked for. `song_length` is asked only before an audio search, the only
+/// one that ranks by length.
 pub(crate) fn search_for_mode(
     runner: &dyn FinderRunner,
     query: &str,
     mode: DownloadMode,
+    song_length: &dyn Fn() -> Option<f64>,
 ) -> Result<(Vec<SongFinderCandidate>, DownloadMode), JobError> {
-    let mut candidates = runner.search(query, mode)?;
+    let length = if mode == DownloadMode::Audio {
+        song_length()
+    } else {
+        None
+    };
+    let mut candidates = runner.search(query, mode, length)?;
     if mode != DownloadMode::Video {
         return Ok((candidates, mode));
     }
@@ -101,7 +114,7 @@ pub(crate) fn search_for_mode(
         return Ok((candidates, mode));
     }
     Ok((
-        runner.search(query, DownloadMode::Audio)?,
+        runner.search(query, DownloadMode::Audio, song_length())?,
         DownloadMode::Audio,
     ))
 }
@@ -538,17 +551,27 @@ fn unexpected(event: RunnerEvent, failure_code: &str) -> JobError {
     }
 }
 
+/// Arguments of a `search` run; `--duration` only with a known length.
+fn search_args(query: &str, mode: DownloadMode, song_length: Option<f64>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "search".into(),
+        option("--query", query),
+        option("--mode", mode_arg(mode)),
+    ];
+    if let Some(length) = song_length.filter(|secs| secs.is_finite() && *secs > 0.0) {
+        args.push(option("--duration", format!("{length:.1}")));
+    }
+    args
+}
+
 impl FinderRunner for PythonRunner {
     fn search(
         &self,
         query: &str,
         mode: DownloadMode,
+        song_length: Option<f64>,
     ) -> Result<Vec<SongFinderCandidate>, JobError> {
-        let args: Vec<OsString> = vec![
-            "search".into(),
-            option("--query", query),
-            option("--mode", mode_arg(mode)),
-        ];
+        let args = search_args(query, mode, song_length);
         let limits = RunLimits {
             deadline: Some(SEARCH_DEADLINE),
             ..RunLimits::default()
@@ -798,5 +821,170 @@ mod tests {
         )
         .expect("error event");
         assert!(matches!(event, RunnerEvent::Error(error) if error.code == "tj_not_found"));
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use std::cell::Cell;
+    use std::ffi::OsString;
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    use super::{DownloadedFile, FinderRunner, search_args, search_for_mode};
+    use crate::song_finder::types::{DownloadMode, JobError, SongFinderCandidate};
+
+    fn candidate(id: &str, title: &str, notes: &[&str]) -> SongFinderCandidate {
+        SongFinderCandidate {
+            id: id.to_string(),
+            url: String::new(),
+            title: title.to_string(),
+            channel: String::new(),
+            duration: Some(233.0),
+            views: None,
+            score: 0.0,
+            notes: notes.iter().map(ToString::to_string).collect(),
+            artist: String::new(),
+            song_title: String::new(),
+            already_have: false,
+        }
+    }
+
+    /// Records each search's mode and length; video searches find `videos`.
+    struct RecordingRunner {
+        videos: Vec<SongFinderCandidate>,
+        searches: Mutex<Vec<(DownloadMode, Option<f64>)>>,
+    }
+
+    impl FinderRunner for RecordingRunner {
+        fn search(
+            &self,
+            query: &str,
+            mode: DownloadMode,
+            song_length: Option<f64>,
+        ) -> Result<Vec<SongFinderCandidate>, JobError> {
+            self.searches
+                .lock()
+                .expect("searches lock")
+                .push((mode, song_length));
+            Ok(match mode {
+                DownloadMode::Video => self.videos.clone(),
+                _ => vec![candidate("audio", query, &["official_audio"])],
+            })
+        }
+
+        fn download(
+            &self,
+            _url: &str,
+            _mode: DownloadMode,
+            _folder: &Path,
+            _on_progress: &mut dyn FnMut(Option<f32>),
+        ) -> Result<DownloadedFile, JobError> {
+            Err(JobError::new("download_failed", "not in this test"))
+        }
+
+        fn recognize(&self, _pcm16k_le: &[u8]) -> Result<String, JobError> {
+            Err(JobError::new("voice_failed", "not in this test"))
+        }
+    }
+
+    fn strings(args: &[OsString]) -> Vec<String> {
+        args.iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn duration_is_passed_only_when_known() {
+        assert_eq!(
+            strings(&search_args(
+                "아이유 좋은 날",
+                DownloadMode::Audio,
+                Some(233.04)
+            )),
+            [
+                "search",
+                "--query=아이유 좋은 날",
+                "--mode=audio",
+                "--duration=233.0"
+            ]
+        );
+        assert_eq!(
+            strings(&search_args("아이유 좋은 날", DownloadMode::Audio, None)),
+            ["search", "--query=아이유 좋은 날", "--mode=audio"]
+        );
+        for odd in [0.0, -3.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                !strings(&search_args("q", DownloadMode::Audio, Some(odd)))
+                    .iter()
+                    .any(|arg| arg.starts_with("--duration")),
+                "{odd}"
+            );
+        }
+    }
+
+    #[test]
+    fn audio_search_asks_for_the_length() {
+        let runner = RecordingRunner {
+            videos: Vec::new(),
+            searches: Mutex::new(Vec::new()),
+        };
+        let (found, mode) = search_for_mode(
+            &runner,
+            "아이유 좋은 날",
+            DownloadMode::Audio,
+            &|| Some(233.0),
+        )
+        .expect("search");
+        assert_eq!(mode, DownloadMode::Audio);
+        assert_eq!(found[0].id, "audio");
+        assert_eq!(
+            *runner.searches.lock().expect("searches lock"),
+            [(DownloadMode::Audio, Some(233.0))]
+        );
+    }
+
+    #[test]
+    fn video_and_karaoke_searches_do_not_wait_for_the_length() {
+        let asked = Cell::new(0);
+        let length = || {
+            asked.set(asked.get() + 1);
+            Some(233.0)
+        };
+        let runner = RecordingRunner {
+            videos: vec![candidate("mv", "아이유 좋은 날 MV", &["music_video"])],
+            searches: Mutex::new(Vec::new()),
+        };
+        search_for_mode(&runner, "아이유 좋은 날", DownloadMode::Video, &length).expect("video");
+        search_for_mode(&runner, "아이유 좋은 날", DownloadMode::Karaoke, &length)
+            .expect("karaoke");
+        assert_eq!(asked.get(), 0);
+        assert_eq!(
+            *runner.searches.lock().expect("searches lock"),
+            [(DownloadMode::Video, None), (DownloadMode::Karaoke, None)]
+        );
+    }
+
+    #[test]
+    fn video_search_without_a_music_video_falls_back_to_audio_with_the_length() {
+        let runner = RecordingRunner {
+            videos: vec![candidate("live", "아이유 좋은 날 live", &["live"])],
+            searches: Mutex::new(Vec::new()),
+        };
+        let (_, mode) = search_for_mode(
+            &runner,
+            "아이유 좋은 날",
+            DownloadMode::Video,
+            &|| Some(233.0),
+        )
+        .expect("search");
+        assert_eq!(mode, DownloadMode::Audio);
+        assert_eq!(
+            *runner.searches.lock().expect("searches lock"),
+            [
+                (DownloadMode::Video, None),
+                (DownloadMode::Audio, Some(233.0))
+            ]
+        );
     }
 }

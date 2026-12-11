@@ -404,6 +404,91 @@ pub(crate) fn search_plan(query: &SongQuery) -> Vec<Vec<(&'static str, String)>>
     plan
 }
 
+/// Share of a typed search that a result's title and artist must cover for
+/// its length to count as this song's: "아이유 좋은 날" is covered by "좋은 날"
+/// by "아이유", but "아이유 좋은 날 official audio" is left to the results'
+/// own lengths.
+const TYPED_QUERY_COVERAGE: f64 = 0.7;
+/// Lengths of the same song on LRCLIB that are this close are one length.
+const SAME_SONG_LENGTH_SECS: f64 = 2.0;
+
+/// How much of the typed search (`query_key`, already [`normalize_key`]ed)
+/// one title and artist cover, both found in it without overlapping, or
+/// `None` when either is missing.
+fn typed_coverage(query_key: &str, title: &str, artist: &str) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    for title in name_variants(title).iter().map(|n| normalize_key(n)) {
+        if title.chars().count() < 2 {
+            continue;
+        }
+        let Some(at) = query_key.find(&title) else {
+            continue;
+        };
+        let rest = format!("{}{}", &query_key[..at], &query_key[at + title.len()..]);
+        for artist in artist_variants(artist).iter().map(|n| normalize_key(n)) {
+            if artist.chars().count() < 2 || is_unknown_artist(&artist) || !rest.contains(&artist) {
+                continue;
+            }
+            let covered = (title.chars().count() + artist.chars().count()) as f64
+                / query_key.chars().count() as f64;
+            best = Some(best.map_or(covered, |b: f64| b.max(covered)));
+        }
+    }
+    best
+}
+
+/// The song's length for a search the user typed ("아이유 좋은 날"), from
+/// LRCLIB results as (track, artist, length in seconds), or `None` unless one
+/// length is clearly the song's: only results whose title and artist are both
+/// in the search and cover most of it count, and their lengths must agree
+/// (LRCLIB often lists the same recording a few times) or one length must
+/// have at least twice the entries of any other. The song finder only uses
+/// it to choose between the lengths its YouTube results have.
+pub(crate) fn typed_song_length<'a>(
+    query: &str,
+    results: impl IntoIterator<Item = (&'a str, &'a str, f64)>,
+) -> Option<f64> {
+    let query_key = normalize_key(query);
+    if query_key.is_empty() {
+        return None;
+    }
+    let mut lengths: Vec<f64> = results
+        .into_iter()
+        .filter(|&(_, _, secs)| secs.is_finite() && secs > 0.0)
+        .filter(|&(title, artist, _)| {
+            typed_coverage(&query_key, title, artist).is_some_and(|c| c >= TYPED_QUERY_COVERAGE)
+        })
+        .map(|(_, _, secs)| secs)
+        .collect();
+    if lengths.is_empty() {
+        return None;
+    }
+    lengths.sort_by(f64::total_cmp);
+    let near = |secs: f64| {
+        lengths
+            .iter()
+            .filter(|&&other| (other - secs).abs() <= SAME_SONG_LENGTH_SECS)
+            .count()
+    };
+    let counts: Vec<usize> = lengths.iter().map(|&secs| near(secs)).collect();
+    let most = counts.iter().copied().max()?;
+    let top: Vec<f64> = lengths
+        .iter()
+        .zip(&counts)
+        .filter(|&(_, &count)| count == most)
+        .map(|(&secs, _)| secs)
+        .collect();
+    let length = top[(top.len() - 1) / 2];
+    let rival = lengths
+        .iter()
+        .zip(&counts)
+        .filter(|&(&secs, _)| (secs - length).abs() > 2.0 * SAME_SONG_LENGTH_SECS)
+        .map(|(_, &count)| count)
+        .max()
+        .unwrap_or(0);
+    (rival == 0 || most >= 2 * rival).then(|| (length * 10.0).round() / 10.0)
+}
+
 /// Whether LRCLIB's line timings can be trusted for this file: only when the
 /// entry is as long as the file.
 pub(crate) fn windows_fit(found_duration_secs: f64, song_duration_secs: f64) -> bool {
@@ -445,7 +530,8 @@ pub(crate) fn script_language<S: AsRef<str>>(lines: &[S]) -> Option<&'static str
 mod tests {
     use super::{
         Found, GOOD_ENOUGH, MAX_SEARCHES, SongQuery, artist_variants, auto_pick_ok, clean_name,
-        name_variants, normalize_key, score, script_language, search_plan, windows_fit,
+        name_variants, normalize_key, score, script_language, search_plan, typed_song_length,
+        windows_fit,
     };
 
     fn found<'a>(track: &'a str, artist: &'a str, duration_secs: f64) -> Found<'a> {
@@ -620,6 +706,55 @@ mod tests {
         );
         assert_eq!(script_language(&["Hello darkness my old friend"]), None);
         assert_eq!(script_language::<&str>(&[]), None);
+    }
+
+    #[test]
+    fn typed_search_takes_the_length_of_its_song() {
+        let results = [
+            ("좋은 날", "IU (아이유)", 233.0),
+            ("좋은 날", "아이유", 234.0),
+            ("좋은 날 (Live)", "Someone", 260.0),
+            ("Good Day", "Other Band", 199.0),
+        ];
+        assert_eq!(typed_song_length("아이유 좋은 날", results), Some(233.0));
+        assert_eq!(typed_song_length("좋은날 IU", results), Some(233.0));
+    }
+
+    #[test]
+    fn typed_search_needs_title_and_artist() {
+        let results = [("좋은 날", "IU", 233.0)];
+        // The title alone could be any song called "좋은 날".
+        assert_eq!(typed_song_length("좋은 날", results), None);
+        // Most of the search is something else.
+        assert_eq!(
+            typed_song_length("IU 좋은 날 3단 고음 콘서트 라이브", results),
+            None
+        );
+        assert_eq!(typed_song_length("", results), None);
+        assert_eq!(
+            typed_song_length("IU 좋은 날", [("좋은 날", "IU", 0.0)]),
+            None
+        );
+    }
+
+    #[test]
+    fn typed_search_length_must_be_clear() {
+        let tie = [("Butter", "BTS", 164.0), ("Butter", "BTS", 182.0)];
+        assert_eq!(typed_song_length("BTS Butter", tie), None);
+        let clear = [
+            ("Butter", "BTS", 164.0),
+            ("Butter", "BTS", 165.0),
+            ("Butter (Hotter Remix)", "BTS", 182.0),
+        ];
+        assert_eq!(typed_song_length("BTS Butter", clear), Some(164.0));
+        let close = [
+            ("Butter", "BTS", 164.0),
+            ("Butter", "BTS", 165.0),
+            ("Butter", "BTS", 182.0),
+            ("Butter", "BTS", 183.0),
+            ("Butter", "BTS", 184.0),
+        ];
+        assert_eq!(typed_song_length("BTS Butter", close), None);
     }
 
     #[test]
