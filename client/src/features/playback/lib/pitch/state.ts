@@ -2,6 +2,7 @@ import {
   PITCH_BUFFER_SIZE,
   PITCH_WINDOW_SAMPLES,
   PUSH_INTERVAL_SEC,
+  SEEK_JUMP_SEC,
   SEMITONE_TOLERANCE,
   SMOOTHING,
 } from './constants';
@@ -201,7 +202,11 @@ export class PitchScoring {
       this.rewind(currentTime);
     }
 
-    const dt = Math.min(0.1, Math.max(0, currentTime - this.lastTime));
+    // Each tick is credited the time since the last one, however slow the
+    // frames come (an integrated GPU under load), so scores stay comparable;
+    // only a jump too large for a frame gap is a seek and earns nothing.
+    const step = Math.max(0, currentTime - this.lastTime);
+    const dt = step > SEEK_JUMP_SEC ? 0 : step;
     this.lastTime = currentTime;
     if (refPitch !== null && userPitch !== null && dt > 0) {
       const earned = similarity * dt;

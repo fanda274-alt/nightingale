@@ -177,3 +177,37 @@ export class AudioClock {
     this.running = null;
   }
 }
+
+/** Least time between two subscriber notifications of the rAF tick. */
+export const NOTIFY_INTERVAL_MS = 33;
+
+type TickedClock = Pick<AudioClock, 'isRunning' | 'isDraining'>;
+
+/**
+ * Which rAF ticks read the clock and notify subscribers: throttled while it
+ * runs or drains, plus one last delivery of the drained position. That last
+ * one is owed from the tick that saw the clock moving, not from `isDraining()`
+ * alone, because anyone reading `audibleTime` (`getCurrentTime`) can carry the
+ * clock to its stop between two ticks.
+ */
+export class TickGate {
+  private lastNotifyMs = Number.NEGATIVE_INFINITY;
+  private finalOwed = false;
+
+  /** Whether this tick reads the clock at all. */
+  wants(clock: TickedClock): boolean {
+    return this.finalOwed || clock.isRunning() || clock.isDraining();
+  }
+
+  /** After reading the clock this tick: whether to notify subscribers. */
+  deliver(clock: TickedClock, nowMs: number): boolean {
+    const drained = !clock.isRunning() && !clock.isDraining();
+    this.finalOwed = !drained;
+    // Always deliver the last drained position, whatever the throttle says.
+    if (drained || nowMs - this.lastNotifyMs >= NOTIFY_INTERVAL_MS) {
+      this.lastNotifyMs = nowMs;
+      return true;
+    }
+    return false;
+  }
+}

@@ -7,6 +7,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 
 import { saveConfig } from '@/bridge/config';
+import { optimisticConfig } from '@/features/playback/lib/optimistic-config';
 import { useLatestRef } from '@/shared/hooks/use-latest-ref';
 import { CONFIG } from '@/shared/query-keys';
 import type { AppConfig } from '@/types/AppConfig';
@@ -17,12 +18,17 @@ export function usePlaybackConfigPersist(config: AppConfig | null) {
 
   const persistConfig = useCallback(
     (patch: Partial<AppConfig>) => {
-      const current = configRef.current;
-      if (!current) {
+      // The cache, not the rendered config: a second call in the same handler
+      // must build on the first one's change, not undo it until the save returns.
+      const next = optimisticConfig(
+        queryClient.getQueryData<AppConfig>(CONFIG),
+        configRef.current,
+        patch,
+      );
+      if (!next) {
         return;
       }
 
-      const next = { ...current, ...patch };
       queryClient.setQueryData(CONFIG, next);
       void saveConfig(patch).then((savedConfig) => queryClient.setQueryData(CONFIG, savedConfig));
     },
