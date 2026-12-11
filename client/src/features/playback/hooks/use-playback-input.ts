@@ -11,8 +11,10 @@ import {
   usePlaybackTransportActions,
   usePlaybackTransportState,
 } from '@/features/playback/providers';
+import { lineJumpTarget } from '@/features/playback/utils/lyrics-gap';
 import { useLatestRef } from '@/shared/hooks/use-latest-ref';
 import type { AppConfig } from '@/types/AppConfig';
+import type { Segment } from '@/types/Transcript';
 
 type KeyboardActions = {
   paused: boolean;
@@ -90,6 +92,36 @@ function handleKeyboardShortcut(event: KeyboardEvent, actions: KeyboardActions):
   shortcuts[event.key.toLowerCase()]?.();
 }
 
+type LineJump = {
+  segments: Segment[];
+  getCurrentTime: () => number;
+  seek: (time: number) => void;
+};
+
+function jumpLine(delta: 1 | -1, { segments, getCurrentTime, seek }: LineJump): void {
+  const { target } = lineJumpTarget(segments, getCurrentTime(), 0, delta);
+  if (target >= 0) {
+    seek(segments[target].start);
+  }
+}
+
+type SkipBounds = {
+  time: number;
+  firstSegmentStart: number;
+  introSkipLeadSec: number;
+  lastSegmentEnd: number;
+  handleSkipIntro: () => void;
+  handleSkipOutro: () => void;
+};
+
+function skipIntroOrOutro(bounds: SkipBounds): void {
+  if (bounds.time < bounds.firstSegmentStart - bounds.introSkipLeadSec) {
+    bounds.handleSkipIntro();
+  } else if (bounds.time > bounds.lastSegmentEnd + 1) {
+    bounds.handleSkipOutro();
+  }
+}
+
 /**
  * Wires keyboard + gamepad input for the playback session. Reads everything it
  * needs from the playback contexts; only the app config is passed in so we can
@@ -98,10 +130,11 @@ function handleKeyboardShortcut(event: KeyboardEvent, actions: KeyboardActions):
 export function usePlaybackInput(config: AppConfig | null, enabled = true) {
   const { paused, isReady, guideVolume, masterVolume, guideAvailable } =
     usePlaybackTransportState();
-  const { getCurrentTime, setGuideVolume, setMasterVolume, handlePause, handleContinue } =
+  const { getCurrentTime, seek, setGuideVolume, setMasterVolume, handlePause, handleContinue } =
     usePlaybackTransportActions();
   const { cycleTheme, cycleFlavor } = usePlaybackThemeActions();
-  const { firstSegmentStart, lastSegmentEnd, introSkipLeadSec } = usePlaybackTranscriptState();
+  const { firstSegmentStart, lastSegmentEnd, introSkipLeadSec, segments } =
+    usePlaybackTranscriptState();
   const { handleSkipIntro, handleSkipOutro } = usePlaybackTranscriptActions();
   const { handleToggleMic, handleCycleMic, handleToggleMicMonitor } = usePlaybackMicActions();
   const { multiplayer } = usePlaybackMicState();
@@ -110,7 +143,8 @@ export function usePlaybackInput(config: AppConfig | null, enabled = true) {
 
   const pausedRef = useLatestRef(paused);
 
-  // Gamepad: nav.back = pause/resume, nav.confirm = skip intro/outro
+  // Gamepad (and remote arrow keys): nav.back = pause/resume, nav.confirm =
+  // skip intro/outro, nav.left/right = previous/next lyric line.
   useNavInput(
     useCallback(
       (action) => {
@@ -130,16 +164,20 @@ export function usePlaybackInput(config: AppConfig | null, enabled = true) {
           return;
         }
 
-        if (action.confirm) {
-          if (!isReady) {
-            return;
-          }
-          const t = getCurrentTime();
-          if (t < firstSegmentStart - introSkipLeadSec) {
-            handleSkipIntro();
-          } else if (t > lastSegmentEnd + 1) {
-            handleSkipOutro();
-          }
+        if (!isReady) {
+          return;
+        }
+        if (action.left || action.right) {
+          jumpLine(action.right ? 1 : -1, { segments, getCurrentTime, seek });
+        } else if (action.confirm) {
+          skipIntroOrOutro({
+            time: getCurrentTime(),
+            firstSegmentStart,
+            introSkipLeadSec,
+            lastSegmentEnd,
+            handleSkipIntro,
+            handleSkipOutro,
+          });
         }
       },
       [
@@ -149,6 +187,8 @@ export function usePlaybackInput(config: AppConfig | null, enabled = true) {
         pausedRef,
         isReady,
         getCurrentTime,
+        seek,
+        segments,
         firstSegmentStart,
         lastSegmentEnd,
         introSkipLeadSec,
