@@ -3,6 +3,7 @@
 import json
 import os
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 from audio import run_ffmpeg_atomic, write_json_atomic
 from gpu import hard_free_gpu, log_vram
@@ -18,6 +19,20 @@ def convert_to_mp3(src, dest_mp3):
     run_ffmpeg_atomic(["-y", "-i", src, "-c:a", "libmp3lame", "-q:a", "2"], dest_mp3, "MP3 conversion", "mp3")
     if os.path.isfile(dest_mp3):
         os.remove(src)
+
+
+def convert_stems_to_mp3(vocals_src, vocals_mp3, instrumental_src, instrumental_mp3):
+    """Encode both stems to MP3 at the same time.
+
+    LAME is single-threaded and the two encodes are independent, so running
+    them side by side takes about half the wall time on a 4-core CPU (the
+    files written are the same). The first error is raised once both finish.
+    """
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="nightingale_mp3") as pool:
+        jobs = [pool.submit(convert_to_mp3, vocals_src, vocals_mp3),
+                pool.submit(convert_to_mp3, instrumental_src, instrumental_mp3)]
+    for job in jobs:
+        job.result()
 
 
 def _readable_json(path):
@@ -92,8 +107,7 @@ def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key
         legacy_i = os.path.join(output_dir, f"{file_hash}_instrumental{ext}")
         if os.path.isfile(legacy_v) and os.path.isfile(legacy_i):
             progress(50, f"Converting legacy {ext} stems to MP3...")
-            convert_to_mp3(legacy_v, final_vocals)
-            convert_to_mp3(legacy_i, final_instrumental)
+            convert_stems_to_mp3(legacy_v, final_vocals, legacy_i, final_instrumental)
             return final_vocals
 
     # ignore_cleanup_errors: on Windows an antivirus scan can still hold a
@@ -108,8 +122,7 @@ def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key
         else:
             vp, ip = separate_stems(audio_path, work_dir, device)
         progress(51, "Saving stems to cache...")
-        convert_to_mp3(vp, final_vocals)
-        convert_to_mp3(ip, final_instrumental)
+        convert_stems_to_mp3(vp, final_vocals, ip, final_instrumental)
 
     if free_gpu_fn:
         free_gpu_fn()
