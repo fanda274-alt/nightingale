@@ -328,6 +328,9 @@ pub(crate) struct RunLimits<'a> {
 }
 
 const WATCHDOG_POLL: Duration = Duration::from_millis(250);
+/// How long the output may stay open once the script has exited, for its
+/// last lines to arrive.
+const OUTPUT_GRACE: Duration = Duration::from_secs(1);
 const STOPPED_NONE: u8 = 0;
 const STOPPED_DEADLINE: u8 = 1;
 const STOPPED_ASKED: u8 = 2;
@@ -414,13 +417,27 @@ fn run_command(
     // On Windows the Python and its yt-dlp/ffmpeg children share a job that
     // closes with the app, so an app crash no longer leaves downloads running;
     // whatever is left once the Python exits is stopped when this drops.
-    let _tree = crate::process_tree::ChildTree::attach(&child);
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    let tree = crate::process_tree::ChildTree::attach(&child);
     let pid = child.id();
 
     let stderr_logger = child.stderr.take().map(|stderr| {
         std::thread::spawn(move || {
             for line in read_lines(stderr) {
                 info!("[song-finder py] {line}");
+            }
+        })
+    });
+    // Read on a thread of its own, so the run can end when the script has
+    // exited but a process it started still holds its output open: the read
+    // would never see the end of it.
+    let (line_sender, lines) = std::sync::mpsc::channel::<String>();
+    let stdout_reader = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            for line in read_lines(stdout) {
+                if line_sender.send(line).is_err() {
+                    break;
+                }
             }
         })
     });
@@ -431,22 +448,49 @@ fn run_command(
     let watched =
         limits.deadline.is_some() || limits.should_stop.is_some() || limits.stall.is_some();
     let mut terminal = None;
+    let mut cut_off = false;
     let status = std::thread::scope(|scope| {
         if watched {
             scope.spawn(|| watchdog(pid, limits, &reaped, &stopped, &last_event));
         }
-        if let Some(stdout) = child.stdout.take() {
-            for line in read_lines(stdout) {
-                let event = parse_event_line(&line);
-                if event.is_some() {
-                    *last_event
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+        let mut exited_at: Option<Instant> = None;
+        loop {
+            match lines.recv_timeout(WATCHDOG_POLL) {
+                Ok(line) => {
+                    let event = parse_event_line(&line);
+                    if event.is_some() {
+                        *last_event
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+                    }
+                    match event {
+                        Some(RunnerEvent::Progress(percent)) => on_progress(percent),
+                        Some(event) => terminal = Some(event),
+                        None => {}
+                    }
+                    continue;
                 }
-                match event {
-                    Some(RunnerEvent::Progress(percent)) => on_progress(percent),
-                    Some(event) => terminal = Some(event),
-                    None => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            match exited_at {
+                Some(at) if at.elapsed() >= OUTPUT_GRACE => {
+                    cut_off = true;
+                    break;
+                }
+                Some(_) => {}
+                None => {
+                    // Under the watchdog's lock, which then kills no more:
+                    // the process id is free for reuse once reaped.
+                    let (lock, wake) = &reaped;
+                    let mut done = lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        *done = true;
+                        wake.notify_all();
+                        exited_at = Some(Instant::now());
+                    }
                 }
             }
         }
@@ -460,8 +504,34 @@ fn run_command(
         child.wait()
     });
     running().retain(|(running_pid, _)| *running_pid != pid);
-    if let Some(handle) = stderr_logger {
-        let _ = handle.join();
+    // The error output can be held open the same way.
+    let stderr_open_since = Instant::now();
+    while !cut_off
+        && stderr_logger
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+    {
+        if stderr_open_since.elapsed() >= OUTPUT_GRACE {
+            cut_off = true;
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    if cut_off {
+        // What the script left running is stopped, which also closes the
+        // output; the readers are not waited for in case something escaped.
+        tracing::warn!("[song-finder] the script exited but its output stayed open");
+        #[cfg(windows)]
+        tree.kill();
+        #[cfg(not(windows))]
+        kill_tree(pid);
+    } else {
+        if let Some(handle) = stdout_reader {
+            let _ = handle.join();
+        }
+        if let Some(handle) = stderr_logger {
+            let _ = handle.join();
+        }
     }
     match stopped.load(Ordering::SeqCst) {
         STOPPED_DEADLINE => {
@@ -744,6 +814,36 @@ mod tests {
         )
         .expect_err("timed out");
         assert_eq!(error.code, "timeout");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_run_without_limits_ends_when_a_leftover_child_holds_its_output() {
+        // The script prints its result and exits, but a process it started
+        // keeps stdout and stderr open; the read used to wait for it.
+        let started = Instant::now();
+        let script = format!("echo '{DONE}'; sleep 30 &");
+        let event = run_command(
+            shell(&script),
+            "download_failed",
+            &mut |_| {},
+            &RunLimits::default(),
+        )
+        .expect("done event");
+        assert!(matches!(event, RunnerEvent::Done(_)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        // Only the error output left open.
+        let started = Instant::now();
+        let script = format!("echo '{DONE}'; sleep 30 >/dev/null &");
+        let event = run_command(
+            shell(&script),
+            "download_failed",
+            &mut |_| {},
+            &RunLimits::default(),
+        )
+        .expect("done event");
+        assert!(matches!(event, RunnerEvent::Done(_)));
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
