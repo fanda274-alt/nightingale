@@ -157,6 +157,8 @@ impl CacheDir {
                 if name.starts_with(&format!("{hash}_instrumental_"))
                     || name.starts_with(&format!("{hash}_vocals_"))
                     || is_variant_transcript_file(name, hash)
+                    // Left by `write_file_atomic` when power was cut mid-write.
+                    || (name.starts_with(&format!("{hash}_")) && name.ends_with(".tmp"))
                 {
                     let _ = std::fs::remove_file(&path);
                 }
