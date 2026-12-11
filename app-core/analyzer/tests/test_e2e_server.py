@@ -120,7 +120,7 @@ def write_lyrics(path: str, lines, windows=None) -> str:
 class Server:
     """One analyzer server process, spoken to like analyzer.rs does."""
 
-    def __init__(self, workdir: str, fakes: dict, heartbeat: float | None = None):
+    def __init__(self, workdir: str, fakes: dict, heartbeat: float | None = None, env=None):
         self.workdir = workdir
         self.fakes_path = os.path.join(workdir, "fakes.json")
         self.calls_path = os.path.join(workdir, "calls.jsonl")
@@ -128,6 +128,7 @@ class Server:
         self.tmp = os.path.join(workdir, "tmp")
         os.makedirs(self.tmp, exist_ok=True)
         self.set_fakes(fakes)
+        extra_env = env or {}
         env = dict(os.environ)
         env.update(
             NIGHTINGALE_E2E_FAKES=self.fakes_path,
@@ -137,6 +138,7 @@ class Server:
             PYTHONIOENCODING="utf-8",
         )
         env.pop("NIGHTINGALE_RESOURCE_TIER", None)
+        env.update(extra_env)
         if heartbeat is not None:
             env["NIGHTINGALE_E2E_HEARTBEAT"] = str(heartbeat)
         self.log = open(self.log_path, "a", encoding="utf-8")
@@ -292,9 +294,9 @@ class E2EBase(unittest.TestCase):
         for server in self.servers:
             server.close()
 
-    def start(self, **fakes) -> Server:
+    def start(self, env=None, **fakes) -> Server:
         fakes.setdefault("machine", self.MACHINE)
-        server = Server(self.work, fakes)
+        server = Server(self.work, fakes, env=env)
         self.servers.append(server)
         return server
 
@@ -517,6 +519,13 @@ class MemoryTest(E2EBase):
         self.assertEqual(seps[0]["mdxc_params"]["overlap"], 2)
         self.assertEqual(server.calls("demucs.separate"), [])
         self.assertEqual({c["threads"] for c in server.calls("torch.set_num_threads")}, {4})
+
+    def test_retry_gets_lighter_despite_tier_override(self):
+        lyrics = write_lyrics(os.path.join(self.work, "lyrics.json"), LINES)
+        server = self.start(env={"NIGHTINGALE_RESOURCE_TIER": "low"}, align_oom_tiers=["low"])
+        messages = server.run(self.analyze_cmd("ovr1", lyrics=lyrics, language="en"))
+        self.assert_done(messages, "ovr1")
+        self.assertEqual([a["tier"] for a in server.calls("whisperx.align")], ["low", "low", "minimal"])
 
     def test_separation_oom_retries_with_demucs(self):
         server = self.start(machine=self.LOW_MACHINE, separate_oom_tiers=["low"], transcribe_lines=LINES)
