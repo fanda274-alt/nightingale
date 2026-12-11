@@ -84,6 +84,42 @@ class SelectProfileTest(unittest.TestCase):
             ("large-v3-turbo", 2, 1, "demucs"),
         )
 
+    def test_low_tier_drops_roformer_without_room_for_its_peak(self):
+        # The Roformer karaoke model peaks ~3.3 GB on CPU; with a song playing
+        # an 8 GB PC often has only 2.5-3.5 GB free, and paging does not raise
+        # an out-of-memory error for the retry to catch.
+        for free in (2.5, 2.9, 3.3, 3.79, None):
+            machine = MachineInfo(total_gb=7.7, available_gb=free, physical_cores=4, logical_cores=8)
+            with mock.patch.object(resources, "log") as log:
+                p = resources.select_profile("cpu", separator="karaoke", machine=machine)
+            self.assertEqual((p.tier, p.separator), ("low", "demucs"), free)
+            self.assertIn("karaoke", log.call_args[0][0])
+        for free in (3.8, 4.0, 6.5):
+            machine = MachineInfo(total_gb=7.7, available_gb=free, physical_cores=4, logical_cores=8)
+            p = resources.select_profile("cpu", separator="karaoke", machine=machine)
+            self.assertEqual((p.tier, p.separator), ("low", "karaoke"), free)
+        # Demucs is never swapped, and the full tier keeps the user's choice.
+        tight = MachineInfo(total_gb=7.7, available_gb=2.6, physical_cores=4, logical_cores=8)
+        p = resources.select_profile("cpu", separator="demucs", machine=tight)
+        self.assertEqual(p.separator, "demucs")
+        os.environ["NIGHTINGALE_RESOURCE_TIER"] = "full"
+        p = resources.select_profile("cpu", separator="karaoke", machine=tight)
+        self.assertEqual((p.tier, p.separator), ("full", "karaoke"))
+
+    def test_separator_is_chosen_from_free_memory_at_each_song(self):
+        # The server picks a profile per song; free memory read then (e.g.
+        # while another song plays) decides, not the reading at startup.
+        readings = [
+            MachineInfo(total_gb=7.7, available_gb=4.5, physical_cores=4, logical_cores=8),
+            MachineInfo(total_gb=7.7, available_gb=2.8, physical_cores=4, logical_cores=8),
+        ]
+        with mock.patch.object(resources, "detect_machine", side_effect=readings), \
+                mock.patch.object(resources, "log"):
+            first = resources.select_profile("cpu", separator="karaoke")
+            second = resources.select_profile("cpu", separator="karaoke")
+        self.assertEqual(first.separator, "karaoke")
+        self.assertEqual(second.separator, "demucs")
+
     def test_memory_retry_is_minimal(self):
         p = resources.select_profile(
             "cpu", model_name="large-v3", beam_size=8, batch_size=8,
