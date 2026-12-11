@@ -191,8 +191,7 @@ def main():
                     _send(wfile, {"type": "done", "hash": cmd.get("hash", "")})
                 except Exception as e:
                     traceback.print_exc(file=sys.stderr)
-                    err_str = str(e)
-                    if is_oom(err_str):
+                    if is_oom(e):
                         snap = vram_snapshot()
                         if snap:
                             print(

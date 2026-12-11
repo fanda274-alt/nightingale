@@ -153,5 +153,36 @@ class TruncatedTranscriptTest(unittest.TestCase):
         self.assertEqual(out, {"segments": [], "key": "C"})
 
 
+def _load_real_whisper_compat():
+    """whisper_compat itself, with torch and gpu stood in (neither is installed here)."""
+    import importlib.util
+
+    torch = types.ModuleType("torch")
+    torch.load = lambda *a, **k: None
+    gpu = types.ModuleType("gpu")
+    for name in ("hard_free_gpu", "log_vram", "reset_peak_stats", "vram_snapshot", "gpu_model"):
+        setattr(gpu, name, None)
+    spec = importlib.util.spec_from_file_location(
+        "whisper_compat_real", os.path.join(ANALYZER, "whisper_compat.py"))
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, {"torch": torch, "gpu": gpu}):
+        spec.loader.exec_module(module)
+    return module
+
+
+class CpuOutOfMemoryTest(unittest.TestCase):
+    def test_ram_exhaustion_counts_as_oom(self):
+        is_oom = _load_real_whisper_compat().is_oom
+        self.assertTrue(is_oom(MemoryError()))
+        self.assertTrue(is_oom(RuntimeError(
+            "[enforce fail at alloc_cpu.cpp:114] data. DefaultCPUAllocator: not enough memory: "
+            "you tried to allocate 1073741824 bytes.")))
+        self.assertTrue(is_oom(RuntimeError("DefaultCPUAllocator: can't allocate memory")))
+        self.assertTrue(is_oom("CUDA out of memory. Tried to allocate 2.00 GiB"))
+        self.assertTrue(is_oom(RuntimeError("std::bad_alloc")))
+        self.assertFalse(is_oom(RuntimeError("Audio decode failed (ffmpeg exit 1)")))
+        self.assertFalse(is_oom(ValueError("")))
+
+
 if __name__ == "__main__":
     unittest.main()
