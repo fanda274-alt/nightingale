@@ -1,0 +1,461 @@
+"""Tests for LRC line timings: fitting them to the vocals, mapping windowed
+alignment output back to lines, and the estimated fallbacks.
+
+Run from ``app-core/analyzer``: ``python -m unittest discover tests``. Only
+numpy is needed; whisperx and the aligners are replaced by fakes.
+"""
+
+import os
+import sys
+import types
+import unittest
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+for name, attrs in {
+    "gpu": {"gpu_model": None},
+    "language": {"detect_language_multiwindow": None},
+    "whisper_compat": {
+        name: None
+        for name in (
+            "progress", "align_device_for", "compute_type_for", "align_with_fallback",
+            "get_align_backend", "load_whisper_model",
+        )
+    },
+}.items():
+    if name not in sys.modules:
+        module = types.ModuleType(name)
+        module.__dict__.update(attrs)
+        sys.modules[name] = module
+
+import align  # noqa: E402
+import lrc_sync  # noqa: E402
+from audio import ALIGNMENT_SAMPLE_RATE as SR, VOICE_HOP_SECONDS as HOP  # noqa: E402
+
+SYLLABLES = "가나다라마바사아자차카타파하고노도로모보소오조초코토포호"
+
+
+def make_song(seed=1, n=40, intro=14.0, breaks=(11, 27)):
+    """Synthetic lyric lines: LRC windows, texts and where each line is sung."""
+    rng = np.random.default_rng(seed)
+    t = intro
+    windows, texts, sung = [], [], []
+    for i in range(n):
+        words = [
+            "".join(rng.choice(list(SYLLABLES), int(rng.integers(2, 5))))
+            for _ in range(int(rng.integers(2, 4)))
+        ]
+        text = " ".join(words)
+        syl = sum(len(w) for w in words)
+        dur = syl * rng.uniform(0.25, 0.4)
+        texts.append(text)
+        sung.append((t, t + dur))
+        gap = 18.0 if i in breaks else rng.uniform(0.3, 1.5)
+        windows.append((t, t + dur + gap))
+        t = t + dur + gap
+    return windows, texts, sung, t + 8.0
+
+
+def activity(sung, duration, shift=0.0, scale=1.0, noise=0.03, seed=2):
+    rng = np.random.default_rng(seed)
+    frames = int(duration / HOP)
+    a = rng.random(frames) < noise
+    for s, e in sung:
+        f0, f1 = int((s * scale + shift) / HOP), min(frames, int((e * scale + shift) / HOP))
+        a[max(0, f0):f1] = True
+        a[max(0, f0):f1:17] = False  # consonant dips
+    return a
+
+
+def voice(duration, sung, level=0.3):
+    rng = np.random.default_rng(0)
+    audio = rng.normal(0, 0.001, int(duration * SR)).astype(np.float32)
+    t = np.arange(len(audio)) / SR
+    for start, end in sung:
+        mask = (t >= start) & (t < end)
+        audio[mask] += (level * np.sin(2 * np.pi * 220 * t[mask])).astype(np.float32)
+    return audio
+
+
+class FitLineWindowsTest(unittest.TestCase):
+    def setUp(self):
+        self.windows, self.texts, self.sung, self.duration = make_song()
+
+    def fit(self, a, duration=None):
+        return lrc_sync.fit_line_windows(
+            self.windows, self.texts, a, HOP, duration or self.duration + 20,
+        )
+
+    def test_matching_lrc_is_kept_as_written(self):
+        fit = self.fit(activity(self.sung, self.duration + 20))
+        self.assertIsNotNone(fit.windows)
+        self.assertEqual((fit.shift, fit.scale), (0.0, 1.0))
+        self.assertEqual(fit.windows[0], tuple(round(t, 3) for t in self.windows[0]))
+
+    def test_shifted_lrc_is_moved_onto_the_vocals(self):
+        for shift in (1.3, -4.2, 12.0):
+            with self.subTest(shift=shift):
+                fit = self.fit(activity(self.sung, self.duration + 20, shift=shift))
+                self.assertIsNotNone(fit.windows, fit.reason)
+                self.assertAlmostEqual(fit.shift, shift, delta=0.05)
+                self.assertAlmostEqual(fit.windows[5][0], self.windows[5][0] + shift, delta=0.05)
+
+    def test_small_tempo_difference_is_fitted(self):
+        fit = self.fit(activity(self.sung, self.duration + 20, shift=0.5, scale=1.01))
+        self.assertIsNotNone(fit.windows, fit.reason)
+        self.assertAlmostEqual(fit.scale, 1.01, delta=0.003)
+        last = self.windows[-1][0]
+        self.assertAlmostEqual(fit.windows[-1][0], last * 1.01 + 0.5, delta=0.15)
+
+    def test_lrc_of_another_cut_is_rejected(self):
+        # The audio has 6 s more between the 20th and 21st line.
+        sung = [(s, e) if i < 20 else (s + 6, e + 6) for i, (s, e) in enumerate(self.sung)]
+        fit = self.fit(activity(sung, self.duration + 30), self.duration + 30)
+        self.assertIsNone(fit.windows)
+        self.assertIn("another version", fit.reason)
+
+    def test_lrc_missing_a_late_part_is_rejected(self):
+        sung = [(s, e) if i < 30 else (s - 3, e - 3) for i, (s, e) in enumerate(self.sung)]
+        self.assertIsNone(self.fit(activity(sung, self.duration + 20)).windows)
+
+    def test_lrc_of_another_song_is_rejected(self):
+        _, _, other, other_duration = make_song(seed=7)
+        duration = max(self.duration, other_duration) + 10
+        self.assertIsNone(self.fit(activity(other, duration), duration).windows)
+
+    def test_lines_after_the_audio_ends_are_dropped(self):
+        end = self.sung[-3][0]
+        fit = self.fit(activity(self.sung, end), end)
+        self.assertIsNotNone(fit.windows, fit.reason)
+        self.assertEqual([w is None for w in fit.windows[-3:]], [True, True, True])
+        self.assertTrue(all(w is not None for w in fit.windows[:-3]))
+
+    def test_mostly_outside_the_audio_is_rejected(self):
+        end = self.sung[25][0]
+        self.assertIsNone(self.fit(activity(self.sung, end), end).windows)
+
+    def test_silent_vocals_reject(self):
+        self.assertIsNone(self.fit(np.zeros(int(self.duration / HOP), dtype=bool)).windows)
+
+    def test_sung_units(self):
+        self.assertEqual(lrc_sync.sung_units("사랑해 너를"), 5)
+        self.assertEqual(lrc_sync.sung_units("baby I love you"), 6)
+        self.assertEqual(lrc_sync.sung_units("..."), 1)
+
+
+class FitInAlignTest(unittest.TestCase):
+    def test_dropped_lines_keep_lines_spans_and_windows_parallel(self):
+        windows, texts, sung, duration = make_song()
+        end = sung[-2][0]
+        lines, spans, fitted = align._fit_lrc_windows(
+            texts, [[(0, 1, str(i))] for i in range(len(texts))], windows,
+            activity(sung, end), end,
+        )
+        self.assertEqual(len(lines), len(texts) - 2)
+        self.assertEqual(len(spans), len(lines))
+        self.assertEqual(len(fitted), len(lines))
+        self.assertEqual(spans[-1], [(0, 1, str(len(texts) - 3))])
+
+    def test_rejected_lrc_aligns_without_windows(self):
+        windows, texts, sung, duration = make_song()
+        lines, _, fitted = align._fit_lrc_windows(
+            texts, [[] for _ in texts], windows, np.zeros(int(duration / HOP), dtype=bool), duration,
+        )
+        self.assertIsNone(fitted)
+        self.assertEqual(lines, texts)
+
+
+def out_seg(text, words):
+    """An aligner output segment: ``words`` is ``[(word, start, end)]``; a
+    ``None`` start leaves the word untimed."""
+    ws = []
+    for w, s, e in words:
+        entry = {"word": w}
+        if s is not None:
+            entry.update(start=s, end=e, score=0.9)
+        ws.append(entry)
+    return {"text": text, "words": ws}
+
+
+class WindowMappingTest(unittest.TestCase):
+    def test_sentence_split_does_not_shift_later_lines(self):
+        # WhisperX splits "Oh! 사랑해" into two output segments.
+        result = {"segments": [
+            out_seg("Oh!", [("Oh!", 1.0, 1.3)]),
+            out_seg("사랑해", [("사랑해", 1.5, 2.2)]),
+            out_seg("너를 봐", [("너를", 4.0, 4.4), ("봐", 4.5, 4.9)]),
+        ]}
+        segs = align._map_words_to_lines(
+            result, ["Oh! 사랑해", "너를 봐"], [[], []], "ko",
+            line_windows=[(1.0, 3.0), (4.0, 6.0)],
+        )
+        self.assertEqual([w["word"] for w in segs[0]["words"]], ["Oh!", "사랑해"])
+        self.assertEqual(segs[0]["words"][1]["start"], 1.5)
+        self.assertEqual(segs[1]["words"][0]["start"], 4.0)
+        self.assertFalse(any(w.get("estimated") for s in segs for w in s["words"]))
+
+    def test_window_segments_are_padded_and_cut_before_long_breaks(self):
+        segs = align._window_segments(
+            ["사랑해 너를", "", "보고 싶어"], [(10.0, 13.0), (13.0, 14.0), (14.0, 44.0)], 60.0,
+        )
+        self.assertEqual(len(segs), 2)
+        self.assertEqual((segs[0]["start"], segs[0]["end"]), (9.0, 13.6))
+        # 4 syllables: the 30 s window is cut to the 6 s minimum.
+        self.assertEqual((segs[1]["start"], segs[1]["end"]), (13.0, 20.6))
+        self.assertEqual(align._window_segments(["가"], [(0.3, 59.9)], 60.0)[0]["start"], 0.0)
+
+    def test_segments_per_line_skips_empty_lines(self):
+        result = {"segments": [out_seg("ab", []), out_seg("cd", [])]}
+        grouped = align._segments_per_line(result, ["ab", "", "cd"])
+        self.assertEqual([[s["text"] for s in g] for g in grouped], [["ab"], [], ["cd"]])
+
+    def test_cjk_window_chars_follow_their_lines(self):
+        # ja/zh output: one "word" per character.
+        seg = lambda text, t: out_seg(  # noqa: E731
+            text, [(c, t + i * 0.2, t + i * 0.2 + 0.1) for i, c in enumerate(text)],
+        )
+        result = {"segments": [seg("あい", 1.0), seg("うえ", 2.0), seg("お", 5.0)]}
+        lines = align._chars_per_window_line(result, ["あいうえ", "お"], [4, 1])
+        self.assertEqual([c["word"] for c in lines[0]], list("あいうえ"))
+        self.assertEqual(lines[1][0]["start"], 5.0)
+
+    def test_failed_line_is_spread_over_where_it_is_sung(self):
+        active = np.zeros(int(12 / HOP), dtype=bool)
+        active[int(5.2 / HOP):int(6.8 / HOP)] = True
+        result = {"segments": [
+            out_seg("하나 둘", [("하나", 1.0, 1.4), ("둘", 1.5, 1.8)]),
+            {"text": "보고 싶은 너", "words": []},
+        ]}
+        segs = align._map_words_to_lines(
+            result, ["하나 둘", "보고 싶은 너"], [[], []], "ko",
+            line_windows=[(1.0, 4.5), (4.5, 11.0)], active=active,
+        )
+        words = segs[1]["words"]
+        self.assertEqual([w["word"] for w in words], ["보고", "싶은", "너"])
+        self.assertTrue(all(w["estimated"] for w in words))
+        self.assertAlmostEqual(words[0]["start"], 5.2, delta=0.03)
+        self.assertAlmostEqual(words[-1]["end"], 6.8, delta=0.03)
+        # By syllable count: 2 + 2 + 1 of 5 syllables over 1.6 s.
+        self.assertAlmostEqual(words[1]["start"] - words[0]["start"], 0.64, delta=0.02)
+
+    def test_failed_line_in_silence_is_not_stretched_over_the_break(self):
+        words = align._fallback_line("보고 싶어", (10.0, 40.0), np.zeros(int(50 / HOP), dtype=bool))
+        self.assertEqual(words[0]["start"], 10.0)
+        self.assertLessEqual(words[-1]["end"], 10.0 + 4 * align.MAX_SECONDS_PER_UNIT + 1e-6)
+
+
+class InterpolateMissingTest(unittest.TestCase):
+    def entries(self, *words):
+        return [
+            {"word": w, "start": s, "end": e, **({} if s is not None else {"estimated": True})}
+            for w, s, e in words
+        ]
+
+    def test_run_between_neighbours_shares_the_gap(self):
+        e = self.entries(("하나", 1.0, 1.5), ("둘", None, None), ("셋넷", None, None), ("다섯", 3.0, 3.5))
+        align._interpolate_missing(e)
+        self.assertEqual((e[1]["start"], e[1]["end"]), (1.5, 2.0))
+        self.assertEqual((e[2]["start"], e[2]["end"]), (2.0, 3.0))
+
+    def test_run_with_no_gap_takes_the_stretched_previous_word(self):
+        e = self.entries(("하나", 1.0, 2.0), ("둘", None, None), ("셋", 2.0, 2.5))
+        align._interpolate_missing(e)
+        self.assertEqual(e[0]["end"], 1.5)
+        self.assertEqual((e[1]["start"], e[1]["end"]), (1.5, 2.0))
+
+    def test_leading_run_goes_before_the_first_timed_word_within_the_window(self):
+        e = self.entries(("우리", None, None), ("함께", 5.0, 5.6))
+        align._interpolate_missing(e, 4.8, 9.0)
+        self.assertEqual((e[0]["start"], e[0]["end"]), (4.8, 5.0))
+        e = self.entries(("우리", None, None), ("함께", 5.0, 5.6))
+        align._interpolate_missing(e)
+        self.assertEqual((e[0]["start"], e[0]["end"]), (4.4, 5.0))
+
+    def test_trailing_run_follows_the_last_timed_word(self):
+        e = self.entries(("함께", 5.0, 5.6), ("가자", None, None))
+        align._interpolate_missing(e, 4.0, 5.8)
+        self.assertEqual((e[1]["start"], e[1]["end"]), (5.6, 5.8))
+
+    def test_untimed_words_no_longer_get_identical_spans(self):
+        e = self.entries(("a", 0.0, 1.0), ("b", None, None), ("c", None, None), ("d", 3.0, 4.0))
+        align._interpolate_missing(e)
+        self.assertLess(e[1]["end"], e[2]["end"])
+        self.assertEqual(e[1]["end"], e[2]["start"])
+
+
+class WholeSongMappingTest(unittest.TestCase):
+    def test_unaligned_line_is_placed_between_its_neighbours(self):
+        result = {"segments": [out_seg("하나 둘 보고 싶어 다섯", [
+            ("하나", 1.0, 1.4), ("둘", 1.5, 1.8),
+            ("보고", None, None), ("싶어", None, None),
+            ("다섯", 6.0, 6.5),
+        ])]}
+        segs = align._map_words_to_lines(result, ["하나 둘", "보고 싶어", "다섯"], [[], [], []], "ko")
+        self.assertEqual([s["text"] for s in segs], ["하나 둘", "보고 싶어", "다섯"])
+        middle = segs[1]["words"]
+        self.assertTrue(all(w["estimated"] for w in middle))
+        self.assertGreaterEqual(middle[0]["start"], 1.8)
+        self.assertLessEqual(middle[-1]["end"], 6.0)
+
+    def test_line_with_no_room_is_still_left_out(self):
+        result = {"segments": [out_seg("하나 보고싶어요너를 다섯", [
+            ("하나", 1.0, 2.0), ("보고싶어요너를", None, None), ("다섯", 2.05, 2.5),
+        ])]}
+        segs = align._map_words_to_lines(result, ["하나", "보고싶어요너를", "다섯"], [[], [], []], "ko")
+        self.assertEqual([s["text"] for s in segs], ["하나", "다섯"])
+
+
+class OverlapTest(unittest.TestCase):
+    def seg(self, *words):
+        ws = [{"word": w, "start": s, "end": e, **extra} for w, s, e, *rest in words for extra in [rest[0] if rest else {}]]
+        return {"text": "", "start": ws[0]["start"], "end": ws[-1]["end"], "words": ws}
+
+    def test_previous_line_ends_where_the_next_starts(self):
+        segs = [self.seg(("a", 1.0, 2.0), ("b", 2.0, 3.5)), self.seg(("c", 3.0, 3.6))]
+        align._resolve_line_overlaps(segs)
+        self.assertEqual(segs[0]["words"][-1]["end"], 3.0)
+        self.assertEqual(segs[0]["end"], 3.0)
+        self.assertEqual(segs[1]["start"], 3.0)
+
+    def test_word_placed_inside_the_next_line_collapses_onto_its_start(self):
+        segs = [self.seg(("a", 1.0, 2.0), ("b", 3.2, 3.5)), self.seg(("c", 3.0, 3.6))]
+        align._resolve_line_overlaps(segs)
+        self.assertEqual((segs[0]["words"][1]["start"], segs[0]["words"][1]["end"]), (3.0, 3.0))
+        self.assertLessEqual(segs[0]["words"][0]["end"], 3.0)
+
+    def test_estimated_leading_words_move_after_the_previous_line(self):
+        segs = [
+            self.seg(("a", 1.0, 2.5)),
+            self.seg(("b", 2.0, 2.4, {"estimated": True}), ("c", 3.0, 3.5)),
+        ]
+        align._resolve_line_overlaps(segs)
+        self.assertEqual(segs[0]["end"], 2.5)
+        self.assertEqual((segs[1]["words"][0]["start"], segs[1]["words"][0]["end"]), (2.5, 3.0))
+        self.assertEqual(segs[1]["start"], 2.5)
+
+
+class CleanupTest(unittest.TestCase):
+    def test_words_after_the_song_end_are_dropped(self):
+        segs = [
+            {"text": "a b", "start": 1.0, "end": 9.0, "words": [
+                {"word": "a", "start": 1.0, "end": 9.0}, {"word": "b", "start": 9.5, "end": 9.8},
+            ]},
+            {"text": "c", "start": 10.0, "end": 11.0, "words": [{"word": "c", "start": 10.0, "end": 11.0}]},
+        ]
+        align._clamp_to_duration(segs, 8.0)
+        self.assertEqual(len(segs), 1)
+        self.assertEqual(segs[0]["words"], [{"word": "a", "start": 1.0, "end": 8.0}])
+        self.assertEqual(segs[0]["end"], 8.0)
+
+    def test_credit_and_section_lines_are_not_sung(self):
+        for text in ("작사 : 김이박", "작곡: 누구", "Lyrics by Someone", "[Chorus]", "[Verse 2: RM]",
+                     "(간주중)", "(Hook)", "♪ ♪", "..."):
+            with self.subTest(text=text):
+                self.assertFalse(align._is_sung_line(text))
+        for text in ("사랑해 (사랑해)", "(Bridge over troubled water)", "Chorus girls dance", "Oh!",
+                     "노래를 불러요"):
+            with self.subTest(text=text):
+                self.assertTrue(align._is_sung_line(text))
+
+
+class AlignLyricsEndToEndTest(unittest.TestCase):
+    """``align_lyrics`` with fake whisperx/aligner and a synthetic vocal stem.
+
+    The fake aligner behaves like CTC forced alignment: it always places every
+    word inside the segment it is given, so a window in the wrong place gives
+    confidently wrong times.
+    """
+
+    def run_align(self, lrc_shift, fail_lines=()):
+        import json
+        import tempfile
+
+        windows, texts, sung, duration = make_song(n=24, breaks=(9,))
+        duration += abs(lrc_shift) + 5
+        audio = voice(duration, sung)
+        truth = {}
+        for text, (s, e) in zip(texts, sung):
+            words = text.split()
+            total = sum(len(w) for w in words)
+            t, spans = s, []
+            for w in words:
+                d = (e - s) * len(w) / total
+                spans.append((w, t, t + d * 0.8))
+                t += d
+            truth[text] = spans
+        calls = []
+
+        def fake_align(raw_segments, audio_, language, device, cleanup=None, model_name=None, return_chars=False):
+            calls.append(raw_segments)
+            out = []
+            for seg in raw_segments:
+                if seg["text"] in fail_lines:
+                    out.append({"text": seg["text"], "words": []})
+                    continue
+                words = []
+                for w, s, e in truth[seg["text"]]:
+                    s = min(max(s, seg["start"]), seg["end"] - 0.1)
+                    e = min(max(e, s + 0.05), seg["end"])
+                    words.append((w, s, e))
+                out.append(out_seg(seg["text"], words))
+            return {"segments": out}
+
+        whisperx = types.ModuleType("whisperx")
+        whisperx.load_audio = lambda path: audio
+        qwen = types.ModuleType("qwen_align")
+        qwen.is_supported = lambda lang: False
+        saved = {k: getattr(align, k) for k in ("align_with_fallback", "get_align_backend", "progress",
+                                                  "align_device_for", "compute_type_for")}
+        saved_modules = {k: sys.modules.get(k) for k in ("whisperx", "qwen_align")}
+        try:
+            sys.modules["whisperx"] = whisperx
+            sys.modules["qwen_align"] = qwen
+            align.align_with_fallback = fake_align
+            align.get_align_backend = lambda: "whisperx"
+            align.progress = lambda *a: None
+            align.align_device_for = lambda d: "cpu"
+            align.compute_type_for = lambda d: "int8"
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "lyrics.json")
+                lrc = [{"start": s - lrc_shift, "end": e - lrc_shift} for s, e in windows]
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"lines": ["작사 : 누구"] + texts, "windows": [{"start": 0.0, "end": 5.0}] + lrc}, f)
+                result = align.align_lyrics(path, "vocals.wav", "cpu", language_override="ko")
+        finally:
+            for k, v in saved.items():
+                setattr(align, k, v)
+            for k, v in saved_modules.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+        return result, truth, texts, calls
+
+    def test_offset_lrc_is_corrected_before_aligning(self):
+        result, truth, texts, calls = self.run_align(lrc_shift=3.0)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls[0]), len(texts))  # windowed, credit line skipped
+        by_text = {s["text"]: s for s in result["segments"]}
+        self.assertEqual(set(by_text), set(texts))
+        errors = [
+            abs(w["start"] - t[1])
+            for text in texts
+            for w, t in zip(by_text[text]["words"], truth[text])
+        ]
+        self.assertLess(max(errors), 0.05)
+
+    def test_failed_line_gets_estimated_words_near_its_time(self):
+        windows, texts, sung, _ = make_song(n=24, breaks=(9,))
+        result, truth, texts, _ = self.run_align(lrc_shift=0.0, fail_lines=(texts[4],))
+        seg = next(s for s in result["segments"] if s["text"] == texts[4])
+        self.assertTrue(all(w.get("estimated") for w in seg["words"]))
+        self.assertEqual(len(seg["words"]), len(texts[4].split()))
+        self.assertAlmostEqual(seg["words"][0]["start"], sung[4][0], delta=0.1)
+        self.assertLessEqual(seg["words"][-1]["end"], sung[4][1] + 0.1)
+
+
+if __name__ == "__main__":
+    unittest.main()

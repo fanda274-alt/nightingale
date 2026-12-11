@@ -60,10 +60,13 @@ pub(crate) const MAX_SEARCHES: usize = 10;
 /// same length; no further search can find a better match.
 pub(crate) const GOOD_ENOUGH: i64 = 60;
 
-/// LRCLIB's line timings are used as alignment windows only when the entry is
-/// this close in length to the file, so an intro the file adds (a music video
-/// skit, say) cannot push every line out of its window.
-const WINDOW_DURATION_TOLERANCE_SECS: f64 = 2.0;
+/// LRCLIB's line timings are sent to the analyzer as alignment windows only
+/// when the entry is this close in length to the file. The analyzer checks
+/// them against the vocals and moves them by the shift it finds (an intro the
+/// file adds, a music video skit, say) or drops them when they don't fit
+/// (`lrc_sync.py`), so this only rules out entries too different to be the
+/// same recording.
+const WINDOW_DURATION_TOLERANCE_SECS: f64 = 20.0;
 
 /// How far a match by the same artist may differ in length. Music videos often
 /// run longer than the track itself.
@@ -600,6 +603,7 @@ mod tests {
     #[test]
     fn line_timings_only_for_the_same_length() {
         assert!(windows_fit(233.0, 234.5));
+        assert!(windows_fit(233.0, 248.0));
         assert!(!windows_fit(233.0, 260.0));
         assert!(!windows_fit(0.0, 233.0));
     }

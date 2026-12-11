@@ -46,18 +46,21 @@ def align_lyrics(
     clean_lines: list[str] = []
     line_spans: list[list[tuple[int, int, str]]] = []
     line_windows: list[tuple[float, float]] | None = [] if windows is not None else None
+    dropped_labels = 0
     for index, line in enumerate(lines):
         text = line.strip() if isinstance(line, str) else str(line).strip()
         text, spans = cjk.parse_reading_markup(text)
+        if text and not _is_sung_line(text):
+            dropped_labels += 1
+            continue
         if text:
             clean_lines.append(text)
             line_spans.append(spans)
             if line_windows is not None and windows is not None:
                 line_windows.append(windows[index])
-    if line_windows is not None:
+    if dropped_labels:
         print(
-            f"[nightingale:LOG] Line timings provided: aligning words within "
-            f"{len(line_windows)} line windows",
+            f"[nightingale:LOG] Skipped {dropped_labels} credit/section-label lines (not sung)",
             flush=True,
         )
     if any(line_spans):
@@ -69,6 +72,14 @@ def align_lyrics(
     audio = whisperx.load_audio(vocals_path)
     duration_secs = len(audio) / ALIGNMENT_SAMPLE_RATE
     print(f"[nightingale:LOG] Vocals audio loaded: {len(audio)} samples ({duration_secs:.1f}s)", flush=True)
+
+    # One voice-activity pass, shared by the LRC check, line fallbacks and
+    # word-end settling.
+    active = vocal_activity(audio)
+    if line_windows is not None:
+        clean_lines, line_spans, line_windows = _fit_lrc_windows(
+            clean_lines, line_spans, line_windows, active, duration_secs,
+        )
 
     progress(56, "Detecting vocal regions...")
     vocal_start, vocal_end = detect_vocal_region(audio)
@@ -97,11 +108,12 @@ def align_lyrics(
     if get_align_backend() == "qwen" and qwen_align.is_supported(language):
         qwen_segments = _align_lyrics_qwen(
             clean_lines, line_spans, audio, language, vocal_start, vocal_end, pre_align_cleanup,
-            line_windows,
+            line_windows, active,
         )
         if qwen_segments is not None:
-            _settle_word_ends(qwen_segments, audio)
+            _settle_word_ends(qwen_segments, audio, active)
             _trim_words_to_vocals(qwen_segments, audio)
+            _clamp_to_duration(qwen_segments, duration_secs)
             progress(90, f"Alignment complete: {len(qwen_segments)} segments, lang={language}")
             if qwen_segments:
                 print(f"[nightingale:LOG] First segment: '{qwen_segments[0]['text'][:100]}'", flush=True)
@@ -147,8 +159,9 @@ def align_lyrics(
                 pass2_segments = _map_words_to_lines(pass2_result, clean_lines, line_spans, language, None)
                 segments = wav2vec2_bert_2pass.merge_with_pass1(pass1_segments, pass2_segments)
 
-            _settle_word_ends(segments, audio)
+            _settle_word_ends(segments, audio, active)
             _trim_words_to_vocals(segments, audio)
+            _clamp_to_duration(segments, duration_secs)
             progress(90, f"Alignment complete: {len(segments)} segments, lang={language}")
             if segments:
                 print(f"[nightingale:LOG] First segment: '{segments[0]['text'][:100]}'", flush=True)
@@ -193,14 +206,16 @@ def align_lyrics(
     if cjk.is_cjk(language):
         segments = _map_chars_to_lines_cjk(
             align_result, clean_lines, line_token_pairs, line_spans, language, line_windows,
+            active,
         )
     else:
         segments = _map_words_to_lines(
-            align_result, clean_lines, line_spans, language, line_windows,
+            align_result, clean_lines, line_spans, language, line_windows, active,
         )
 
-    _settle_word_ends(segments, audio)
+    _settle_word_ends(segments, audio, active)
     _trim_words_to_vocals(segments, audio)
+    _clamp_to_duration(segments, duration_secs)
     _finalize_fill_marks(segments)
 
     progress(90, f"Alignment complete: {len(segments)} segments, lang={language}")
@@ -210,9 +225,17 @@ def align_lyrics(
 
     return {"language": language, "segments": segments, "source": "lyrics"}
 
-# LRC line timestamps are often a little early or late, so each line is aligned
-# against its window widened by this much on both sides.
-WINDOW_PAD_SECONDS = 0.5
+# LRC line timestamps are often a little early or late (they are tapped in by
+# hand, usually a beat after the singer starts), so each line is aligned
+# against its window widened by these amounts.
+WINDOW_PAD_BEFORE_SECONDS = 1.0
+WINDOW_PAD_AFTER_SECONDS = 0.6
+# A window runs until the next line, which after the last line before an
+# interlude can be half a minute of no singing. The aligner only gets this
+# much per sung syllable (and at least WINDOW_MIN_SECONDS) of it: less audio
+# through the model, and less room to stretch the line over the break.
+WINDOW_SECONDS_PER_UNIT = 1.0
+WINDOW_MIN_SECONDS = 6.0
 
 
 def _line_windows(raw, line_count: int) -> list[tuple[float, float]] | None:
@@ -242,36 +265,258 @@ def _line_windows(raw, line_count: int) -> list[tuple[float, float]] | None:
 def _window_segments(
     texts: list[str], windows: list[tuple[float, float]], duration: float,
 ) -> list[dict]:
-    """One alignment segment per non-empty line, spanning its padded window."""
-    return [
-        {
+    """One alignment segment per non-empty line, spanning its padded window
+    (cut short when it runs far past what the line could take to sing)."""
+    segments = []
+    for text, (start, end) in zip(texts, windows):
+        if not text:
+            continue
+        end = min(end, start + max(WINDOW_MIN_SECONDS, _units(text) * WINDOW_SECONDS_PER_UNIT))
+        segments.append({
             "text": text,
-            "start": max(0.0, start - WINDOW_PAD_SECONDS),
-            "end": min(duration, end + WINDOW_PAD_SECONDS),
-        }
-        for text, (start, end) in zip(texts, windows)
-        if text
-    ]
+            "start": round(max(0.0, start - WINDOW_PAD_BEFORE_SECONDS), 3),
+            "end": round(min(duration, end + WINDOW_PAD_AFTER_SECONDS), 3),
+        })
+    return segments
 
 
-def _chars_per_window_line(align_result: dict, counts: list[int]) -> list[list[dict]]:
+def _visible_len(text: str) -> int:
+    return sum(1 for ch in text if not ch.isspace())
+
+
+def _segments_per_line(align_result: dict, texts: list[str]) -> list[list[dict]]:
+    """Group the aligner's output segments by the line window they came from.
+
+    Each non-empty line was sent as its own segment, but the aligner does not
+    give back exactly one segment per input: WhisperX (and ``ctc_align``)
+    split a segment into sentences at ``.``/``!``/``?``, so a line like
+    "Oh! 사랑해" comes back as two. Matching outputs to lines by position then
+    shifts every later line onto its neighbour's words. Output segments keep
+    the input text (split at sentence ends, or whole when alignment failed),
+    so they are handed to lines by cumulative non-space character count
+    instead; empty lines (never sent) get no segments.
+    """
+    outputs = align_result.get("segments", [])
+    grouped: list[list[dict]] = []
+    pos = consumed = target = 0
+    for text in texts:
+        need = _visible_len(text or "")
+        if need == 0:
+            grouped.append([])
+            continue
+        target += need
+        taken: list[dict] = []
+        while pos < len(outputs) and consumed < target:
+            taken.append(outputs[pos])
+            consumed += _visible_len(str(outputs[pos].get("text", "")))
+            pos += 1
+        grouped.append(taken)
+    return grouped
+
+
+def _chars_per_window_line(
+    align_result: dict, texts: list[str], counts: list[int],
+) -> list[list[dict]]:
     """Aligned chars of each line when every line was its own alignment segment.
 
     A segment the aligner could not place comes back with no words, so lines
-    are matched to output segments one by one instead of slicing a flat char
-    stream, which would shift every later line. ``counts`` is each line's
-    alignment-char count; a line whose segment failed gets no chars.
+    are matched to output segments (see :func:`_segments_per_line`) instead
+    of slicing a flat char stream, which would shift every later line.
+    ``counts`` is each line's alignment-char count; a line whose segment
+    failed gets no chars.
     """
-    segments = align_result.get("segments", [])
-    lines: list[list[dict]] = []
-    for index, count in enumerate(counts):
-        chars = (
-            _collect_aligned({"segments": [segments[index]]})[:count]
-            if index < len(segments)
-            else []
+    return [
+        _collect_aligned({"segments": segs})[:count]
+        for segs, count in zip(_segments_per_line(align_result, texts), counts)
+    ]
+
+
+# Lyric files often carry lines nobody sings: songwriter credits at the top
+# (LRCLIB copies them from Korean music sites) and section labels. Aligned,
+# they grab the intro or the first sung line's audio.
+_CREDIT_LINE = re.compile(
+    r"^\s*[\[(]?\s*(작사|작곡|편곡|노래|가수|프로듀서|lyrics?(\s+by)?|lyricist|music\s+by|"
+    r"composed\s+by|composer|arranged\s+by|arranger|written\s+by|produced\s+by|producer|"
+    r"作詞|作曲|編曲|作词|编曲|演唱)\s*[:：]",
+    re.IGNORECASE,
+)
+_CREDIT_BY_LINE = re.compile(
+    r"^\s*(lyrics|words|music|composed|arranged|written|produced)\s+by\s+\S",
+    re.IGNORECASE,
+)
+_SECTION_LABEL = re.compile(
+    r"^\s*[\[(]\s*(verse|chorus|pre-?chorus|post-?chorus|hook|bridge|intro|outro|refrain|"
+    r"interlude|instrumental|간주|간주\s*중|전주|후렴|브릿지|코러스)"
+    r"(\s*\d+)?(\s*[:：-][^\])]*)?\s*[\])]\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_sung_line(text: str) -> bool:
+    """False for credit lines, bare section labels and lines with no letters."""
+    if not any(ch.isalnum() for ch in text):
+        return False
+    return not (_CREDIT_LINE.match(text) or _CREDIT_BY_LINE.match(text) or _SECTION_LABEL.match(text))
+
+
+def _fit_lrc_windows(
+    clean_lines: list[str],
+    line_spans: list,
+    line_windows: list[tuple[float, float]],
+    active,
+    duration: float,
+):
+    """Check LRC line windows against the vocals (see :mod:`lrc_sync`).
+
+    Returns ``(lines, spans, windows)``: the windows shifted onto the audio,
+    with lines outside the audio dropped, or ``windows=None`` (align the song
+    without windows) when the LRC does not fit these vocals.
+    """
+    import lrc_sync
+
+    fit = lrc_sync.fit_line_windows(line_windows, clean_lines, active, VOICE_HOP_SECONDS, duration)
+    if fit.windows is None:
+        print(
+            f"[nightingale:LOG] Not using LRC line timings: {fit.reason}; aligning the whole song",
+            flush=True,
         )
-        lines.append(chars)
-    return lines
+        return clean_lines, line_spans, None
+    kept = [i for i, w in enumerate(fit.windows) if w is not None]
+    if len(kept) < len(clean_lines):
+        print(
+            f"[nightingale:LOG] Dropped {len(clean_lines) - len(kept)} LRC lines that fall "
+            f"outside the audio",
+            flush=True,
+        )
+    print(
+        f"[nightingale:LOG] LRC line timings fit the vocals (r={fit.r:.2f}, shift "
+        f"{fit.shift:+.2f}s, tempo x{fit.scale:.4f}): aligning words within "
+        f"{len(kept)} line windows",
+        flush=True,
+    )
+    return (
+        [clean_lines[i] for i in kept],
+        [line_spans[i] for i in kept],
+        [fit.windows[i] for i in kept],
+    )
+
+
+# A line nothing could be aligned in is spread over where it is sung, assuming
+# about this long per sung syllable at most.
+MAX_SECONDS_PER_UNIT = 0.6
+EST_SECONDS_PER_UNIT = 0.3
+
+
+def _units(text: str) -> int:
+    import lrc_sync
+
+    return lrc_sync.sung_units(text)
+
+
+def _estimated_span(start: float, end: float, units: int, active) -> tuple[float, float]:
+    """Narrow ``[start, end]`` (a line's LRC window) to where it is likely sung.
+
+    A window runs to the next line, so it often includes a pause or a whole
+    interlude. The span starts at the first voiced frame inside the window
+    (or the window start), ends at the last voiced frame before the window
+    end, and lasts at most ``MAX_SECONDS_PER_UNIT`` per syllable.
+    """
+    hop = VOICE_HOP_SECONDS
+    lo, hi = start, end
+    if active is not None and len(active):
+        first = max(0, int(start / hop))
+        last = min(len(active), int(math.ceil(end / hop)))
+        voiced = [f for f in range(first, last) if active[f]] if last > first else []
+        if voiced:
+            lo = max(start, voiced[0] * hop)
+            hi = min(end, (voiced[-1] + 1) * hop)
+    hi = min(hi, lo + max(0.5, units * MAX_SECONDS_PER_UNIT))
+    if hi <= lo:
+        hi = min(end, lo + max(0.5, units * EST_SECONDS_PER_UNIT))
+    if hi <= lo:
+        hi = lo + 0.1
+    return round(lo, 3), round(hi, 3)
+
+
+def _spread_words(words: list[str], start: float, end: float) -> list[dict]:
+    """Estimated timings for ``words`` across ``[start, end]``, by syllable count."""
+    weights = [_units(w) for w in words]
+    total = sum(weights) or 1
+    out: list[dict] = []
+    t = start
+    for w, n in zip(words, weights):
+        e = t + (end - start) * n / total
+        out.append({"word": w, "start": round(t, 3), "end": round(e, 3), "estimated": True})
+        t = e
+    return out
+
+
+def _fallback_line(line_text: str, window: tuple[float, float], active) -> list[dict]:
+    """Estimated word timings for a line the aligner placed nothing in."""
+    words = line_text.split() or [line_text]
+    start, end = _estimated_span(window[0], window[1], _units(line_text), active)
+    return _spread_words(words, start, end)
+
+
+def _resolve_line_overlaps(segments: list[dict]) -> None:
+    """Keep consecutive lines from overlapping, words included.
+
+    Estimated words at the start of a line move after the previous line;
+    otherwise the previous line's words end where the next line starts (CTC
+    places onsets better than ends). Segment bounds follow their words.
+    """
+    for i in range(1, len(segments)):
+        prev, cur = segments[i - 1], segments[i]
+        pw, cw = prev.get("words") or [], cur.get("words") or []
+        if not pw or not cw:
+            continue
+        prev_end = max(w["end"] for w in pw)
+        if cw[0]["start"] >= prev_end:
+            continue
+        run = 0
+        while run < len(cw) and cw[run].get("estimated"):
+            run += 1
+        if run:
+            anchor = cw[run]["start"] if run < len(cw) else max(cw[run - 1]["end"], prev_end + 0.1 * run)
+            if anchor > prev_end:
+                cw[:run] = _respread(cw[:run], prev_end, anchor)
+        limit = cw[0]["start"]
+        for w in reversed(pw):
+            if w["end"] <= limit and w["start"] <= limit:
+                break
+            w["end"] = round(min(w["end"], limit), 3)
+            w["start"] = round(min(w["start"], w["end"]), 3)
+            limit = w["start"]
+        for seg in (prev, cur):
+            seg["start"] = seg["words"][0]["start"]
+            seg["end"] = max(seg["start"], seg["words"][-1]["end"])
+
+
+def _respread(entries: list[dict], start: float, end: float) -> list[dict]:
+    spread = _spread_words([e["word"] for e in entries], start, end)
+    for e, s in zip(entries, spread):
+        e["start"], e["end"] = s["start"], s["end"]
+        e.pop("_syl", None)
+    return entries
+
+
+def _clamp_to_duration(segments: list[dict], duration: float) -> None:
+    """Drop words that start after the audio ends and cut the rest at its end."""
+    removed = 0
+    for seg in segments:
+        words = seg.get("words") or []
+        kept = [w for w in words if w.get("start") is None or w["start"] < duration]
+        removed += len(words) - len(kept)
+        for w in kept:
+            if w.get("end") is not None and w["end"] > duration:
+                w["end"] = round(duration, 3)
+        seg["words"] = kept
+        if kept and kept[0].get("start") is not None:
+            seg["start"] = kept[0]["start"]
+            seg["end"] = max(seg["start"], kept[-1]["end"])
+    segments[:] = [seg for seg in segments if seg.get("words")]
+    if removed:
+        print(f"[nightingale:LOG] Dropped {removed} words timed after the end of the song", flush=True)
 
 
 # A vocal-stem pause at least this long ends a word; shorter dips are the
@@ -279,7 +524,7 @@ def _chars_per_window_line(align_result: dict, counts: list[int]) -> list[list[d
 WORD_END_SILENCE_SECONDS = 0.15
 
 
-def _settle_word_ends(segments: list[dict], audio) -> None:
+def _settle_word_ends(segments: list[dict], audio, active=None) -> None:
     """End each word where the singer actually stops, from the vocal stem.
 
     The player fills a word's colour linearly from its start to its end, so the
@@ -299,7 +544,8 @@ def _settle_word_ends(segments: list[dict], audio) -> None:
     ]
     if not words:
         return
-    active = vocal_activity(audio)
+    if active is None:
+        active = vocal_activity(audio)
     if not active.size or not active.any():
         return
     hop = VOICE_HOP_SECONDS
@@ -474,6 +720,7 @@ def _map_chars_to_lines_cjk(
     line_spans: list[list[tuple[int, int, str]]],
     language: str,
     line_windows: list[tuple[float, float]] | None = None,
+    active=None,
 ) -> list[dict]:
     """Map per-character whisperx timestamps onto fugashi/jieba tokens.
 
@@ -498,7 +745,9 @@ def _map_chars_to_lines_cjk(
     skipped_empty = 0
     window_chars = (
         _chars_per_window_line(
-            align_result, [sum(len(r) for _, r in pairs) for pairs in line_token_pairs],
+            align_result,
+            ["".join(r for _, r in pairs) for pairs in line_token_pairs],
+            [sum(len(r) for _, r in pairs) for pairs in line_token_pairs],
         )
         if line_windows is not None
         else None
@@ -526,8 +775,11 @@ def _map_chars_to_lines_cjk(
         fb_start = next((c["start"] for c in slice_chars if c["start"] is not None), None)
         fb_end = next((c["end"] for c in reversed(slice_chars) if c["end"] is not None), None)
         if line_windows is not None and (fb_start is None or fb_end is None):
-            # Nothing in this line aligned: spread it over its LRC window.
-            fb_start, fb_end = line_windows[index]
+            # Nothing in this line aligned: spread it over where its LRC
+            # window is sung.
+            fb_start, fb_end = _estimated_span(
+                *line_windows[index], _units(original), active,
+            )
 
         entries = cjk.attribute_chars_to_tokens(
             surfaces, slice_chars,
@@ -563,13 +815,7 @@ def _map_chars_to_lines_cjk(
             "words": valid,
         })
 
-    for i in range(1, len(segments)):
-        prev = segments[i - 1]
-        cur = segments[i]
-        if cur["start"] < prev["end"]:
-            cur["start"] = prev["end"]
-            if cur["end"] < cur["start"]:
-                cur["end"] = cur["start"]
+    _resolve_line_overlaps(segments)
 
     total_words = sum(len(s["words"]) for s in segments)
     print(
@@ -608,6 +854,7 @@ def _align_lyrics_qwen(
     vocal_end: float,
     pre_align_cleanup=None,
     line_windows: list[tuple[float, float]] | None = None,
+    active=None,
 ) -> list[dict] | None:
     """Align lyrics with Qwen3-ForcedAligner and map tokens back to lines.
 
@@ -635,7 +882,9 @@ def _align_lyrics_qwen(
         print(f"[nightingale:LOG] Qwen aligner failed: {e}", flush=True)
         return None
 
-    segments = _map_qwen_units_to_lines(result, clean_lines, line_spans, language, line_windows)
+    segments = _map_qwen_units_to_lines(
+        result, clean_lines, line_spans, language, line_windows, active,
+    )
     if not segments:
         return None
 
@@ -653,6 +902,7 @@ def _map_qwen_units_to_lines(
     line_spans: list[list[tuple[int, int, str]]],
     language: str,
     line_windows: list[tuple[float, float]] | None = None,
+    active=None,
 ) -> list[dict]:
     """Map Qwen's timed-token stream onto lyric lines.
 
@@ -715,8 +965,7 @@ def _map_qwen_units_to_lines(
             words.append(entry)
 
         if not words and line_windows is not None:
-            start, end = line_windows[index]
-            words = [{"word": line_text, "start": start, "end": end, "estimated": True}]
+            words = _fallback_line(line_text, line_windows[index], active)
         if not words:
             continue
 
@@ -735,13 +984,7 @@ def _map_qwen_units_to_lines(
             "words": words,
         })
 
-    for i in range(1, len(segments)):
-        prev = segments[i - 1]
-        cur = segments[i]
-        if cur["start"] < prev["end"]:
-            cur["start"] = prev["end"]
-            if cur["end"] < cur["start"]:
-                cur["end"] = cur["start"]
+    _resolve_line_overlaps(segments)
 
     joiner = "" if cjk.is_cjk(language) else " "
     return _split_long_segments(segments, joiner=joiner)
@@ -796,12 +1039,17 @@ def _map_words_to_lines(
     line_spans: list[list[tuple[int, int, str]]],
     language: str,
     line_windows: list[tuple[float, float]] | None = None,
+    active=None,
 ) -> list[dict]:
     """Map aligned word timestamps back to original lyric lines.
 
     Without LRC windows, walks the aligned stream with a single forward cursor
     and bounded lookahead. With windows, each line only searches its own output
-    segment so a failed line cannot consume a later line's timestamps.
+    segments so a failed line cannot consume a later line's timestamps.
+
+    Words the aligner could not place are spread between their timed
+    neighbours; a line with nothing placed is spread over where its window is
+    sung, or (without windows) over the gap its neighbours leave for it.
     """
     aligned = _collect_aligned(align_result)
     timed_count = sum(1 for a in aligned if a["start"] is not None and a["end"] is not None)
@@ -814,14 +1062,12 @@ def _map_words_to_lines(
     LOOKAHEAD = 6
     ai = 0
     window_words = (
-        [
-            _collect_aligned({"segments": [segment]})
-            for segment in align_result.get("segments", [])
-        ]
+        [_collect_aligned({"segments": segs}) for segs in _segments_per_line(align_result, clean_lines)]
         if line_windows is not None
         else None
     )
-    segments = []
+    # One entry per line: its timed words, or None when nothing was placed.
+    placed: list[list[dict] | None] = []
     missed_lyric_words = 0
     interpolated_drops = 0
 
@@ -868,13 +1114,18 @@ def _map_words_to_lines(
 
         if window_words is None:
             ai = line_ai
-        _interpolate_missing(word_entries)
+        bounds = line_windows[index] if line_windows is not None else (None, None)
+        _interpolate_missing(word_entries, *bounds)
 
         valid_words = [e for e in word_entries if e["start"] is not None]
         if not valid_words and line_windows is not None:
-            # Nothing in this line aligned: keep it as one token over its window.
-            start, end = line_windows[index]
-            valid_words = [{"word": line_text, "start": start, "end": end, "estimated": True}]
+            valid_words = _fallback_line(line_text, line_windows[index], active)
+        placed.append(valid_words or None)
+
+    estimated_lines = _place_unaligned_lines(placed, clean_lines, active)
+
+    segments = []
+    for line_text, spans, valid_words in zip(clean_lines, line_spans, placed):
         if not valid_words:
             continue
         if cjk.is_supported_lang(language) or spans:
@@ -892,44 +1143,109 @@ def _map_words_to_lines(
             "words": valid_words,
         })
 
-    for i in range(1, len(segments)):
-        prev = segments[i - 1]
-        cur = segments[i]
-        if cur["start"] < prev["end"]:
-            cur["start"] = prev["end"]
-            if cur["end"] < cur["start"]:
-                cur["end"] = cur["start"]
+    _resolve_line_overlaps(segments)
 
     total_words = sum(len(s["words"]) for s in segments)
     print(
         f"[nightingale:LOG] Lyrics alignment: {len(segments)} lines preserved, "
         f"{total_words} words ({interpolated_drops} interpolated from NaN, "
-        f"{missed_lyric_words} unmatched lyric words)",
+        f"{missed_lyric_words} unmatched lyric words, {estimated_lines} whole lines estimated)",
         flush=True,
     )
 
     return _split_long_segments(segments, joiner=" ")
 
 
-def _interpolate_missing(word_entries: list[dict]):
-    """Fill in timestamps for words the aligner couldn't place, using neighbors."""
-    unset = [i for i, e in enumerate(word_entries) if e["start"] is None]
-    set_entries = [e for e in word_entries if e["start"] is not None]
+# A whole unaligned line is only placed in a gap at least this long per syllable
+# (shorter gaps can't hold it; the line is then left out as before).
+MIN_GAP_SECONDS_PER_UNIT = 0.08
 
-    if not unset or not set_entries:
+
+def _place_unaligned_lines(placed: list, clean_lines: list[str], active) -> int:
+    """Give lines with no aligned word estimated timings between their neighbours.
+
+    Without LRC windows a line can come back with nothing placed (every word
+    unmatched or untimed). Dropping it hides a sung line, so runs of such
+    lines share the gap between the previous placed line's end and the next
+    one's start, narrowed to where the vocals sound. Returns how many lines
+    were placed this way.
+    """
+    count = 0
+    i = 0
+    while i < len(placed):
+        if placed[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(placed) and not placed[j]:
+            j += 1
+        prev_end = placed[i - 1][-1]["end"] if i > 0 else None
+        next_start = placed[j][0]["start"] if j < len(placed) else None
+        run_lines = clean_lines[i:j]
+        units = sum(_units(t) for t in run_lines)
+        if prev_end is None and next_start is not None:
+            prev_end = max(0.0, next_start - units * EST_SECONDS_PER_UNIT)
+        if next_start is None and prev_end is not None:
+            next_start = prev_end + units * EST_SECONDS_PER_UNIT
+        if prev_end is None or next_start is None or next_start - prev_end < units * MIN_GAP_SECONDS_PER_UNIT:
+            i = j
+            continue
+        lo, hi = _estimated_span(prev_end, next_start, units, active)
+        weights = [_units(t) for t in run_lines]
+        t = lo
+        for k, (text, n) in enumerate(zip(run_lines, weights)):
+            e = t + (hi - lo) * n / sum(weights)
+            placed[i + k] = _spread_words(text.split() or [text], t, e)
+            t = e
+            count += 1
+        i = j
+    return count
+
+
+def _interpolate_missing(word_entries: list[dict], lo: float | None = None, hi: float | None = None):
+    """Fill in timestamps for words the aligner couldn't place, using neighbors.
+
+    A run of unplaced words between two timed words shares the gap between
+    them by syllable count; when there is (almost) no gap, the run takes the
+    second half of the previous word, which the aligner most likely stretched
+    over it. Runs before the first or after the last timed word extend outward
+    by an estimated length, within ``lo``/``hi`` (the line's window) when given.
+    """
+    n = len(word_entries)
+    timed = [i for i, e in enumerate(word_entries) if e["start"] is not None]
+    if not timed or len(timed) == n:
         return
 
-    for ui in unset:
-        prev_end = set_entries[0]["start"]
-        next_start = set_entries[-1]["end"]
-        for j in range(ui - 1, -1, -1):
-            if word_entries[j]["start"] is not None:
-                prev_end = word_entries[j]["end"]
-                break
-        for j in range(ui + 1, len(word_entries)):
-            if word_entries[j]["start"] is not None:
-                next_start = word_entries[j]["start"]
-                break
-        mid = (prev_end + next_start) / 2
-        word_entries[ui]["start"] = round(prev_end, 3)
-        word_entries[ui]["end"] = round(mid, 3)
+    i = 0
+    while i < n:
+        if word_entries[i]["start"] is not None:
+            i += 1
+            continue
+        j = i
+        while j < n and word_entries[j]["start"] is None:
+            j += 1
+        run = word_entries[i:j]
+        est = sum(_units(e["word"]) for e in run) * EST_SECONDS_PER_UNIT
+        prev = word_entries[i - 1] if i > 0 else None
+        nxt = word_entries[j] if j < n else None
+        if prev is not None and nxt is not None:
+            start, end = prev["end"], nxt["start"]
+            if end - start < 0.05 * len(run):
+                start = prev["start"] + max(0.0, prev["end"] - prev["start"]) / 2
+                end = max(start, nxt["start"])
+                prev["end"] = round(start, 3)
+                prev.pop("_syl", None)
+        elif nxt is not None:
+            end = nxt["start"]
+            start = end - est
+            if lo is not None:
+                start = max(start, min(lo, end))
+            start = max(0.0, start)
+        else:
+            start = prev["end"]
+            end = start + est
+            if hi is not None:
+                end = min(end, max(hi, start))
+        for e, s in zip(run, _spread_words([e["word"] for e in run], start, end)):
+            e["start"], e["end"] = s["start"], s["end"]
+        i = j
