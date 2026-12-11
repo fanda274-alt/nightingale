@@ -109,4 +109,7 @@ def refine_with_pauses(
     with gpu_model(f"wav2vec2-bert-2pass:{device}") as held:
         model_state = wav2vec2_bert_align.load_model(device)
         held.append(model_state["model"])
-        return wav2vec2_bert_align.wav2vec2_bert_align(chunk_transcript, model_state, audio, device)
+        result = wav2vec2_bert_align.wav2vec2_bert_align(chunk_transcript, model_state, audio, device)
+        # Release before gpu_model's cleanup runs, not after it.
+        del model_state
+    return result

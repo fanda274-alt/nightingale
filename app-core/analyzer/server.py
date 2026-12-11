@@ -311,10 +311,12 @@ def main():
             if ctype == "quit":
                 break
             if ctype == "analyze":
+                failed = False
                 try:
                     _run_with_heartbeat(wfile, lambda: process_song(cmd, device))
                     _send(wfile, {"type": "done", "hash": cmd.get("hash", "")})
                 except Exception as e:
+                    failed = True
                     traceback.print_exc(file=sys.stderr)
                     if is_oom(e):
                         snap = vram_snapshot()
@@ -323,8 +325,14 @@ def main():
                                 f"[nightingale:LOG] OOM in process_song; vram={snap}",
                                 file=sys.stderr, flush=True,
                             )
-                        end_of_song_cleanup()
                     _send(wfile, _error_payload(e, device, traceback.format_exc()))
+                if failed:
+                    # Outside the except block: until it ends, the exception's
+                    # traceback keeps every frame of the failed song alive
+                    # (models, whole-song audio), so cleaning up inside it (or
+                    # in process_song's finally) frees nothing. The next song
+                    # also reads free RAM to pick its tier.
+                    end_of_song_cleanup()
             else:
                 _send(wfile, {"type": "error", "kind": "generic", "msg": f"Unknown command: {ctype!r}"})
     finally:

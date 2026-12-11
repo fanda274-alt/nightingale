@@ -85,6 +85,8 @@ def separate_stems(audio_path: str, work_dir: str, device: str) -> tuple[str, st
 
         source_names = model.sources
         vocals_idx = source_names.index("vocals")
+        # Drop this frame's reference so gpu_model's cleanup frees the model.
+        del model
 
         vocals = sources[vocals_idx] * ref.abs().max() + ref.mean()
         instrumental = wav - vocals
@@ -157,6 +159,10 @@ def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple
         load_path = _ensure_wav(audio_path, work_dir)
         progress(20, "Separating vocals from instrumentals...")
         output_files = separator.separate(load_path)
+        # Drop this frame's reference so gpu_model's cleanup frees the model
+        # (~3 GB peak with Roformer) before the stems are encoded and the
+        # next stage loads its own model.
+        del separator
 
     print(f"[nightingale:LOG] Separator outputs: {output_files}", flush=True)
 

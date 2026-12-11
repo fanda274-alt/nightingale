@@ -112,28 +112,47 @@ def hard_free_gpu(tag: str = "") -> None:
         log_vram(f"after_free:{tag}")
 
 
-_libc_trim = None
+_heap_trim = None
+
+
+def _load_heap_trim():
+    """The C runtime's "give free heap pages back" call, or None."""
+    import ctypes
+
+    if sys.platform.startswith("linux"):
+        malloc_trim = ctypes.CDLL("libc.so.6").malloc_trim
+        malloc_trim.argtypes = (ctypes.c_size_t,)
+        malloc_trim.restype = ctypes.c_int
+        return lambda: malloc_trim(0)
+    if sys.platform == "win32":
+        # Python and torch share the UCRT heap; _heapmin is HeapCompact on it,
+        # which decommits free ranges the heap keeps after large frees.
+        heapmin = ctypes.CDLL("ucrtbase")._heapmin
+        heapmin.argtypes = ()
+        heapmin.restype = ctypes.c_int
+        return heapmin
+    return None
 
 
 def _trim_host_heap() -> None:
-    """CPU-only: hand freed heap pages back to the OS (glibc keeps them).
+    """CPU-only: hand freed heap pages back to the OS.
 
     Model weights and whole-song tensors are freed between phases, but glibc
-    keeps the pages mapped, so the next model's load grows the process
-    instead of reusing them. Windows' heap releases large blocks on free, so
-    this is a no-op there.
+    keeps the pages mapped (and the Windows heap keeps blocks below its
+    ~1 MB direct-allocation threshold committed), so the next model's load
+    grows the process instead of reusing them.
     """
-    global _libc_trim
-    if _libc_trim is False or not sys.platform.startswith("linux"):
+    global _heap_trim
+    if _heap_trim is False:
         return
     try:
-        if _libc_trim is None:
-            import ctypes
-
-            _libc_trim = ctypes.CDLL("libc.so.6").malloc_trim
-        _libc_trim(0)
+        if _heap_trim is None:
+            _heap_trim = _load_heap_trim() or False
+            if _heap_trim is False:
+                return
+        _heap_trim()
     except Exception:
-        _libc_trim = False
+        _heap_trim = False
 
 
 def move_to_cpu(model) -> None:
@@ -205,12 +224,14 @@ def gpu_model(name: str):
     try:
         yield holder
     finally:
-        for m in holder:
+        # pop() rather than a for loop: the loop variable still referenced
+        # the last model while hard_free_gpu ran, so a model in a reference
+        # cycle survived the gc.collect and heap trim meant to free it.
+        while holder:
             try:
-                move_to_cpu(m)
+                move_to_cpu(holder.pop())
             except Exception:
                 pass
-        holder.clear()
         hard_free_gpu(name)
 
 
