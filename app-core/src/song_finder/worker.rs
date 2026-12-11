@@ -148,7 +148,8 @@ fn audio_fallback(
     runner: &dyn FinderRunner,
     lib: &dyn LibraryOps,
 ) -> Result<Option<SongFinderCandidate>, JobError> {
-    let mut candidates = runner.search(query, DownloadMode::Audio)?;
+    let length = super::song_length::typed_song_length(query);
+    let mut candidates = runner.search(query, DownloadMode::Audio, length)?;
     let downloaded_ids = lock_store().downloaded_ids.clone();
     mark_already_have(&mut candidates, &lib.keys(false), &downloaded_ids);
     Ok(candidates
@@ -197,7 +198,8 @@ fn run_job(
         Some(chosen) => chosen,
         None => {
             set_status(id, JobStatus::Searching);
-            let (mut candidates, _) = search_for_mode(runner, &query, mode)?;
+            let song_length = || super::song_length::typed_song_length(&query);
+            let (mut candidates, _) = search_for_mode(runner, &query, mode, &song_length)?;
             let downloaded_ids = lock_store().downloaded_ids.clone();
             let keys = lib.keys(mode == DownloadMode::Karaoke);
             mark_already_have(&mut candidates, &keys, &downloaded_ids);

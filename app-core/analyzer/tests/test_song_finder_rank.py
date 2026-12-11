@@ -208,6 +208,45 @@ class RankDetails(unittest.TestCase):
         self.assertEqual(cands[0].id.rstrip("_"), "lyric")
         self.assertIn("other_length", cands[1].notes)
 
+    def test_given_length_picks_among_disagreeing_uploads(self):
+        # No official audio and no two uploads agree, so nothing is guessed;
+        # LRCLIB's length then picks the full-length upload over the cut one.
+        entries = [
+            e("cut", "임영웅 - 사랑은 늘 도망가 (1절)", "노래 모음", m(2, 30), 9_000_000),
+            e("full", "임영웅 - 사랑은 늘 도망가 / 가사", "가사 맛집", m(4, 7), 600_000),
+        ]
+        self.assertEqual(first_pick("임영웅 사랑은 늘 도망가", "audio", entries), "cut")
+        cands = sf.rank_candidates(entries, "임영웅 사랑은 늘 도망가", False, expected_duration=248.5)
+        self.assertEqual(cands[0].id.rstrip("_"), "full")
+
+    def test_wrong_given_length_is_ignored(self):
+        entries = [
+            e("mv", "[MV] IU(아이유) _ Good Day(좋은 날)", "1theK (원더케이)", m(3, 58), 98_000_000, True),
+            e("topic", "좋은 날", "아이유 - Topic", m(3, 53), 1_200_000),
+            e("lyric", "아이유 (IU) - 좋은 날 (Good Day) [가사/Lyrics]", "멜로디 가사", m(3, 53), 900_000),
+        ]
+        plain = sf.rank_candidates(entries, "아이유 좋은 날", False)
+        # A length that matches no upload (another song's LRCLIB entry, say)
+        # changes nothing: the guess from the results is used as before.
+        wrong = sf.rank_candidates(entries, "아이유 좋은 날", False, expected_duration=301.0)
+        self.assertEqual([c.id for c in wrong], [c.id for c in plain])
+        self.assertEqual([c.score for c in wrong], [c.score for c in plain])
+        self.assertEqual(wrong[0].id.rstrip("_"), "topic")
+
+    def test_given_length_must_agree_with_the_official_audio_when_there_is_one(self):
+        entries = [
+            e("topic", "좋은 날", "아이유 - Topic", m(3, 53), 1_200_000),
+            e("mv", "[MV] IU(아이유) _ Good Day(좋은 날)", "1theK (원더케이)", m(3, 58), 98_000_000, True),
+        ]
+        cands = sf.rank_candidates(entries, "아이유 좋은 날", False)
+        # 238 s only agrees with the music video (with its intro), not the
+        # official audio, so the official audio's length still decides.
+        self.assertEqual(sf.trusted_duration(cands, 238.0), float(m(3, 53)))
+        self.assertEqual(sf.trusted_duration(cands, 234.5), 234.5)
+        self.assertEqual(sf.trusted_duration(cands, None), float(m(3, 53)))
+        ranked = sf.rank_candidates(entries, "아이유 좋은 날", False, expected_duration=238.0)
+        self.assertEqual(ranked[0].id.rstrip("_"), "topic")
+
     def test_length_is_not_used_in_video_mode(self):
         entries = [
             e("mv", "[MV] 임영웅 - 사랑은 늘 도망가", "임영웅 Lim Young Woong", m(5, 41), 52_000_000, True),

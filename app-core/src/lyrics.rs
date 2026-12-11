@@ -263,6 +263,33 @@ fn lrclib_results(song: &Song) -> LrclibResults {
     results
 }
 
+/// One LRCLIB request for a typed song search may take this long; the song
+/// finder searches YouTube without the length rather than wait longer.
+const TYPED_LENGTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// The song's length for a search the user typed in the song finder
+/// ("아이유 좋은 날"), from one free-text LRCLIB search. `Err` when LRCLIB could
+/// not be asked (no connection, timeout, bad reply), `Ok(None)` when it
+/// answered but no length is clearly this song's
+/// (`lyrics_search::typed_song_length`).
+pub(crate) fn lrclib_typed_song_length(query: &str) -> Result<Option<f64>, ()> {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(TYPED_LENGTH_TIMEOUT))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    let found = lrclib_search(&agent, &[("q", query.to_string())]).ok_or(())?;
+    Ok(lyrics_search::typed_song_length(
+        query,
+        found.iter().map(|r| {
+            (
+                r.track_name.as_str(),
+                r.artist_name.as_str(),
+                r.duration_secs,
+            )
+        }),
+    ))
+}
+
 /// Every LRCLIB result with lyrics for the song, the ones that are this song
 /// first. The lyrics editor lists them all; the analyzer only takes a match.
 pub(crate) fn lrclib_candidates(song: &Song) -> Vec<LrclibCandidate> {
