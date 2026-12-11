@@ -257,6 +257,21 @@ class TrimTest(unittest.TestCase):
             self.assertFalse(small.exists())
             self.assertEqual(done.stat().st_size, 10)
 
+    def test_fragment_downloads_restart_instead_of_losing_fragments(self):
+        # yt-dlp appends fragment n+1 to the .part and keeps n in the .ytdl file;
+        # cutting the .part alone would leave a hole in the finished file.
+        with tempfile.TemporaryDirectory() as d:
+            part = Path(d, "a.f234.mp4.part")
+            part.write_bytes(b"\x01" * 5000)
+            ytdl = Path(d, "a.f234.mp4.ytdl")
+            ytdl.write_text('{"downloader": {"current_fragment": {"index": 7}}}')
+            plain = Path(d, "a.f140.m4a.part")
+            plain.write_bytes(b"\x01" * 5000)
+            self.assertEqual(sf.trim_partials(Path(d), margin=1000), 2)
+            self.assertFalse(part.exists())
+            self.assertFalse(ytdl.exists())
+            self.assertEqual(plain.stat().st_size, 4000)
+
 
 class SweepTest(unittest.TestCase):
     def test_old_resume_folders_go_and_recent_or_busy_ones_stay(self):
