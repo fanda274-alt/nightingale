@@ -5,9 +5,11 @@
 //! Every operation goes through [`with_conn`] so the mutex scope stays tight.
 
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use diesel::connection::{AnsiTransactionManager, TransactionManager};
 use diesel::prelude::*;
+use diesel::result::Error as DieselError;
 use diesel::sqlite::SqliteConnection;
 
 use crate::error::NightingaleError;
@@ -29,9 +31,12 @@ pub(super) fn install(conn: SqliteConnection) -> Result<(), NightingaleError> {
 
 pub(super) fn replace_or_install(conn: SqliteConnection) -> Result<(), String> {
     if let Some(existing) = LIBRARY_DB.get() {
+        // The old connection is thrown away, so whatever a panic left in it
+        // does not matter.
         let mut guard = existing
             .lock()
-            .map_err(|_| "library db connection lock poisoned")?;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        existing.clear_poison();
         *guard = conn;
         return Ok(());
     }
@@ -83,16 +88,107 @@ pub(super) fn open_connection(path: &Path) -> Result<SqliteConnection, Nightinga
 pub(crate) fn with_conn<T>(
     f: impl FnOnce(&mut SqliteConnection) -> Result<T, NightingaleError>,
 ) -> Result<T, NightingaleError> {
-    let mut guard = LIBRARY_DB
+    let mutex = LIBRARY_DB
         .get()
-        .ok_or_else(|| NightingaleError::from("init_library not called"))?
-        .lock()
-        .map_err(|_| NightingaleError::from("library db connection lock poisoned"))?;
+        .ok_or_else(|| NightingaleError::from("init_library not called"))?;
+    let mut guard = lock_recovering(mutex)?;
     f(&mut guard)
+}
+
+/// Most transactions a panic can leave open: `transaction` nests through
+/// savepoints, and the code here nests at most two deep.
+const MAX_OPEN_TRANSACTIONS: usize = 16;
+
+/// Locks the connection, recovering from a panic in an earlier `with_conn`
+/// callback. A poisoned lock used to fail every library query until the app
+/// restarted. Diesel does not roll back a transaction whose closure panicked,
+/// so it is rolled back here (every write in it is lost, as it should be); the
+/// connection is used again only once it is back outside any transaction,
+/// otherwise each later write would land in a transaction never committed.
+fn lock_recovering(
+    mutex: &Mutex<SqliteConnection>,
+) -> Result<MutexGuard<'_, SqliteConnection>, NightingaleError> {
+    let poisoned = match mutex.lock() {
+        Ok(guard) => return Ok(guard),
+        Err(poisoned) => poisoned,
+    };
+    let mut guard = poisoned.into_inner();
+    for _ in 0..MAX_OPEN_TRANSACTIONS {
+        match AnsiTransactionManager::rollback_transaction(&mut *guard) {
+            Ok(()) => {}
+            Err(DieselError::NotInTransaction) => {
+                tracing::warn!("[library_db] recovered the connection after a panic");
+                mutex.clear_poison();
+                return Ok(guard);
+            }
+            Err(error) => {
+                return Err(NightingaleError::from(format!(
+                    "library db connection unusable after a panic: {error}"
+                )));
+            }
+        }
+    }
+    Err(NightingaleError::from(
+        "library db connection unusable after a panic: transaction still open",
+    ))
 }
 
 pub(crate) fn with_conn_mut<T>(
     f: impl FnOnce(&mut SqliteConnection) -> Result<T, NightingaleError>,
 ) -> Result<T, NightingaleError> {
     with_conn(f)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use diesel::connection::SimpleConnection;
+
+    use super::*;
+
+    #[test]
+    fn panic_inside_a_transaction_does_not_lock_the_library_for_good() {
+        let mut conn = SqliteConnection::establish(":memory:").unwrap();
+        conn.batch_execute("CREATE TABLE t (v INTEGER)").unwrap();
+        let mutex = Mutex::new(conn);
+
+        let crashed = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let mut guard = lock_recovering(&mutex).unwrap();
+                    let _ = guard.transaction::<(), DieselError, _>(|conn| {
+                        conn.batch_execute("INSERT INTO t VALUES (1)")?;
+                        panic!("bad song file");
+                    });
+                })
+                .join()
+        });
+        assert!(crashed.is_err());
+        assert!(mutex.is_poisoned());
+
+        let mut guard = lock_recovering(&mutex).unwrap();
+        assert!(!mutex.is_poisoned());
+        guard
+            .transaction::<(), DieselError, _>(|conn| conn.batch_execute("INSERT INTO t VALUES (2)"))
+            .unwrap();
+        drop(guard);
+
+        // Only the committed row is there: the half-done transaction was
+        // rolled back, and the new one was really committed.
+        let mut guard = mutex.lock().unwrap();
+        #[derive(QueryableByName)]
+        struct Count {
+            #[diesel(sql_type = diesel::sql_types::BigInt)]
+            n: i64,
+        }
+        let rows: Vec<Count> = diesel::sql_query("SELECT COUNT(*) AS n FROM t WHERE v = 2")
+            .load(&mut *guard)
+            .unwrap();
+        assert_eq!(rows[0].n, 1);
+        let rows: Vec<Count> = diesel::sql_query("SELECT COUNT(*) AS n FROM t")
+            .load(&mut *guard)
+            .unwrap();
+        assert_eq!(rows[0].n, 1);
+        assert!(guard.batch_execute("COMMIT").is_err(), "no transaction left open");
+    }
 }
