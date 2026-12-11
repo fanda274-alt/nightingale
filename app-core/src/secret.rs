@@ -17,7 +17,7 @@
 //! plaintext on decrypt and re-encrypted on the next save — that's the
 //! migration story.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use base64::Engine;
@@ -25,7 +25,7 @@ use base64::engine::general_purpose::STANDARD_NO_PAD as B64;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 
-use crate::cache::default_nightingale_dir;
+use crate::cache::{default_nightingale_dir, write_file_atomic};
 
 const KDF_CONTEXT: &str = "nightingale 2026-05 secret-v1";
 const ENVELOPE_PREFIX: &str = "enc:v1:";
@@ -78,17 +78,22 @@ pub(crate) fn is_encrypted(value: &str) -> bool {
 
 fn derive_key() -> [u8; 32] {
     static CACHED: OnceLock<[u8; 32]> = OnceLock::new();
-    *CACHED.get_or_init(|| {
-        let seed = machine_seed();
-        blake3::derive_key(KDF_CONTEXT, seed.as_bytes())
-    })
+    if let Some(key) = CACHED.get() {
+        return *key;
+    }
+    match machine_seed() {
+        Some(seed) => *CACHED.get_or_init(|| blake3::derive_key(KDF_CONTEXT, seed.as_bytes())),
+        // Not cached: once the key file can be read again (a lock held by a
+        // virus scanner is gone), later calls use the real key.
+        None => blake3::derive_key(KDF_CONTEXT, b"nightingale-fallback-seed"),
+    }
 }
 
-fn machine_seed() -> String {
+fn machine_seed() -> Option<String> {
     if let Some(id) = read_machine_id() {
-        return id;
+        return Some(id);
     }
-    read_or_create_keyfile().unwrap_or_else(|_| "nightingale-fallback-seed".to_string())
+    read_or_create_keyfile().ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -159,11 +164,33 @@ fn keyfile_path() -> PathBuf {
 }
 
 fn read_or_create_keyfile() -> std::io::Result<String> {
-    let path = keyfile_path();
-    if let Ok(existing) = std::fs::read_to_string(&path) {
-        let trimmed = existing.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
+    read_or_create_keyfile_at(&keyfile_path())
+}
+
+/// Reads the seed, creating it only when the file does not exist (or is
+/// empty, which only a cut-off write could leave). Any other read error, such
+/// as the file being held open by a virus scanner on Windows, is retried a few
+/// times and then returned: writing a new seed then would make every stored
+/// secret undecryptable for good.
+fn read_or_create_keyfile_at(path: &Path) -> std::io::Result<String> {
+    let mut attempt = 0;
+    loop {
+        match std::fs::read_to_string(path) {
+            Ok(existing) => {
+                let trimmed = existing.trim();
+                if !trimmed.is_empty() {
+                    return Ok(trimmed.to_string());
+                }
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => {
+                attempt += 1;
+                if attempt >= 5 {
+                    return Err(error);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
         }
     }
     if let Some(parent) = path.parent() {
@@ -172,11 +199,50 @@ fn read_or_create_keyfile() -> std::io::Result<String> {
     let mut bytes = [0u8; 32];
     bytes.iter_mut().for_each(|b| *b = rand::random::<u8>());
     let seed = B64.encode(bytes);
-    std::fs::write(&path, &seed)?;
+    write_file_atomic(path, seed.as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
     Ok(seed)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ng-secret-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn seed_is_created_once_and_then_kept() {
+        let dir = temp_dir("create");
+        let path = dir.join("sub").join(".secret_seed");
+        let created = read_or_create_keyfile_at(&path).unwrap();
+        assert!(!created.is_empty());
+        assert_eq!(read_or_create_keyfile_at(&path).unwrap(), created);
+        let leftovers = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(leftovers, 1, "no temporary file is left behind");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_seed_is_not_replaced() {
+        let dir = temp_dir("unreadable");
+        // A directory in the seed's place cannot be read, like a file that is
+        // locked; the seed must not be overwritten with a new one.
+        let path = dir.join(".secret_seed");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("keep"), "x").unwrap();
+
+        assert!(read_or_create_keyfile_at(&path).is_err());
+        assert!(path.join("keep").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
