@@ -781,13 +781,18 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
                 password: String,
             }
             let args: Args = deserialize(payload)?;
-            let result =
+            // Network calls with 10 s/30 s timeouts: off the async workers, as
+            // for Plex, so a weak connection does not hold up other commands.
+            let result = blocking(move || {
                 app_core::jellyfin_login(&args.base_url, &args.username, &args.password, None)
-                    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+            })
+            .await?
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
             Ok(serde_json::to_value(result).map_err(serde_err)?)
         }
         "jellyfin_ping" => {
-            Ok(serde_json::to_value(app_core::jellyfin_ping_current()).map_err(serde_err)?)
+            let health = blocking(app_core::jellyfin_ping_current).await?;
+            Ok(serde_json::to_value(health).map_err(serde_err)?)
         }
         "navidrome_login" => {
             #[derive(Deserialize)]
@@ -798,12 +803,16 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
                 password: String,
             }
             let args: Args = deserialize(payload)?;
-            let result = app_core::navidrome_login(&args.base_url, &args.username, &args.password)
-                .map_err(|e| ApiError::bad_request(e.to_string()))?;
+            let result = blocking(move || {
+                app_core::navidrome_login(&args.base_url, &args.username, &args.password)
+            })
+            .await?
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
             Ok(serde_json::to_value(result).map_err(serde_err)?)
         }
         "navidrome_ping" => {
-            Ok(serde_json::to_value(app_core::navidrome_ping_current()).map_err(serde_err)?)
+            let health = blocking(app_core::navidrome_ping_current).await?;
+            Ok(serde_json::to_value(health).map_err(serde_err)?)
         }
         "plex_begin_pin" => {
             #[derive(Deserialize)]
