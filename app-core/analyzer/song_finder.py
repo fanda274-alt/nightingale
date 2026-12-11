@@ -78,14 +78,17 @@ _VOICE_VERBS_GLUED = r"(?:틀어|재생해|검색해|다운받아|다운로드�
 # 제목에도 흔한 말('날 찾아줘', '사랑해줘')은 띄어 말했고 끝맺음이 있을 때만 떼요.
 _VOICE_VERBS_SPACED = r"(?:찾아|받아|불러|해|켜|보여|노래\s*해|재생\s*해|검색\s*해|틀어)"
 VOICE_SUFFIX_RE = re.compile(
-    rf"\s*(?:{_VOICE_VERBS_GLUED}\s*{_VOICE_ENDINGS}?|(?:^|(?<=\s)){_VOICE_VERBS_SPACED}\s*{_VOICE_ENDINGS}"
-    rf"|(?:^|(?<=\s))(?:재생|플레이))\s*[.!?~]*\s*$"
+    rf"\s*(?:{_VOICE_VERBS_GLUED}\s*{_VOICE_ENDINGS}?|(?:^|(?<=\s))(?P<spaced>{_VOICE_VERBS_SPACED})\s*{_VOICE_ENDINGS}"
+    rf"|(?:^|(?<=\s))(?:재생|플레이|검색))\s*[.!?~]*\s*$"
 )
+# 부탁처럼 들려도 바로 앞이 목적어('나를', '이름을')면 제목의 일부예요: '나를 찾아줘', '내 이름을 불러줘'.
+# '노래를 찾아줘'·'곡을 틀어줘'처럼 노래를 가리키는 말은 부탁이에요.
+_VOICE_NOT_OBJECTS = ("노래를", "곡을", "거를", "것을", "걸")
 # 부탁 앞의 군말: '좀', '노래', '곡', '노래를', 'X라는 노래'
 _VOICE_PLEASE_RE = re.compile(r"(?:^|\s)좀\s*$")
 # '노래' 앞에 오면 '이 노래'·'옛 노래'처럼 그 자체가 제목일 만한 말
 _SONG_MODIFIERS = {"이", "그", "저", "내", "네", "새", "옛", "첫", "이런", "그런", "저런", "우리", "사랑", "슬픈",
-                   "아픈", "작은", "너의", "나의"}
+                   "아픈", "작은", "너의", "나의", "아무"}
 _VOICE_SONG_RE = re.compile(r"(?:^|(?<=\s)|(?P<quote>이?라는)\s*)(?:노래|곡)(?:을|를)?\s*$")
 
 
@@ -112,8 +115,34 @@ def _strip_song_word(text: str) -> str:
     if not words:
         return text
     last = words[-1]
-    if last in _SONG_MODIFIERS or (len(last) > 1 and last.endswith("의")):  # '이 노래', '너의 노래'
+    # '이 노래', '너의 노래', '아무 노래', '내가 부르던 노래'·'그대에게 바치는 노래'(꾸미는 말 뒤)
+    if last in _SONG_MODIFIERS or (len(last) > 1 and last[-1] in "의는던"):
         return text
+    return head
+
+
+def _is_object_word(word: str) -> bool:
+    """'나를'·'이름을'처럼 목적어 토씨가 붙은 말인지. '을'은 받침 뒤, '를'은 받침 없는 글자 뒤에만
+    토씨라서 '가을'·'마을' 같은 낱말은 목적어로 보지 않아요."""
+    if len(word) < 2 or word in _VOICE_NOT_OBJECTS or word.endswith("노래를"):
+        return False
+    before = word[-2]
+    if not 0xAC00 <= ord(before) <= 0xD7A3:
+        return False
+    if word[-1] == "을":
+        return _has_final_consonant(before)
+    if word[-1] == "를":
+        return not _has_final_consonant(before)
+    return False
+
+
+def _strip_voice_suffix(text: str) -> str:
+    m = VOICE_SUFFIX_RE.search(text)
+    if not m:
+        return text
+    head = text[:m.start()]
+    if m.group("spaced") and head.split() and _is_object_word(head.split()[-1]):
+        return text  # '나를 찾아줘', '내 이름을 불러줘'는 제목
     return head
 
 
@@ -127,7 +156,7 @@ def clean_voice_text(text: str) -> str:
     prev = None
     while cleaned != prev:
         prev = cleaned
-        cleaned = re.sub(r"[\s.!?~]+$", "", VOICE_SUFFIX_RE.sub("", cleaned))
+        cleaned = re.sub(r"[\s.!?~]+$", "", _strip_voice_suffix(cleaned))
         cleaned = _VOICE_PLEASE_RE.sub("", cleaned).strip() or cleaned
         cleaned = _strip_song_word(cleaned).strip()
         if len(normalize(cleaned)) < 2:  # '날 찾아줘'의 '날'처럼 한 글자만 남으면 제목째 말한 것
