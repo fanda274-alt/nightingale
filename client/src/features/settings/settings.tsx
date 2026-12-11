@@ -13,6 +13,7 @@ import {
   LYRICS_VERTICAL_POSITIONS,
   MODELS,
   NAV,
+  ON_OFF_OPTIONS,
   PLAYBACK_MODES,
   PLAYBACK_SCALE_MAX,
   PLAYBACK_SCALE_MIN,
@@ -100,6 +101,7 @@ const analysisSettings = (config: AppConfig | undefined) => {
       beamSize: DEFAULTS.beam_size,
       alignBackend: DEFAULTS.align_backend,
       autoAnalyze: DEFAULTS.auto_analyze,
+      tjTiming: DEFAULTS.tj_timing,
       batchSize: DEFAULTS.batch_size,
       vocalThreshold: DEFAULTS.vocal_detection_threshold_pct,
     };
@@ -112,6 +114,7 @@ const analysisSettings = (config: AppConfig | undefined) => {
     beamSize: config.beam_size ?? DEFAULTS.beam_size,
     alignBackend: config.align_backend ?? DEFAULTS.align_backend,
     autoAnalyze: config.auto_analyze === true,
+    tjTiming: config.tj_timing ?? DEFAULTS.tj_timing,
     batchSize: config.batch_size ?? DEFAULTS.batch_size,
     vocalThreshold: config.vocal_detection_threshold_pct ?? DEFAULTS.vocal_detection_threshold_pct,
   };
@@ -567,6 +570,18 @@ export const SettingsPage = () => {
                     {t('common.states.on')}
                   </Button>
                 </ButtonGroup>
+              </Field>
+
+              <Field>
+                <Label>{t('settings.tjTiming')}</Label>
+                <Hint>{t('settings.tjTimingHint')}</Hint>
+                <SettingsButtonGroup
+                  value={analysis.tjTiming}
+                  options={ON_OFF_OPTIONS}
+                  segment={analysisNav.tjTiming}
+                  getFocusClassName={getFocusClassName}
+                  onChange={(tj_timing) => mutate({ tj_timing })}
+                />
               </Field>
 
               <Field>

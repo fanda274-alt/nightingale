@@ -519,6 +519,8 @@
   "settings.asrEngine": "Moteur ASR",
   "settings.autoAnalyze": "Analyse automatique",
   "settings.automaticallyQueueEveryUnanalyzedSongDescription": "Mettre automatiquement en attente d’analyse les chansons non analysées après la recherche de fichiers",
+  "settings.tjTiming": "Synchroniser les paroles avec les vidéos karaoké TJ",
+  "settings.tjTimingHint": "Pour les chansons avec paroles, cherche la vidéo karaoké TJ sur YouTube et y lit le minutage des paroles. Sans vidéo, l’alignement par IA est utilisé.",
   "settings.backgroundAddForm.chooseFile": "Choisir un fichier",
   "settings.backgroundAddForm.file": "Fichier",
   "settings.backgroundAddForm.httpsLink": "Lien HTTPS",

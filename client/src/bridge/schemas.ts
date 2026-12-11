@@ -172,6 +172,7 @@ export const appConfigSchema: z.ZodType<AppConfig> = z.object({
   align_backend: nullableString,
   vocal_detection_threshold_pct: nullableNumber,
   auto_analyze: nullableBoolean,
+  tj_timing: nullableBoolean,
   auto_continue_queue: nullableBoolean,
   song_list_view: nullableString,
   playback_hud_view: nullableString,

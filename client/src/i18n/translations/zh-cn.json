@@ -519,6 +519,8 @@
   "settings.asrEngine": "ASR 引擎",
   "settings.autoAnalyze": "自动分析",
   "settings.automaticallyQueueEveryUnanalyzedSongDescription": "扫描结束后自动将每首未分析的歌曲加入队列",
+  "settings.tjTiming": "用 TJ 卡拉 OK 视频对齐歌词时间",
+  "settings.tjTimingHint": "有歌词的歌曲会在 YouTube 上查找对应的 TJ 卡拉 OK 视频，并从画面读取歌词时间。找不到视频时使用 AI 对齐。",
   "settings.backgroundAddForm.chooseFile": "选择文件",
   "settings.backgroundAddForm.file": "文件",
   "settings.backgroundAddForm.httpsLink": "HTTPS 链接",
