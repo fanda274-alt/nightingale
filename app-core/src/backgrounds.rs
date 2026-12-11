@@ -214,53 +214,55 @@ pub fn import_custom_background_file(
     std::fs::copy(&source_path, &destination)
         .map_err(|error| format!("failed importing background: {error}"))?;
 
-    let mut config = AppConfig::load();
-    config.custom_backgrounds.push(CustomBackground {
-        id,
-        name,
-        background_type,
-        source: CustomBackgroundSource::Managed { file_name },
+    let (config, ()) = AppConfig::update(|config| {
+        config.custom_backgrounds.push(CustomBackground {
+            id,
+            name,
+            background_type,
+            source: CustomBackgroundSource::Managed { file_name },
+        });
     });
-    config.save();
     Ok(config)
 }
 
 pub fn add_custom_background_url(name: String, url: String) -> Result<AppConfig, String> {
     let url = validate_remote_url(&url)?;
     let background_type = custom_background_kind_for_name(url.path())?;
-    let mut config = AppConfig::load();
-    config.custom_backgrounds.push(CustomBackground {
-        id: format!("{:032x}", rand::random::<u128>()),
-        name: normalized_name(&name)?,
-        background_type,
-        source: CustomBackgroundSource::Url { url: url.into() },
+    let name = normalized_name(&name)?;
+    let (config, ()) = AppConfig::update(|config| {
+        config.custom_backgrounds.push(CustomBackground {
+            id: format!("{:032x}", rand::random::<u128>()),
+            name,
+            background_type,
+            source: CustomBackgroundSource::Url { url: url.into() },
+        });
     });
-    config.save();
     Ok(config)
 }
 
 pub fn remove_custom_background(id: &str) -> Result<AppConfig, String> {
-    let mut config = AppConfig::load();
-    let index = config
-        .custom_backgrounds
-        .iter()
-        .position(|background| background.id == id)
-        .ok_or_else(|| "custom background not found".to_string())?;
-    let background = config.custom_backgrounds.remove(index);
-    if let CustomBackgroundSource::Managed { file_name } = background.source {
-        let path = managed_path(&file_name)?;
-        if path.exists() {
-            std::fs::remove_file(path)
-                .map_err(|error| format!("failed deleting background file: {error}"))?;
+    let (config, ()) = AppConfig::try_update(|config| {
+        let index = config
+            .custom_backgrounds
+            .iter()
+            .position(|background| background.id == id)
+            .ok_or_else(|| "custom background not found".to_string())?;
+        let background = config.custom_backgrounds.remove(index);
+        if let CustomBackgroundSource::Managed { file_name } = background.source {
+            let path = managed_path(&file_name)?;
+            if path.exists() {
+                std::fs::remove_file(path)
+                    .map_err(|error| format!("failed deleting background file: {error}"))?;
+            }
         }
-    }
-    if matches!(
-        config.last_background.as_ref(),
-        Some(BackgroundSelection::Custom { id: selected }) if selected == id
-    ) {
-        config.last_background = None;
-    }
-    config.save();
+        if matches!(
+            config.last_background.as_ref(),
+            Some(BackgroundSelection::Custom { id: selected }) if selected == id
+        ) {
+            config.last_background = None;
+        }
+        Ok::<_, String>(())
+    })?;
     Ok(config)
 }
 

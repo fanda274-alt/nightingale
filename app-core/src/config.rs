@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
@@ -574,13 +575,42 @@ impl AppConfig {
         config.normalize_library_sources();
 
         if should_save {
-            config.save();
+            // Not `save`: `update` holds the lock while it loads.
+            config.write_to_disk();
         }
 
         config
     }
 
+    /// Writes the whole config. Use [`AppConfig::update`] to change a few
+    /// fields of the stored config instead of saving a copy loaded earlier.
     pub fn save(&self) {
+        let _guard = CONFIG_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        self.write_to_disk();
+    }
+
+    /// Re-reads `config.json`, applies `change` and saves the result, all
+    /// under [`CONFIG_LOCK`]; returns the saved config and what `change`
+    /// returned. Commands used to load, change and save their own copy, so
+    /// two at once (a window move saving its size while the settings page
+    /// saves, a language override during a library change) lost one change.
+    pub fn update<R>(change: impl FnOnce(&mut Self) -> R) -> (Self, R) {
+        let result: Result<_, std::convert::Infallible> =
+            Self::try_update(|config| Ok(change(config)));
+        match result {
+            Ok(saved) => saved,
+            Err(never) => match never {},
+        }
+    }
+
+    /// Like [`AppConfig::update`], but nothing is saved when `change` fails.
+    pub fn try_update<R, E>(
+        change: impl FnOnce(&mut Self) -> Result<R, E>,
+    ) -> Result<(Self, R), E> {
+        locked_update(&CONFIG_LOCK, Self::load, Self::write_to_disk, change)
+    }
+
+    fn write_to_disk(&self) {
         let path = config_path();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -704,6 +734,24 @@ fn has_plaintext_secret(src: &LibrarySource) -> bool {
     !secret.is_empty() && !secret::is_encrypted(secret)
 }
 
+/// Serializes read-modify-write of `config.json` (the same fix as
+/// `PROFILES_LOCK` for `profiles.json`).
+static CONFIG_LOCK: Mutex<()> = Mutex::new(());
+
+/// Loads, changes and saves under `lock`, saving only when `change` succeeds.
+fn locked_update<T, R, E>(
+    lock: &Mutex<()>,
+    load: impl FnOnce() -> T,
+    save: impl FnOnce(&T),
+    change: impl FnOnce(&mut T) -> Result<R, E>,
+) -> Result<(T, R), E> {
+    let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut fresh = load();
+    let result = change(&mut fresh)?;
+    save(&fresh);
+    Ok((fresh, result))
+}
+
 /// Replaces `path` with `contents` so that a power cut leaves either the old
 /// file or the new one, never a truncated mix: the bytes go to a sibling
 /// temporary file, are flushed to disk, and only then renamed over `path`.
@@ -735,7 +783,49 @@ pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod write_atomic_tests {
-    use super::write_atomic;
+    use std::sync::Mutex;
+
+    use super::{locked_update, write_atomic};
+
+    #[test]
+    fn concurrent_updates_are_all_kept() {
+        let dir = std::env::temp_dir().join(format!("nightingale-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        write_atomic(&path, b"[]").unwrap();
+        let lock = Mutex::new(());
+        let load = || -> Vec<String> {
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+        };
+        let save = |names: &Vec<String>| {
+            write_atomic(&path, &serde_json::to_vec(names).unwrap()).unwrap();
+        };
+
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let (lock, load, save) = (&lock, &load, &save);
+                scope.spawn(move || {
+                    locked_update(lock, load, save, |names| {
+                        // Widen the window a lost update needs.
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        names.push(format!("change{i}"));
+                        Ok::<_, ()>(())
+                    })
+                    .unwrap();
+                });
+            }
+        });
+
+        assert_eq!(load().len(), 8);
+        let failed = locked_update(&lock, load, save, |names| {
+            names.clear();
+            Err::<(), _>("refused")
+        });
+        assert!(failed.is_err());
+        assert_eq!(load().len(), 8, "a failed change is not saved");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn replaces_the_file_and_leaves_no_temporary_behind() {

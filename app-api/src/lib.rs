@@ -1173,11 +1173,15 @@ struct SaveConfigArgs {
 
 fn save_config_cmd(events: EventEmitter, payload: Value) -> CmdResult {
     let SaveConfigArgs { mut config } = deserialize(payload)?;
-    let current = AppConfig::load();
-    let was_auto_analyze = current.auto_analyze();
-    config.desktop_window = current.desktop_window;
-    config.playback_window = current.playback_window;
-    config.save();
+    // Under the config lock, so a window size saved at the same moment is
+    // neither lost nor overwritten with the page's stale copy.
+    let (config, was_auto_analyze) = AppConfig::update(|current| {
+        let was_auto_analyze = current.auto_analyze();
+        config.desktop_window = std::mem::take(&mut current.desktop_window);
+        config.playback_window = std::mem::take(&mut current.playback_window);
+        *current = config;
+        was_auto_analyze
+    });
     events.0.set_monitor_gain(config.mic_monitor_gain());
     if config.auto_analyze() && !was_auto_analyze {
         let _ = app_core::enqueue(SongTarget::Filter {

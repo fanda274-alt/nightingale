@@ -144,13 +144,18 @@ fn saved_window_state(config: &AppConfig, label: &str) -> WindowState {
 }
 
 fn save_window_state(label: &str, state: WindowState) {
-    let mut config = AppConfig::load();
-    match label {
-        "main" => config.desktop_window = state,
-        "playback" => config.playback_window = state,
-        _ => return,
+    if !matches!(label, "main" | "playback") {
+        return;
     }
-    config.save();
+    // Under the config lock: a load/modify/save here raced the settings page
+    // and one of the two saves was lost.
+    AppConfig::update(|config| {
+        if label == "main" {
+            config.desktop_window = state;
+        } else {
+            config.playback_window = state;
+        }
+    });
 }
 
 fn snapshot_window_state(

@@ -701,9 +701,7 @@ fn reanalyze_transcript_one(file_hash: &str, language: Option<String>) -> bool {
     if let Some(lang) = language
         && !lang.is_empty()
     {
-        let mut config = AppConfig::load();
-        config.set_language_override(file_hash.to_string(), lang);
-        config.save();
+        AppConfig::update(|config| config.set_language_override(file_hash.to_string(), lang));
     }
     reanalyze(file_hash, false);
     true
@@ -740,9 +738,9 @@ fn realign_one(file_hash: &str, language: Option<String>) -> bool {
     }
 
     if let Some(lang) = language.as_ref().filter(|lang| !lang.is_empty()) {
-        let mut config = AppConfig::load();
-        config.set_language_override(file_hash.to_string(), lang.clone());
-        config.save();
+        AppConfig::update(|config| {
+            config.set_language_override(file_hash.to_string(), lang.clone());
+        });
     }
 
     let cache = CacheDir::new();
