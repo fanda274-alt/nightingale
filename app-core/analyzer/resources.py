@@ -1,0 +1,502 @@
+"""Pick analysis settings that fit the machine's memory and CPU.
+
+The analyzer was tuned for NVIDIA GPUs. On a CPU-only PC with 8 GB of RAM
+(e.g. Intel i3-12100, Windows 10, ~4 GB left once Windows and the app's
+WebView are running) the GPU-oriented defaults either run out of memory or
+take far longer than needed. This module:
+
+- detects total/available RAM and physical/logical cores without third-party
+  packages (``psutil`` is used when it happens to be installed);
+- maps them to a *tier* (``full`` / ``low`` / ``minimal``) and a
+  :class:`ResourceProfile` holding every resource knob the pipeline uses;
+- caps thread pools at the physical core count before torch is imported;
+- recognises out-of-memory errors from torch, numpy, onnxruntime, ctranslate2
+  and Windows (paging file) so the server can retry once with ``minimal``.
+
+GPU machines (``cuda``/``mps``) and CPU machines with >= 15 GB RAM get the
+``full`` tier, which keeps every requested setting exactly as before.
+
+Overrides (environment variables, read on every song):
+  NIGHTINGALE_RESOURCE_TIER  full | low | minimal
+  NIGHTINGALE_THREADS        compute threads (default: physical cores)
+
+This module must stay free of heavy imports (torch, whisperx...): server.py
+calls :func:`configure_thread_env` before torch is loaded.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+
+GIB = 1024 ** 3
+
+TIERS = ("full", "low", "minimal")
+
+# A CPU machine below this much RAM is treated as low-memory. Machines sold as
+# 16 GB report ~15.7 GB; 8 GB machines with an iGPU report ~7.7 GB.
+LOW_TOTAL_GB = 15.0
+# Below this much RAM there is not enough room for the low tier either.
+MINIMAL_TOTAL_GB = 6.0
+# If less than this is free when a song starts, step one tier down.
+LOW_AVAILABLE_GB = 2.5
+
+# Whisper models whose CPU int8 footprint (~1.6 GB weights, 32 decoder layers)
+# is replaced with large-v3-turbo (~0.8 GB, 4 decoder layers) in the minimal tier.
+_LARGE_WHISPER = {"large", "large-v1", "large-v2", "large-v3"}
+
+# audio-separator's default mdxc_params; only "overlap" is changed on CPU.
+MDXC_DEFAULTS = {
+    "segment_size": 256,
+    "override_model_segment_size": False,
+    "batch_size": 1,
+    "overlap": 8,
+    "pitch_shift": 0,
+}
+
+
+@dataclass(frozen=True)
+class MachineInfo:
+    total_gb: float | None
+    available_gb: float | None
+    physical_cores: int
+    logical_cores: int
+
+
+@dataclass(frozen=True)
+class ResourceProfile:
+    tier: str
+    device: str
+    threads: int
+    whisper_model: str
+    beam_size: int
+    batch_size: int
+    separator: str
+    # Demucs ``apply_model(shifts=...)``. shifts=1 is a single randomly offset
+    # pass (no averaging) that pads and copies the whole song; 0 is the same
+    # quality with less memory.
+    demucs_shifts: int
+    # audio-separator MDXC/Roformer overlap: chunks are processed every
+    # chunk/overlap samples, so CPU time scales linearly with it. None keeps
+    # the library default (8).
+    mdxc_overlap: int | None
+    # Longest audio (seconds) fed to a wav2vec2 aligner in one forward pass.
+    # A whole-song pass on a 4-minute song needs several GB on CPU. None =
+    # unlimited (previous behaviour).
+    align_chunk_secs: float | None
+    # Segments per Qwen forced-aligner forward pass.
+    qwen_batch: int
+
+    def describe(self) -> str:
+        return (
+            f"tier={self.tier} device={self.device} threads={self.threads} "
+            f"model={self.whisper_model} beam={self.beam_size} batch={self.batch_size} "
+            f"separator={self.separator} demucs_shifts={self.demucs_shifts} "
+            f"mdxc_overlap={self.mdxc_overlap} align_chunk={self.align_chunk_secs} "
+            f"qwen_batch={self.qwen_batch}"
+        )
+
+
+# ─── Machine detection ───────────────────────────────────────────────
+
+
+def _memory_windows() -> tuple[float | None, float | None]:
+    import ctypes
+    from ctypes import wintypes
+
+    class MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", wintypes.DWORD),
+            ("dwMemoryLoad", wintypes.DWORD),
+            ("ullTotalPhys", ctypes.c_ulonglong),
+            ("ullAvailPhys", ctypes.c_ulonglong),
+            ("ullTotalPageFile", ctypes.c_ulonglong),
+            ("ullAvailPageFile", ctypes.c_ulonglong),
+            ("ullTotalVirtual", ctypes.c_ulonglong),
+            ("ullAvailVirtual", ctypes.c_ulonglong),
+            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+        ]
+
+    stat = MEMORYSTATUSEX()
+    stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+        return None, None
+    total = stat.ullTotalPhys / GIB
+    avail = stat.ullAvailPhys / GIB
+    # The commit limit (RAM + paging file) is what "paging file is too small"
+    # errors hit; if it is the tighter bound, report that.
+    commit_avail = stat.ullAvailPageFile / GIB
+    if commit_avail > 0:
+        avail = min(avail, commit_avail)
+    return total, avail
+
+
+def _memory_proc_meminfo(text: str) -> tuple[float | None, float | None]:
+    values: dict[str, float] = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].endswith(":"):
+            try:
+                values[parts[0][:-1]] = int(parts[1]) * 1024 / GIB
+            except ValueError:
+                continue
+    total = values.get("MemTotal")
+    avail = values.get("MemAvailable")
+    if avail is None and "MemFree" in values:
+        avail = values["MemFree"] + values.get("Cached", 0.0)
+    return total, avail
+
+
+def detect_memory() -> tuple[float | None, float | None]:
+    """Return ``(total_gb, available_gb)``; either may be None if unknown."""
+    try:
+        import psutil  # optional; not a declared dependency
+
+        vm = psutil.virtual_memory()
+        return vm.total / GIB, vm.available / GIB
+    except Exception:
+        pass
+    try:
+        if os.name == "nt":
+            return _memory_windows()
+        if os.path.exists("/proc/meminfo"):
+            with open("/proc/meminfo", encoding="ascii", errors="ignore") as f:
+                return _memory_proc_meminfo(f.read())
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        return pages * page_size / GIB, None
+    except Exception:
+        return None, None
+
+
+def _physical_cores_windows() -> int | None:
+    import ctypes
+    from ctypes import wintypes
+
+    relation_processor_core = 0
+    kernel32 = ctypes.windll.kernel32
+    length = wintypes.DWORD(0)
+    kernel32.GetLogicalProcessorInformationEx(relation_processor_core, None, ctypes.byref(length))
+    if length.value == 0:
+        return None
+    buf = ctypes.create_string_buffer(length.value)
+    if not kernel32.GetLogicalProcessorInformationEx(
+        relation_processor_core, buf, ctypes.byref(length),
+    ):
+        return None
+    # Each SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX record starts with
+    # Relationship (DWORD) and Size (DWORD); one record per physical core.
+    count = 0
+    offset = 0
+    raw = buf.raw
+    while offset + 8 <= length.value:
+        size = int.from_bytes(raw[offset + 4:offset + 8], "little")
+        if size <= 0:
+            break
+        count += 1
+        offset += size
+    return count or None
+
+
+def _physical_cores_cpuinfo(text: str) -> int | None:
+    cores: set[tuple[str, str]] = set()
+    physical_id = core_id = None
+    for line in text.splitlines() + [""]:
+        if not line.strip():
+            if core_id is not None:
+                cores.add((physical_id or "0", core_id))
+            physical_id = core_id = None
+            continue
+        key, _, value = line.partition(":")
+        key = key.strip()
+        if key == "physical id":
+            physical_id = value.strip()
+        elif key == "core id":
+            core_id = value.strip()
+    return len(cores) or None
+
+
+def detect_cores() -> tuple[int, int]:
+    """Return ``(physical_cores, logical_cores)``."""
+    logical = os.cpu_count() or 1
+    physical = None
+    try:
+        import psutil
+
+        physical = psutil.cpu_count(logical=False)
+    except Exception:
+        pass
+    if not physical:
+        try:
+            if os.name == "nt":
+                physical = _physical_cores_windows()
+            elif os.path.exists("/proc/cpuinfo"):
+                with open("/proc/cpuinfo", encoding="ascii", errors="ignore") as f:
+                    physical = _physical_cores_cpuinfo(f.read())
+        except Exception:
+            physical = None
+    if not physical or physical > logical:
+        physical = logical
+    return physical, logical
+
+
+def detect_machine() -> MachineInfo:
+    total, avail = detect_memory()
+    physical, logical = detect_cores()
+    return MachineInfo(total, avail, physical, logical)
+
+
+# ─── Profile selection ───────────────────────────────────────────────
+
+
+def _env_threads(physical: int) -> int:
+    raw = os.environ.get("NIGHTINGALE_THREADS", "").strip()
+    if raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    return max(1, physical)
+
+
+def choose_tier(machine: MachineInfo, device: str, memory_retry: bool = False) -> str:
+    override = os.environ.get("NIGHTINGALE_RESOURCE_TIER", "").strip().lower()
+    if override in TIERS:
+        return override
+    if device in ("cuda", "mps"):
+        # GPU machines keep their settings; a CUDA OOM is retried by the app
+        # in a fresh process, as before.
+        return "full"
+    if memory_retry:
+        return "minimal"
+    total = machine.total_gb
+    if total is None:
+        # Unknown memory: be careful rather than crash.
+        tier = "low"
+    elif total >= LOW_TOTAL_GB:
+        tier = "full"
+    elif total >= MINIMAL_TOTAL_GB:
+        tier = "low"
+    else:
+        tier = "minimal"
+    if machine.available_gb is not None and machine.available_gb < LOW_AVAILABLE_GB:
+        tier = TIERS[min(TIERS.index(tier) + 1, len(TIERS) - 1)]
+    return tier
+
+
+def select_profile(
+    device: str,
+    *,
+    model_name: str = "large-v3",
+    beam_size: int = 5,
+    batch_size: int = 16,
+    separator: str = "karaoke",
+    memory_retry: bool = False,
+    machine: MachineInfo | None = None,
+) -> ResourceProfile:
+    """Resolve the settings to run with on this machine.
+
+    The ``full`` tier returns the requested settings unchanged.
+    """
+    machine = machine or detect_machine()
+    tier = choose_tier(machine, device, memory_retry)
+    threads = _env_threads(machine.physical_cores)
+    beam_size = max(1, int(beam_size or 1))
+    batch_size = max(1, int(batch_size or 1))
+
+    if tier == "full":
+        return ResourceProfile(
+            tier=tier, device=device, threads=threads,
+            whisper_model=model_name, beam_size=beam_size, batch_size=batch_size,
+            separator=separator, demucs_shifts=1, mdxc_overlap=None,
+            align_chunk_secs=None, qwen_batch=8,
+        )
+
+    if tier == "low":
+        # Whisper int8 on CPU: large-v3 ~2 GB, turbo ~1 GB peak, both fit when
+        # loaded alone. Beam > 5 barely helps accuracy and costs decoder time;
+        # batching windows only adds memory on 4 cores.
+        return ResourceProfile(
+            tier=tier, device=device, threads=threads,
+            whisper_model=model_name,
+            beam_size=min(beam_size, 5),
+            batch_size=min(batch_size, 2),
+            separator=separator,
+            demucs_shifts=0,
+            mdxc_overlap=2,
+            align_chunk_secs=30.0,
+            qwen_batch=2,
+        )
+
+    return ResourceProfile(
+        tier="minimal", device=device, threads=threads,
+        whisper_model="large-v3-turbo" if model_name in _LARGE_WHISPER else model_name,
+        beam_size=min(beam_size, 2),
+        batch_size=1,
+        # htdemucs peaks ~1.5 GB on CPU; the Roformer karaoke model ~2.5 GB.
+        separator="demucs",
+        demucs_shifts=0,
+        mdxc_overlap=2,
+        align_chunk_secs=20.0,
+        qwen_batch=1,
+    )
+
+
+_active: ResourceProfile | None = None
+
+
+def set_active_profile(profile: ResourceProfile | None) -> None:
+    global _active
+    _active = profile
+
+
+def active_profile() -> ResourceProfile | None:
+    return _active
+
+
+@contextmanager
+def using_profile(profile: ResourceProfile):
+    previous = _active
+    set_active_profile(profile)
+    try:
+        yield profile
+    finally:
+        set_active_profile(previous)
+
+
+def align_chunk_secs() -> float | None:
+    return _active.align_chunk_secs if _active else None
+
+
+def demucs_shifts() -> int:
+    return _active.demucs_shifts if _active else 1
+
+
+def mdxc_params() -> dict | None:
+    """Full ``mdxc_params`` dict for audio-separator, or None for its defaults."""
+    if not _active or _active.mdxc_overlap is None:
+        return None
+    return {**MDXC_DEFAULTS, "overlap": _active.mdxc_overlap}
+
+
+def qwen_batch(default: int) -> int:
+    return _active.qwen_batch if _active else default
+
+
+def whisper_threads() -> int | None:
+    return _active.threads if _active else None
+
+
+# ─── Threads / process setup ─────────────────────────────────────────
+
+_THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+
+
+def configure_thread_env(threads: int | None = None) -> int:
+    """Cap BLAS/OpenMP pools at the physical core count. Call before importing torch.
+
+    Hyper-threads share one core's AVX2 FMA units, so GEMM/conv-bound work in
+    oneDNN/MKL/CTranslate2/onnxruntime gains little from them and the extra
+    OpenMP threads add barrier stalls and starve the UI and audio playback.
+    Values already set by the user are kept.
+    """
+    if threads is None:
+        threads = _env_threads(detect_cores()[0])
+    for var in _THREAD_VARS:
+        os.environ.setdefault(var, str(threads))
+    return threads
+
+
+def apply_torch_threads(threads: int) -> None:
+    try:
+        import torch
+
+        if torch.get_num_threads() != threads:
+            torch.set_num_threads(threads)
+    except Exception:
+        pass
+
+
+def lower_process_priority() -> bool:
+    """Run analysis below normal priority on Windows so playback stays smooth."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+
+        below_normal = 0x00004000
+        kernel32 = ctypes.windll.kernel32
+        return bool(kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), below_normal))
+    except Exception:
+        return False
+
+
+# ─── Out-of-memory detection ─────────────────────────────────────────
+
+_OOM_PATTERNS = (
+    "out of memory",
+    "outofmemoryerror",
+    "not enough memory",  # torch DefaultCPUAllocator
+    "defaultcpuallocator",
+    "unable to allocate",  # numpy
+    "cannot allocate memory",  # errno 12
+    "failed to allocate memory",  # onnxruntime
+    "bad allocation",  # onnxruntime / MSVC std::bad_alloc
+    "bad_alloc",
+    "paging file is too small",  # Windows commit limit
+    "winerror 1455",
+    "memoryerror",
+)
+
+
+def is_memory_error(err) -> bool:
+    """True for out-of-memory errors from any backend (exception or message)."""
+    seen = 0
+    while err is not None and seen < 8:
+        seen += 1
+        if isinstance(err, MemoryError):
+            return True
+        if isinstance(err, BaseException):
+            text = f"{type(err).__name__}: {err}".lower()
+        else:
+            text = str(err).lower()
+        if any(p in text for p in _OOM_PATTERNS):
+            return True
+        if not isinstance(err, BaseException):
+            return False
+        err = err.__cause__ or err.__context__
+    return False
+
+
+def memory_error_message(machine: MachineInfo | None = None) -> str:
+    """A short, user-facing first line for an out-of-memory failure."""
+    machine = machine or detect_machine()
+    total = f"{machine.total_gb:.1f} GB" if machine.total_gb else "unknown"
+    free = f"{machine.available_gb:.1f} GB" if machine.available_gb is not None else "unknown"
+    return (
+        f"Not enough memory to analyze this song (RAM {total}, free {free}), even with the "
+        f"lightest settings. Close other programs and try again. / "
+        f"메모리가 부족해 이 곡을 분석하지 못했습니다 (RAM {total}, 여유 {free}). "
+        f"다른 프로그램을 닫고 다시 시도해 주세요."
+    )
+
+
+def log(msg: str) -> None:
+    print(f"[nightingale:LOG] [resources] {msg}", file=sys.stdout, flush=True)
+
+
+@contextmanager
+def smaller_align_chunks():
+    """Temporarily halve the aligner window (20 s if none was set)."""
+    previous = _active
+    base = previous or ResourceProfile(
+        tier="full", device="cpu", threads=_env_threads(detect_cores()[0]),
+        whisper_model="", beam_size=1, batch_size=1, separator="",
+        demucs_shifts=1, mdxc_overlap=None, align_chunk_secs=None, qwen_batch=8,
+    )
+    current = base.align_chunk_secs
+    smaller = max(10.0, current / 2) if current else 20.0
+    set_active_profile(replace(base, align_chunk_secs=smaller))
+    try:
+        yield smaller
+    finally:
+        set_active_profile(previous)

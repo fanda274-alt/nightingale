@@ -1,0 +1,529 @@
+"""Tests for low-memory analysis settings (resources.py), bounded-memory
+alignment emissions, the out-of-memory retry path and the vectorized key
+profile.
+
+Run from ``app-core/analyzer``: ``python -m unittest discover tests``. Only
+numpy is needed; torch/whisperx and the GPU helpers are stubbed, and every
+stub is removed again so other test modules see the real modules.
+"""
+
+import importlib
+import math
+import os
+import sys
+import types
+import unittest
+from contextlib import contextmanager
+from unittest import mock
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+import resources  # noqa: E402
+from resources import MachineInfo  # noqa: E402
+
+I3_8GB = MachineInfo(total_gb=7.7, available_gb=4.0, physical_cores=4, logical_cores=8)
+
+
+@contextmanager
+def stubbed_modules(stubs: dict, fresh: tuple = ()):
+    """Install ``stubs`` in sys.modules (and drop ``fresh`` so they re-import
+    against them); restore everything afterwards."""
+    names = set(stubs) | set(fresh)
+    saved = {name: sys.modules.get(name) for name in names}
+    try:
+        for name in fresh:
+            sys.modules.pop(name, None)
+        for name, attrs in stubs.items():
+            module = types.ModuleType(name)
+            module.__dict__.update(attrs)
+            sys.modules[name] = module
+        yield
+    finally:
+        for name, module in saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
+@contextmanager
+def clean_env():
+    with mock.patch.dict(os.environ):
+        os.environ.pop("NIGHTINGALE_RESOURCE_TIER", None)
+        os.environ.pop("NIGHTINGALE_THREADS", None)
+        yield
+
+
+class SelectProfileTest(unittest.TestCase):
+    def setUp(self):
+        self._env = clean_env()
+        self._env.__enter__()
+
+    def tearDown(self):
+        self._env.__exit__(None, None, None)
+        resources.set_active_profile(None)
+
+    def test_i3_8gb_cpu_with_app_defaults_is_low_tier(self):
+        p = resources.select_profile(
+            "cpu", model_name="large-v3", beam_size=8, batch_size=8,
+            separator="karaoke", machine=I3_8GB,
+        )
+        self.assertEqual(p.tier, "low")
+        self.assertEqual(p.threads, 4)  # physical cores, not 8 hyper-threads
+        self.assertEqual(p.whisper_model, "large-v3")
+        self.assertEqual(p.beam_size, 5)
+        self.assertEqual(p.batch_size, 2)
+        self.assertEqual(p.separator, "karaoke")
+        self.assertEqual(p.demucs_shifts, 0)
+        self.assertEqual(p.mdxc_overlap, 2)
+        self.assertEqual(p.align_chunk_secs, 30.0)
+        self.assertEqual(p.qwen_batch, 2)
+
+    def test_light_defaults_are_kept(self):
+        p = resources.select_profile(
+            "cpu", model_name="large-v3-turbo", beam_size=2, batch_size=1,
+            separator="demucs", machine=I3_8GB,
+        )
+        self.assertEqual(
+            (p.whisper_model, p.beam_size, p.batch_size, p.separator),
+            ("large-v3-turbo", 2, 1, "demucs"),
+        )
+
+    def test_memory_retry_is_minimal(self):
+        p = resources.select_profile(
+            "cpu", model_name="large-v3", beam_size=8, batch_size=8,
+            separator="karaoke", memory_retry=True, machine=I3_8GB,
+        )
+        self.assertEqual(p.tier, "minimal")
+        self.assertEqual(p.whisper_model, "large-v3-turbo")
+        self.assertEqual((p.beam_size, p.batch_size), (2, 1))
+        self.assertEqual(p.separator, "demucs")
+        self.assertEqual(p.align_chunk_secs, 20.0)
+        self.assertEqual(p.qwen_batch, 1)
+
+    def test_little_free_memory_steps_down(self):
+        busy = MachineInfo(total_gb=7.7, available_gb=1.8, physical_cores=4, logical_cores=8)
+        self.assertEqual(resources.choose_tier(busy, "cpu"), "minimal")
+
+    def test_small_models_are_not_upgraded(self):
+        p = resources.select_profile("cpu", model_name="small", memory_retry=True, machine=I3_8GB)
+        self.assertEqual(p.whisper_model, "small")
+
+    def test_big_cpu_machine_keeps_requested_settings(self):
+        big = MachineInfo(total_gb=31.8, available_gb=20.0, physical_cores=8, logical_cores=16)
+        p = resources.select_profile(
+            "cpu", model_name="large-v3", beam_size=8, batch_size=8,
+            separator="karaoke", machine=big,
+        )
+        self.assertEqual(p.tier, "full")
+        self.assertEqual(
+            (p.whisper_model, p.beam_size, p.batch_size, p.separator, p.demucs_shifts),
+            ("large-v3", 8, 8, "karaoke", 1),
+        )
+        self.assertIsNone(p.align_chunk_secs)
+        self.assertIsNone(p.mdxc_overlap)
+        self.assertEqual(p.threads, 8)
+
+    def test_gpu_keeps_settings_even_on_retry(self):
+        for device in ("cuda", "mps"):
+            p = resources.select_profile(
+                device, model_name="large-v3", beam_size=8, batch_size=8,
+                memory_retry=True, machine=I3_8GB,
+            )
+            self.assertEqual(p.tier, "full")
+            self.assertEqual((p.whisper_model, p.batch_size), ("large-v3", 8))
+
+    def test_unknown_memory_is_treated_as_low(self):
+        unknown = MachineInfo(total_gb=None, available_gb=None, physical_cores=4, logical_cores=8)
+        self.assertEqual(resources.choose_tier(unknown, "cpu"), "low")
+
+    def test_env_overrides(self):
+        os.environ["NIGHTINGALE_RESOURCE_TIER"] = "full"
+        os.environ["NIGHTINGALE_THREADS"] = "6"
+        p = resources.select_profile("cpu", model_name="large-v3", batch_size=8, machine=I3_8GB)
+        self.assertEqual((p.tier, p.threads, p.batch_size), ("full", 6, 8))
+
+    def test_module_knobs_follow_active_profile(self):
+        self.assertEqual(resources.demucs_shifts(), 1)
+        self.assertIsNone(resources.mdxc_params())
+        self.assertIsNone(resources.align_chunk_secs())
+        self.assertEqual(resources.qwen_batch(8), 8)
+        p = resources.select_profile("cpu", machine=I3_8GB)
+        with resources.using_profile(p):
+            self.assertEqual(resources.demucs_shifts(), 0)
+            params = resources.mdxc_params()
+            self.assertEqual(params["overlap"], 2)
+            self.assertEqual(params["segment_size"], 256)
+            self.assertEqual(resources.whisper_threads(), 4)
+            with resources.smaller_align_chunks() as secs:
+                self.assertEqual(secs, 15.0)
+                self.assertEqual(resources.align_chunk_secs(), 15.0)
+            self.assertEqual(resources.align_chunk_secs(), 30.0)
+        self.assertIsNone(resources.active_profile())
+
+
+class DetectionParsingTest(unittest.TestCase):
+    def test_meminfo(self):
+        total, avail = resources._memory_proc_meminfo(
+            "MemTotal:        8070000 kB\nMemFree:  100000 kB\nMemAvailable:    4194304 kB\n"
+        )
+        self.assertAlmostEqual(total, 8070000 / 1024 / 1024, places=3)
+        self.assertAlmostEqual(avail, 4.0, places=3)
+
+    def test_cpuinfo_counts_physical_cores(self):
+        blocks = []
+        for cpu in range(8):  # 4 cores x 2 hyper-threads
+            blocks.append(f"processor\t: {cpu}\nphysical id\t: 0\ncore id\t\t: {cpu % 4}\n")
+        self.assertEqual(resources._physical_cores_cpuinfo("\n".join(blocks)), 4)
+
+    def test_detect_cores_is_sane(self):
+        physical, logical = resources.detect_cores()
+        self.assertGreaterEqual(physical, 1)
+        self.assertLessEqual(physical, logical)
+
+    def test_thread_env_keeps_user_values(self):
+        with mock.patch.dict(os.environ, {"OMP_NUM_THREADS": "3"}):
+            os.environ.pop("MKL_NUM_THREADS", None)
+            resources.configure_thread_env(4)
+            self.assertEqual(os.environ["OMP_NUM_THREADS"], "3")
+            self.assertEqual(os.environ["MKL_NUM_THREADS"], "4")
+
+
+class MemoryErrorTest(unittest.TestCase):
+    def test_recognises_backends(self):
+        for err in (
+            MemoryError(),
+            RuntimeError("[enforce fail at alloc_cpu.cpp:117] data. DefaultCPUAllocator: "
+                         "not enough memory: you tried to allocate 7516192768 bytes."),
+            RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB"),
+            Exception("[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : Failed to allocate memory "
+                      "for requested buffer of size 1048576"),
+            OSError("[WinError 1455] The paging file is too small for this operation to complete"),
+            ValueError("Unable to allocate 1.2 GiB for an array with shape (2, 160000000)"),
+            RuntimeError("std::bad_alloc"),
+            "out of memory",
+        ):
+            self.assertTrue(resources.is_memory_error(err), repr(err))
+
+    def test_follows_exception_chain(self):
+        try:
+            try:
+                raise MemoryError()
+            except MemoryError as inner:
+                raise RuntimeError("alignment failed") from inner
+        except RuntimeError as outer:
+            self.assertTrue(resources.is_memory_error(outer))
+
+    def test_other_errors(self):
+        self.assertFalse(resources.is_memory_error(ValueError("bad lyrics")))
+        self.assertFalse(resources.is_memory_error(None))
+
+    def test_message_is_readable(self):
+        msg = resources.memory_error_message(I3_8GB)
+        self.assertIn("7.7 GB", msg)
+        self.assertIn("메모리", msg)
+
+
+class FakeTorchaudioModel:
+    """Conv-like model with wav2vec2 framing: frame t covers samples
+    [320 t, 320 t + 400); its emission depends only on those samples."""
+
+    def __init__(self):
+        self.calls = []
+
+    def frames(self, waveform):
+        n = waveform.shape[-1]
+        count = (n - 400) // 320 + 1
+        out = np.stack([
+            [waveform[0, 320 * t:320 * t + 400].sum(), waveform[0, 320 * t:320 * t + 400].max()]
+            for t in range(count)
+        ])
+        return out[None]
+
+    def __call__(self, waveform, lengths=None):
+        self.calls.append(waveform.shape[-1])
+        return self.frames(waveform), None
+
+
+class FakeHFModel(FakeTorchaudioModel):
+    def __call__(self, waveform):
+        self.calls.append(waveform.shape[-1])
+        return types.SimpleNamespace(logits=self.frames(waveform))
+
+
+class ChunkedEmissionTest(unittest.TestCase):
+    def setUp(self):
+        self._stubs = stubbed_modules({
+            "torch": {"cat": lambda pieces, dim: np.concatenate(pieces, axis=dim)},
+        })
+        self._stubs.__enter__()
+        import chunked_emissions
+        self.ce = chunked_emissions
+
+    def tearDown(self):
+        self._stubs.__exit__(None, None, None)
+
+    def _audio(self, seconds):
+        rng = np.random.default_rng(1)
+        return rng.normal(0, 1, (1, int(seconds * 16000) + 123)).astype(np.float32)
+
+    def test_torchaudio_matches_single_pass_exactly(self):
+        audio = self._audio(95.3)
+        model = FakeTorchaudioModel()
+        full, _ = model(audio)
+        wrapped = self.ce.maybe_chunk(FakeTorchaudioModel(), "torchaudio", 20.0)
+        chunked, lengths = wrapped(audio)
+        self.assertIsNone(lengths)
+        self.assertEqual(chunked.shape, full.shape)
+        np.testing.assert_array_equal(chunked, full)
+        # Every forward pass stays near the chunk size (20 s + 2 s context each side).
+        self.assertLessEqual(max(wrapped.model.calls), 24 * 16000)
+        self.assertGreater(len(wrapped.model.calls), 3)
+
+    def test_huggingface_matches_single_pass_exactly(self):
+        audio = self._audio(61.0)
+        full = FakeHFModel()(audio).logits
+        chunked = self.ce.maybe_chunk(FakeHFModel(), "huggingface", 15.0)(audio).logits
+        np.testing.assert_array_equal(chunked, full)
+
+    def test_short_audio_is_one_pass(self):
+        audio = self._audio(10.0)
+        wrapped = self.ce.maybe_chunk(FakeTorchaudioModel(), "torchaudio", 30.0)
+        wrapped(audio)
+        self.assertEqual(wrapped.model.calls, [audio.shape[-1]])
+
+    def test_disabled_without_chunk_length(self):
+        model = FakeTorchaudioModel()
+        self.assertIs(self.ce.maybe_chunk(model, "torchaudio", None), model)
+        self.assertIs(self.ce.maybe_chunk(model, "unknown", 20.0), model)
+
+    def test_windows_cover_audio_without_gaps(self):
+        wrapper = self.ce.ChunkedEmissionModel(object(), "torchaudio", 30.0)
+        n = 16000 * 241 + 77
+        windows = wrapper.windows(n)
+        self.assertEqual(windows[0][2], 0)
+        self.assertEqual(windows[-1][3], n)
+        for (_, _, _, end), (_, _, start, _) in zip(windows, windows[1:]):
+            self.assertEqual(end, start)
+        for win_start, win_end, core_start, core_end in windows:
+            self.assertEqual(win_start % 320, 0)
+            self.assertLessEqual(win_start, core_start)
+            self.assertGreaterEqual(win_end, min(n, core_end + 80))
+
+
+def _gpu_stub():
+    return {
+        "gpu_model": None, "hard_free_gpu": lambda *a, **k: None,
+        "log_vram": lambda *a, **k: None, "reset_peak_stats": lambda: None,
+        "vram_snapshot": lambda: {}, "end_of_song_cleanup": lambda: None,
+    }
+
+
+class AlignRetryTest(unittest.TestCase):
+    """whisper_compat.align_with_fallback on CPU retries with smaller windows."""
+
+    def setUp(self):
+        self._stubs = stubbed_modules(
+            {"torch": {"load": lambda *a, **k: None}, "gpu": _gpu_stub()},
+            fresh=("whisper_compat",),
+        )
+        self._stubs.__enter__()
+        self.wc = importlib.import_module("whisper_compat")
+
+    def tearDown(self):
+        self._stubs.__exit__(None, None, None)
+        resources.set_active_profile(None)
+
+    def test_cpu_oom_retries_once_with_smaller_chunks(self):
+        seen = []
+
+        def fake_run_align(*args, **kwargs):
+            seen.append(resources.align_chunk_secs())
+            if len(seen) == 1:
+                raise RuntimeError("DefaultCPUAllocator: not enough memory")
+            return {"segments": ["ok"]}
+
+        profile = resources.select_profile("cpu", machine=I3_8GB)
+        with resources.using_profile(profile), mock.patch.object(self.wc, "_run_align", fake_run_align):
+            result = self.wc.align_with_fallback([], None, "ko", "cpu")
+        self.assertEqual(result, {"segments": ["ok"]})
+        self.assertEqual(seen, [30.0, 15.0])
+
+    def test_cpu_oom_twice_propagates(self):
+        def always_oom(*args, **kwargs):
+            raise MemoryError()
+
+        with mock.patch.object(self.wc, "_run_align", always_oom):
+            with self.assertRaises(MemoryError):
+                self.wc.align_with_fallback([], None, "ko", "cpu")
+
+    def test_whisper_gets_physical_core_threads(self):
+        calls = {}
+
+        def load_model(name, device, device_index=0, compute_type="float16", threads=4, **kw):
+            calls.update(name=name, device=device, compute_type=compute_type, threads=threads)
+            return "model"
+
+        with stubbed_modules({"whisperx": {"load_model": load_model}}):
+            with resources.using_profile(resources.select_profile("cpu", machine=I3_8GB)):
+                self.wc.load_whisper_model("large-v3", "cpu", "int8")
+        self.assertEqual(calls["threads"], 4)
+        self.assertEqual(calls["compute_type"], "int8")
+
+
+class ServerRetryTest(unittest.TestCase):
+    """server.process_song retries once with the minimal tier on CPU OOM."""
+
+    def setUp(self):
+        self._env = clean_env()
+        self._env.__enter__()
+        self._stubs = stubbed_modules(
+            {
+                "gpu": _gpu_stub(),
+                "whisper_compat": {
+                    "detect_device": lambda: "cpu",
+                    "is_oom": resources.is_memory_error,
+                    "progress": lambda pct, msg: None,
+                    "set_align_backend": lambda name: None,
+                    "set_progress_sink": lambda fn: None,
+                },
+                "audio": {"set_vocal_threshold_pct": lambda pct: None},
+                "pipeline": {"run_pipeline": None},
+            },
+            fresh=("server",),
+        )
+        self._stubs.__enter__()
+        self.server = importlib.import_module("server")
+        self.cmd = {
+            "type": "analyze", "audio_path": "song.mp3", "cache_path": "cache", "hash": "h",
+            "model": "large-v3", "beam_size": 8, "batch_size": 8, "separator": "karaoke",
+        }
+
+    def tearDown(self):
+        self._stubs.__exit__(None, None, None)
+        self._env.__exit__(None, None, None)
+        sys.modules.pop("server", None)
+
+    def _run(self, fake_pipeline, cmd=None):
+        with mock.patch.object(self.server, "run_pipeline", fake_pipeline), \
+                mock.patch.object(resources, "detect_machine", return_value=I3_8GB):
+            self.server.process_song(cmd or self.cmd, "cpu")
+
+    def test_retries_with_minimal_settings(self):
+        calls = []
+
+        def pipeline(*args, **kwargs):
+            calls.append((kwargs, resources.active_profile().tier))
+            if len(calls) == 1:
+                raise RuntimeError("DefaultCPUAllocator: not enough memory")
+
+        self._run(pipeline)
+        self.assertEqual([tier for _, tier in calls], ["low", "minimal"])
+        first, second = calls[0][0], calls[1][0]
+        self.assertEqual((first["model_name"], first["batch_size"], first["separator"]),
+                         ("large-v3", 2, "karaoke"))
+        self.assertEqual((second["model_name"], second["batch_size"], second["separator"]),
+                         ("large-v3-turbo", 1, "demucs"))
+        self.assertIsNone(resources.active_profile())
+
+    def test_second_oom_gives_readable_error(self):
+        def pipeline(*args, **kwargs):
+            raise MemoryError()
+
+        with self.assertRaises(self.server.AnalysisMemoryError) as ctx:
+            self._run(pipeline)
+        self.assertIn("Not enough memory", str(ctx.exception))
+        self.assertTrue(resources.is_memory_error(ctx.exception))
+
+    def test_memory_retry_flag_starts_minimal(self):
+        tiers = []
+        self._run(lambda *a, **k: tiers.append(resources.active_profile().tier),
+                  dict(self.cmd, memory_retry=True))
+        self.assertEqual(tiers, ["minimal"])
+
+    def test_other_errors_are_not_retried(self):
+        calls = []
+
+        def pipeline(*args, **kwargs):
+            calls.append(1)
+            raise ValueError("bad lyrics file")
+
+        with self.assertRaises(ValueError):
+            self._run(pipeline)
+        self.assertEqual(len(calls), 1)
+
+
+class SeparatorKwargsTest(unittest.TestCase):
+    def setUp(self):
+        self._stubs = stubbed_modules(
+            {
+                "torch": {"Tensor": object},
+                "soundfile": {},
+                "gpu": _gpu_stub(),
+                "whisper_compat": {"progress": lambda pct, msg: None},
+            },
+            fresh=("stems",),
+        )
+        self._stubs.__enter__()
+        self.stems = importlib.import_module("stems")
+
+    def tearDown(self):
+        self._stubs.__exit__(None, None, None)
+        sys.modules.pop("stems", None)
+        resources.set_active_profile(None)
+
+    def test_low_tier_passes_overlap_and_soundfile(self):
+        class Separator:
+            def __init__(self, model_file_dir=None, output_dir=None, use_soundfile=False,
+                         mdxc_params=None):
+                pass
+
+        with resources.using_profile(resources.select_profile("cpu", machine=I3_8GB)):
+            kwargs = self.stems._separator_kwargs(Separator, "models", "work")
+        self.assertEqual(kwargs["mdxc_params"]["overlap"], 2)
+        self.assertTrue(kwargs["use_soundfile"])
+
+    def test_full_tier_and_old_versions_unchanged(self):
+        class OldSeparator:
+            def __init__(self, model_file_dir=None, output_dir=None):
+                pass
+
+        self.assertEqual(self.stems._separator_kwargs(OldSeparator, "m", "w"),
+                         {"model_file_dir": "m", "output_dir": "w"})
+        with resources.using_profile(resources.select_profile("cpu", machine=I3_8GB)):
+            self.assertEqual(self.stems._separator_kwargs(OldSeparator, "m", "w"),
+                             {"model_file_dir": "m", "output_dir": "w"})
+
+
+class KeyProfileTest(unittest.TestCase):
+    def test_vectorized_profile_matches_reference_loop(self):
+        with stubbed_modules({"whisperx": {}}, fresh=("key_detect",)):
+            key_detect = importlib.import_module("key_detect")
+        sys.modules.pop("key_detect", None)
+
+        def reference(audio, sr=16000):
+            frame, hop = 4096, 1024
+            win = np.hanning(frame)
+            freqs = np.fft.rfftfreq(frame, 1.0 / sr)
+            chroma = np.zeros(12)
+            for start in range(0, len(audio) - frame, hop):
+                mags = np.abs(np.fft.rfft(audio[start:start + frame] * win))
+                for idx, mag in enumerate(mags):
+                    hz = freqs[idx]
+                    if hz < 40 or hz > 5000:
+                        continue
+                    chroma[int(round(69 + 12 * math.log2(hz / 440.0))) % 12] += float(mag)
+            return chroma / chroma.sum()
+
+        t = np.arange(16000 * 6) / 16000
+        audio = (np.sin(2 * np.pi * 261.63 * t) + 0.5 * np.sin(2 * np.pi * 392.0 * t)).astype(np.float32)
+        np.testing.assert_allclose(key_detect._pc_profile(audio), reference(audio), rtol=1e-9, atol=1e-12)
+        self.assertEqual(int(np.argmax(key_detect._pc_profile(audio))), 0)  # C
+        np.testing.assert_array_equal(key_detect._pc_profile(audio[:100]), np.zeros(12))
+
+
+if __name__ == "__main__":
+    unittest.main()

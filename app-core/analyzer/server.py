@@ -36,47 +36,91 @@ if os.name == "nt":
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# Must run before torch is imported (via gpu.py): OpenMP/MKL read these once.
+import resources
+resources.configure_thread_env()
+
 from gpu import end_of_song_cleanup, hard_free_gpu, log_vram, reset_peak_stats, vram_snapshot
-from whisper_compat import detect_device, is_oom, set_align_backend, set_progress_sink
+from whisper_compat import detect_device, is_oom, progress as set_progress, set_align_backend, set_progress_sink
 from audio import set_vocal_threshold_pct
 from pipeline import run_pipeline
 
 
-def process_song(cmd, device):
+class AnalysisMemoryError(RuntimeError):
+    """Analysis ran out of memory even with the lightest settings."""
+
+
+def _profile_for(cmd, device, memory_retry):
+    return resources.select_profile(
+        device,
+        model_name=cmd.get("model", "large-v3"),
+        beam_size=cmd.get("beam_size", 8),
+        batch_size=cmd.get("batch_size", 8),
+        separator=cmd.get("separator", "karaoke"),
+        memory_retry=memory_retry,
+    )
+
+
+def _run_with_profile(cmd, device, profile):
     audio_path = os.path.abspath(cmd["audio_path"])
     output_dir = os.path.abspath(cmd["cache_path"])
-    file_hash = cmd["hash"]
-    model_name = cmd.get("model", "large-v3")
-    beam_size = cmd.get("beam_size", 8)
-    batch_size = cmd.get("batch_size", 8)
-    separator = cmd.get("separator", "karaoke")
-    engine = cmd.get("engine", "whisper")
-    lyrics_path = cmd.get("lyrics")
-    language_override = cmd.get("language")
-    skip_transcription = bool(cmd.get("skip_transcription", False))
-    skip_separation = bool(cmd.get("skip_separation", False))
-
-    set_align_backend(cmd.get("align_backend", "whisperx"))
-    set_vocal_threshold_pct(cmd.get("vocal_detection_threshold_pct"))
-
-    reset_peak_stats()
-    log_vram("song_start")
-    try:
+    resources.log(profile.describe())
+    resources.apply_torch_threads(profile.threads)
+    with resources.using_profile(profile):
         run_pipeline(
-            audio_path, output_dir, file_hash, device,
-            model_name=model_name,
-            beam_size=beam_size,
-            batch_size=batch_size,
-            separator=separator,
-            engine=engine,
-            lyrics_path=lyrics_path,
-            language_override=language_override,
+            audio_path, output_dir, cmd["hash"], device,
+            model_name=profile.whisper_model,
+            beam_size=profile.beam_size,
+            batch_size=profile.batch_size,
+            separator=profile.separator,
+            engine=cmd.get("engine", "whisper"),
+            lyrics_path=cmd.get("lyrics"),
+            language_override=cmd.get("language"),
             whisper_model=None,
             pre_align_cleanup=end_of_song_cleanup,
             free_gpu_fn=hard_free_gpu,
-            skip_transcription=skip_transcription,
-            skip_separation=skip_separation,
+            skip_transcription=bool(cmd.get("skip_transcription", False)),
+            skip_separation=bool(cmd.get("skip_separation", False)),
         )
+
+
+def process_song(cmd, device):
+    """Analyze one song with settings that fit this machine.
+
+    If it runs out of memory, free everything and retry once with the
+    ``minimal`` profile (stems already written are reused). A second
+    out-of-memory raises :class:`AnalysisMemoryError` with a readable message.
+    ``memory_retry`` in the command (set by the app after a crash/OOM) starts
+    directly at ``minimal``.
+    """
+    set_align_backend(cmd.get("align_backend", "whisperx"))
+    set_vocal_threshold_pct(cmd.get("vocal_detection_threshold_pct"))
+
+    profile = _profile_for(cmd, device, bool(cmd.get("memory_retry", False)))
+    reset_peak_stats()
+    log_vram("song_start")
+    try:
+        try:
+            _run_with_profile(cmd, device, profile)
+            return
+        except Exception as e:
+            if not resources.is_memory_error(e) or profile.tier == "full":
+                raise
+            if profile.tier == "minimal":
+                raise AnalysisMemoryError(resources.memory_error_message()) from e
+            traceback.print_exc(file=sys.stderr)
+        # Outside the except block so the failed attempt's frames (and the
+        # tensors they hold) are released before retrying.
+        end_of_song_cleanup()
+        retry = _profile_for(cmd, device, True)
+        resources.log(f"Out of memory with tier={profile.tier}; retrying with tier={retry.tier}")
+        set_progress(0, "Low on memory, retrying with lighter settings...")
+        try:
+            _run_with_profile(cmd, device, retry)
+        except Exception as e:
+            if resources.is_memory_error(e):
+                raise AnalysisMemoryError(resources.memory_error_message()) from e
+            raise
     finally:
         end_of_song_cleanup()
         log_vram("song_end")
@@ -131,6 +175,15 @@ def _exit_with_parent():
 def main():
     threading.Thread(target=_exit_with_parent, daemon=True).start()
     device = detect_device()
+    machine = resources.detect_machine()
+    resources.log(
+        f"machine: ram_total={machine.total_gb} ram_free={machine.available_gb} "
+        f"cores={machine.physical_cores}/{machine.logical_cores} device={device} "
+        f"omp_threads={os.environ.get('OMP_NUM_THREADS')}"
+    )
+    if device == "cpu" and resources.choose_tier(machine, device) != "full":
+        # Keep karaoke playback and the UI smooth while songs analyze.
+        resources.lower_process_priority()
     token = secrets.token_hex(16)
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -191,8 +244,7 @@ def main():
                     _send(wfile, {"type": "done", "hash": cmd.get("hash", "")})
                 except Exception as e:
                     traceback.print_exc(file=sys.stderr)
-                    err_str = str(e)
-                    if is_oom(err_str):
+                    if is_oom(e):
                         snap = vram_snapshot()
                         if snap:
                             print(
@@ -204,6 +256,10 @@ def main():
                     else:
                         kind = "generic"
                     msg = _clip_error(traceback.format_exc())
+                    if kind == "oom" and device == "cpu":
+                        # The app shows this text as the failure reason; lead
+                        # with a readable line instead of a traceback.
+                        msg = resources.memory_error_message() + "\n\n" + msg
                     _send(wfile, {"type": "error", "kind": kind, "msg": msg})
             else:
                 _send(wfile, {"type": "error", "kind": "generic", "msg": f"Unknown command: {ctype!r}"})

@@ -18,6 +18,8 @@ const WHISPER_COMPAT_PY: &str = include_str!("../analyzer/whisper_compat.py");
 const PARAKEET_PY: &str = include_str!("../analyzer/parakeet.py");
 const GPU_PY: &str = include_str!("../analyzer/gpu.py");
 const CJK_PY: &str = include_str!("../analyzer/cjk.py");
+const RESOURCES_PY: &str = include_str!("../analyzer/resources.py");
+const CHUNKED_EMISSIONS_PY: &str = include_str!("../analyzer/chunked_emissions.py");
 
 const FILES: &[(&str, &str)] = &[
     ("analyze.py", ANALYZE_PY),
@@ -38,6 +40,8 @@ const FILES: &[(&str, &str)] = &[
     ("parakeet.py", PARAKEET_PY),
     ("gpu.py", GPU_PY),
     ("cjk.py", CJK_PY),
+    ("resources.py", RESOURCES_PY),
+    ("chunked_emissions.py", CHUNKED_EMISSIONS_PY),
 ];
 
 pub(crate) fn write_scripts(dir: &Path) -> std::io::Result<()> {

@@ -8,6 +8,7 @@ VRAM cost of each phase is logged for visibility.
 from __future__ import annotations
 
 import gc
+import sys
 from contextlib import contextmanager
 
 import torch
@@ -97,8 +98,34 @@ def hard_free_gpu(tag: str = "") -> None:
             torch.mps.empty_cache()
         except Exception:
             pass
+    else:
+        _trim_host_heap()
     if tag:
         log_vram(f"after_free:{tag}")
+
+
+_libc_trim = None
+
+
+def _trim_host_heap() -> None:
+    """CPU-only: hand freed heap pages back to the OS (glibc keeps them).
+
+    Model weights and whole-song tensors are freed between phases, but glibc
+    keeps the pages mapped, so the next model's load grows the process
+    instead of reusing them. Windows' heap releases large blocks on free, so
+    this is a no-op there.
+    """
+    global _libc_trim
+    if _libc_trim is False or not sys.platform.startswith("linux"):
+        return
+    try:
+        if _libc_trim is None:
+            import ctypes
+
+            _libc_trim = ctypes.CDLL("libc.so.6").malloc_trim
+        _libc_trim(0)
+    except Exception:
+        _libc_trim = False
 
 
 def move_to_cpu(model) -> None:
