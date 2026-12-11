@@ -1,4 +1,6 @@
+import type { AnalysisDefaults } from '@/types/AnalysisDefaults';
 import type { AppConfig } from '@/types/AppConfig';
+import type { LightAnalysisSuggestion } from '@/types/LightAnalysisSuggestion';
 
 import { updateMicMonitorGain } from './microphone';
 import { invoke } from './runtime';
@@ -34,12 +36,26 @@ export const analyzerSetupRefreshNeeded = async (): Promise<boolean> => {
   return await invoke<boolean>('analyzer_setup_refresh_needed');
 };
 
-/** True when this CPU-only PC with little memory has heavy analysis settings saved. */
-export const lightAnalysisSettingsSuggested = async (): Promise<boolean> => {
-  return await invoke<boolean>('light_analysis_settings_suggested');
+/**
+ * What to suggest to this CPU-only PC with little memory: lighter Whisper
+ * settings and/or the faster vocal separator. `null` when nothing (or once answered).
+ */
+export const lightAnalysisSettingsSuggested = async (): Promise<LightAnalysisSuggestion | null> => {
+  return await invoke<LightAnalysisSuggestion | null>('light_analysis_settings_suggested');
 };
 
-/** Answers the light-settings notice; `apply` switches to the light Whisper settings. */
-export const answerLightAnalysisSettings = async (apply: boolean): Promise<AppConfig> => {
-  return await invoke<AppConfig>('answer_light_analysis_settings', { apply });
+/**
+ * Answers the light-settings notice; `apply` switches to the light Whisper
+ * settings, `fastSeparator` (only when the user picks it) the separator to Demucs.
+ */
+export const answerLightAnalysisSettings = async (
+  apply: boolean,
+  fastSeparator = false,
+): Promise<AppConfig> => {
+  return await invoke<AppConfig>('answer_light_analysis_settings', { apply, fastSeparator });
+};
+
+/** The analysis settings a fresh install picks on this PC (light ones without a GPU). */
+export const analysisDefaults = async (): Promise<AnalysisDefaults> => {
+  return await invoke<AnalysisDefaults>('analysis_defaults');
 };

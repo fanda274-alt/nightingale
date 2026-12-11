@@ -236,6 +236,57 @@ pub(crate) const ANALYZER_SETUP_REFRESH_VERSION: u32 = 1;
 const LIGHT_WHISPER_MODEL: &str = "large-v3-turbo";
 const LIGHT_BEAM_SIZE: u32 = 2;
 const LIGHT_BATCH_SIZE: u32 = 1;
+/// PCs with less installed memory than this that analyse on the CPU get the
+/// light analysis settings suggested. 8 GB PCs report about 7.7 GiB.
+const LIGHT_SETTINGS_MEMORY_GIB: f64 = 12.0;
+/// Demucs: about 1–2 minutes a song on a 4-thread CPU, against roughly 25 for
+/// the Roformer ("karaoke") separator.
+const FAST_SEPARATOR: &str = "demucs";
+/// The Roformer separator, far too slow to be a default without a GPU.
+const ROFORMER_SEPARATOR: &str = "karaoke";
+
+/// The analysis settings a fresh install picks on this PC, which "Restore
+/// defaults" on the settings page writes too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct AnalysisDefaults {
+    /// No GPU for analysis here: separation and transcription run on the CPU.
+    pub cpu_only: bool,
+    pub separator: String,
+    pub whisper_model: String,
+    pub beam_size: u32,
+    pub batch_size: u32,
+}
+
+impl AnalysisDefaults {
+    /// The defaults for a PC with or without a GPU for analysis. Without one
+    /// they are [`AppConfig::fill_light_analysis_defaults`], as at startup.
+    pub(crate) fn for_machine(has_gpu: bool) -> Self {
+        let mut config = AppConfig::default();
+        if !has_gpu {
+            config.fill_light_analysis_defaults();
+        }
+        Self {
+            cpu_only: !has_gpu,
+            separator: config.separator().to_string(),
+            whisper_model: config.whisper_model().to_string(),
+            beam_size: config.beam_size(),
+            batch_size: config.batch_size(),
+        }
+    }
+}
+
+/// What the notice that suggests lighter analysis settings on a CPU-only PC
+/// with little memory is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct LightAnalysisSuggestion {
+    /// The saved Whisper settings are heavier than the light ones.
+    pub heavy_transcription: bool,
+    /// The vocal separator is the Roformer model, which takes roughly 20–30
+    /// minutes a song on such a PC. Only switched if the user asks.
+    pub slow_separator: bool,
+}
 
 /// Config keys that setup, the library and the window code own. The settings
 /// page never edits them, so a save from the page must not overwrite them with
@@ -683,7 +734,41 @@ impl AppConfig {
     /// Settings that let a CPU-only PC with 8 GB of memory finish an analysis.
     pub(crate) fn fill_light_analysis_defaults(&mut self) {
         self.apply_light_transcription_settings();
-        self.separator = Some("demucs".to_string());
+        self.apply_fast_separator();
+    }
+
+    /// Switches the vocal separator to Demucs. Never done to a saved choice
+    /// unless the user asks for it.
+    pub(crate) fn apply_fast_separator(&mut self) {
+        self.separator = Some(FAST_SEPARATOR.to_string());
+    }
+
+    /// True when the vocal separator is the Roformer model (also when unset).
+    pub(crate) fn has_slow_separator(&self) -> bool {
+        self.separator() == ROFORMER_SEPARATOR
+    }
+
+    /// What the light-settings notice should offer on a PC with `has_gpu`
+    /// and `memory_gib` of memory, or `None` when it should not be shown:
+    /// after it was answered, with a GPU, with 12 GB or more (or unknown
+    /// memory), or when neither the Whisper settings nor the separator are
+    /// heavy.
+    pub(crate) fn light_analysis_suggestion(
+        &self,
+        has_gpu: bool,
+        memory_gib: Option<f64>,
+    ) -> Option<LightAnalysisSuggestion> {
+        if self.light_settings_notice_dismissed == Some(true)
+            || has_gpu
+            || !memory_gib.is_some_and(|gib| gib < LIGHT_SETTINGS_MEMORY_GIB)
+        {
+            return None;
+        }
+        let suggestion = LightAnalysisSuggestion {
+            heavy_transcription: self.has_heavy_transcription_settings(),
+            slow_separator: self.has_slow_separator(),
+        };
+        (suggestion.heavy_transcription || suggestion.slow_separator).then_some(suggestion)
     }
 
     /// The Whisper part of [`AppConfig::fill_light_analysis_defaults`]. The
@@ -982,7 +1067,7 @@ mod page_save_tests {
 
     use serde_json::json;
 
-    use super::AppConfig;
+    use super::{AnalysisDefaults, AppConfig, LightAnalysisSuggestion};
 
     fn object(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
         match value {
@@ -1151,5 +1236,95 @@ mod page_save_tests {
         light.fill_light_analysis_defaults();
         assert!(!light.has_heavy_transcription_settings());
         assert_eq!(light.separator.as_deref(), Some("demucs"));
+    }
+
+    #[test]
+    fn restored_defaults_match_a_fresh_install() {
+        let cpu = AnalysisDefaults::for_machine(false);
+        let mut fresh = AppConfig::default();
+        fresh.fill_light_analysis_defaults();
+        assert!(cpu.cpu_only);
+        assert_eq!(cpu.separator, "demucs");
+        assert_eq!(cpu.whisper_model, "large-v3-turbo");
+        assert_eq!((cpu.beam_size, cpu.batch_size), (2, 1));
+        assert_eq!(fresh.separator(), cpu.separator);
+        assert_eq!(fresh.whisper_model(), cpu.whisper_model);
+
+        let gpu = AnalysisDefaults::for_machine(true);
+        assert!(!gpu.cpu_only);
+        assert_eq!(gpu.separator, "karaoke");
+        assert_eq!(gpu.whisper_model, "large-v3");
+        assert_eq!((gpu.beam_size, gpu.batch_size), (8, 8));
+    }
+
+    #[test]
+    fn light_suggestion_covers_heavy_whisper_and_slow_separator() {
+        const CAR_PC: Option<f64> = Some(7.7);
+        let config =
+            |value: serde_json::Value| -> AppConfig { serde_json::from_value(value).unwrap() };
+
+        // Light Whisper settings, Roformer separator: the separator alone.
+        let separator_only = config(json!({
+            "whisper_model": "large-v3-turbo",
+            "beam_size": 2,
+            "batch_size": 1,
+            "separator": "karaoke",
+        }));
+        assert_eq!(
+            separator_only.light_analysis_suggestion(false, CAR_PC),
+            Some(LightAnalysisSuggestion {
+                heavy_transcription: false,
+                slow_separator: true,
+            })
+        );
+
+        let both = config(json!({ "whisper_model": "large-v3", "separator": "karaoke" }));
+        assert_eq!(
+            both.light_analysis_suggestion(false, CAR_PC),
+            Some(LightAnalysisSuggestion {
+                heavy_transcription: true,
+                slow_separator: true,
+            })
+        );
+
+        let whisper_only = config(json!({ "beam_size": 8, "separator": "demucs" }));
+        assert_eq!(
+            whisper_only.light_analysis_suggestion(false, CAR_PC),
+            Some(LightAnalysisSuggestion {
+                heavy_transcription: true,
+                slow_separator: false,
+            })
+        );
+
+        let mut light = AppConfig::default();
+        light.fill_light_analysis_defaults();
+        assert_eq!(light.light_analysis_suggestion(false, CAR_PC), None);
+
+        // Not with a GPU, plenty or unknown memory, or once answered.
+        assert_eq!(separator_only.light_analysis_suggestion(true, CAR_PC), None);
+        assert_eq!(
+            separator_only.light_analysis_suggestion(false, Some(15.8)),
+            None
+        );
+        assert_eq!(separator_only.light_analysis_suggestion(false, None), None);
+        let mut answered = separator_only.clone();
+        answered.light_settings_notice_dismissed = Some(true);
+        assert_eq!(answered.light_analysis_suggestion(false, CAR_PC), None);
+    }
+
+    #[test]
+    fn fast_separator_only_on_request() {
+        let mut config: AppConfig = serde_json::from_value(json!({
+            "whisper_model": "large-v3",
+            "separator": "karaoke",
+        }))
+        .unwrap();
+        config.apply_light_transcription_settings();
+        assert_eq!(config.separator.as_deref(), Some("karaoke"));
+        assert!(config.has_slow_separator());
+
+        config.apply_fast_separator();
+        assert_eq!(config.separator.as_deref(), Some("demucs"));
+        assert!(!config.has_slow_separator());
     }
 }

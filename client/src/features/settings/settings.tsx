@@ -18,7 +18,6 @@ import {
   PLAYBACK_SCALE_MAX,
   PLAYBACK_SCALE_MIN,
   PLAYBACK_SCALE_STEP,
-  SEPARATORS,
   SETTINGS_TABS,
   VOCAL_THRESHOLD_MAX,
   getAnalysisNav,
@@ -34,7 +33,9 @@ import {
   SettingsButtonGroup,
   SettingsSelect,
 } from '@/features/settings/components/settings-controls';
+import { useAnalysisDefaults } from '@/features/settings/hooks/use-analysis-defaults';
 import { useSettingsNavigation } from '@/features/settings/hooks/use-settings-navigation';
+import { separatorCpuTime, separatorOptions } from '@/features/settings/lib/analysis-defaults';
 import { LANGUAGE_OPTIONS, t, useTranslation } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { ButtonGroup } from '@/shared/components/ui/button-group';
@@ -120,6 +121,12 @@ const analysisSettings = (config: AppConfig | undefined) => {
   };
 };
 
+/** The selected separator's estimated time per song, on a PC without a GPU. */
+const SeparatorTimeHint = ({ separator, cpuOnly }: { separator: string; cpuOnly: boolean }) => {
+  const time = separatorCpuTime(separator, cpuOnly);
+  return time === undefined ? null : <Hint>{t(time)}</Hint>;
+};
+
 const isSettingsTab = (value: string): value is SettingsTab =>
   SETTINGS_TABS.some((tab) => tab.value === value);
 
@@ -127,6 +134,7 @@ export const SettingsPage = () => {
   const navigate = useNavigate();
   const { data: config } = useConfig();
   const { mutate } = useConfigMutation();
+  const { cpuOnly, fetchRestoredDefaults } = useAnalysisDefaults();
   const { preference, setLanguage } = useTranslation();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -224,7 +232,9 @@ export const SettingsPage = () => {
   };
 
   const resetDefaults = () => {
-    mutate(DEFAULTS);
+    // On a PC without a GPU the analysis settings go back to the light ones a
+    // fresh install picks there, not to the heavy ones meant for a GPU.
+    void fetchRestoredDefaults().then((defaults) => mutate(defaults));
     setMicMonitorGain(DEFAULTS.mic_monitor_gain);
     setMicLatencySec(DEFAULTS.mic_latency_compensation_sec);
     setMasterVolume(DEFAULTS.master_volume);
@@ -487,10 +497,11 @@ export const SettingsPage = () => {
                   label={t('settings.separator')}
                   placeholder={t('settings.selectASeparator')}
                   value={analysis.separator}
-                  options={SEPARATORS}
+                  options={separatorOptions(cpuOnly)}
                   triggerClassName={getFocusClassName(analysisNav.separator)}
                   onValueChange={(separator) => mutate({ separator })}
                 />
+                <SeparatorTimeHint separator={analysis.separator} cpuOnly={cpuOnly} />
               </Field>
 
               <Field>

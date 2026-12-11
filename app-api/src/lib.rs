@@ -352,13 +352,19 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
         "save_config" => blocking(move || save_config_cmd(events, payload)).await?,
         "light_analysis_settings_suggested" => {
             let suggested = blocking(app_core::light_analysis_settings_suggested).await?;
-            Ok(Value::Bool(suggested))
+            Ok(serde_json::to_value(suggested).map_err(serde_err)?)
         }
         "answer_light_analysis_settings" => {
             let args: AnswerLightAnalysisSettingsArgs = deserialize(payload)?;
-            let config =
-                blocking(move || app_core::answer_light_analysis_settings(args.apply)).await?;
+            let config = blocking(move || {
+                app_core::answer_light_analysis_settings(args.apply, args.fast_separator)
+            })
+            .await?;
             Ok(serde_json::to_value(config).map_err(serde_err)?)
+        }
+        "analysis_defaults" => {
+            let defaults = blocking(app_core::analysis_defaults).await?;
+            Ok(serde_json::to_value(defaults).map_err(serde_err)?)
         }
         "analyzer_setup_refresh_needed" => Ok(Value::Bool(
             blocking(|| AppConfig::load().analyzer_setup_refresh_needed()).await?,
@@ -1217,8 +1223,12 @@ struct SongTargetLanguageArgs {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AnswerLightAnalysisSettingsArgs {
     apply: bool,
+    /// Also switch the vocal separator to Demucs (opt-in; older clients omit it).
+    #[serde(default)]
+    fast_separator: bool,
 }
 
 #[derive(Deserialize)]
