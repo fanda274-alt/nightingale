@@ -93,7 +93,10 @@ pub(crate) fn discard_tj_video(cache_dir: &Path, hash: &str) {
 /// The analyzer could not read the lyric timing from `video`, the TJ video
 /// downloaded for song `hash` (it aligned the lyrics with AI instead): drop it
 /// and remember not to download it on later analyses. A song's own TJ노래방
-/// media costs no download and is left alone.
+/// media costs no download and is left alone. A video left in the cache by
+/// an analysis that was cut off (the power went with the car) is only
+/// dropped: it may be the file the cut-off left damaged, so the next analysis
+/// downloads it again and only that download's verdict is remembered.
 pub(crate) fn note_tj_video_unreadable(
     cache_dir: &Path,
     hash: &str,
@@ -105,6 +108,13 @@ pub(crate) fn note_tj_video_unreadable(
         return;
     }
     let reason = reason.lines().next().unwrap_or("").trim();
+    if video.video_id.is_none() {
+        warn!(
+            "[tj] Could not read the TJ video left by an earlier analysis: {reason}; dropping it"
+        );
+        discard_tj_video(cache_dir, hash);
+        return;
+    }
     warn!(
         "[tj] Could not read the TJ video {}: {reason}; not downloading it again",
         video.video_id.as_deref().unwrap_or("?")
@@ -720,6 +730,35 @@ mod tests {
         assert!(!tj_unreadable_path(&dir.0, HASH).exists());
         assert!(find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never).is_some());
         assert_eq!(runner.calls().len(), 3);
+    }
+
+    /// A video the app found in the cache after a cut-off analysis (power
+    /// lost mid-analysis) may be the damaged one: it is dropped, not taken
+    /// as proof that the TJ video cannot be read.
+    #[test]
+    fn an_unreadable_video_left_by_a_cut_off_analysis_is_downloaded_again() {
+        let dir = TempDir::new("unreadable-left");
+        let media = dir.0.join("song.mp3");
+        std::fs::write(tj_video_path(&dir.0, HASH), [0_u8; 64]).expect("left video");
+        let runner = MockRunner::new(Ok(()));
+        let left = super::find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never)
+            .expect("cached");
+        assert_eq!(left.video_id, None);
+        note_tj_video_unreadable(&dir.0, HASH, &song(&media), &left, "no video stream");
+        assert!(
+            !tj_video_path(&dir.0, HASH).exists(),
+            "the video is dropped"
+        );
+        assert!(!tj_unreadable_path(&dir.0, HASH).exists());
+
+        let fresh = super::find_tj_video(&song(&media), &dir.0, HASH, &runner, true, &never)
+            .expect("downloaded again");
+        assert_eq!(runner.calls().len(), 1);
+        note_tj_video_unreadable(&dir.0, HASH, &song(&media), &fresh, "no video stream");
+        assert!(
+            tj_unreadable_path(&dir.0, HASH).is_file(),
+            "a fresh download's verdict holds"
+        );
     }
 
     #[test]
