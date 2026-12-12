@@ -108,6 +108,9 @@ const horizontalTextClass: Record<LyricsHorizontalPosition, string> = {
 const COUNTDOWN_CLASS =
   'absolute -top-12 left-2 z-10 flex size-10 items-center justify-center rounded-full bg-black/40 text-[1rem] font-bold text-white sm:-left-9 sm:-top-9';
 
+// Korean breaks only between words (keep-all). A word wider than the screen,
+// such as a line written with no spaces ("사랑해사랑해사랑해…"), still has to
+// break somewhere: without wrap-anywhere it ran off the edge and was clipped.
 const lineClass = (
   hasReading: boolean,
   base: string,
@@ -115,8 +118,8 @@ const lineClass = (
   horizontalPosition: LyricsHorizontalPosition,
 ) =>
   hasReading
-    ? `flex flex-wrap items-end ${horizontalTextClass[horizontalPosition]} ${gap} ${base}`
-    : `text-balance break-keep ${horizontalTextClass[horizontalPosition]} ${base}`;
+    ? `flex flex-wrap items-end wrap-anywhere ${horizontalTextClass[horizontalPosition]} ${gap} ${base}`
+    : `text-balance break-keep wrap-anywhere ${horizontalTextClass[horizontalPosition]} ${base}`;
 
 // --- Component ---
 
