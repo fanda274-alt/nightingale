@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 
 import {
   addPlaybackQueueEntry,
+  claimPlaybackQueueEntry,
   clearPlaybackQueue,
   loadPlaybackQueue,
   movePlaybackQueueEntry,
@@ -149,16 +150,28 @@ export function useStartNextPlaybackQueueSong(entries: PlaybackQueueEntry[]) {
   const queryClient = useQueryClient();
   const { launch, reserveTarget } = usePlaybackLauncher();
   const { mutate, isLoading } = useMutation({
-    mutationFn: async ({ entry, target, players }: StartInput): Promise<StartResult> => {
+    mutationFn: async ({ entry, target, players }: StartInput): Promise<StartResult | null> => {
       const song = await preparePlayback({
         song: entry.song,
         tempo: entry.tempo,
         keyOffset: entry.keyOffset,
       });
-      const nextEntries = await removePlaybackQueueEntry(entry.id);
+      // The phone and the host (or the end of the last song) can ask for the
+      // next song at once, each from its own copy of this hook: only the start
+      // that takes the entry plays it, or the song started over a second time.
+      const nextEntries = await claimPlaybackQueueEntry(entry.id);
+      if (nextEntries === null) {
+        return null;
+      }
       return { id: entry.id, song, entries: nextEntries, target, players };
     },
-    onSuccess: ({ id, song, entries: nextEntries, target, players }) => {
+    onSuccess: (result) => {
+      // The reserved tab is not closed: both starts reserve the same named
+      // tab, which the start that took the entry is playing in.
+      if (result === null) {
+        return;
+      }
+      const { id, song, entries: nextEntries, target, players } = result;
       queryClient.setQueryData(PLAYBACK_QUEUE, nextEntries);
       void launch(
         {

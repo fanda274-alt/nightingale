@@ -52,6 +52,16 @@ export const movePlaybackQueueEntry = async (
 export const removePlaybackQueueEntry = async (id: string): Promise<PlaybackQueueEntry[]> =>
   parseQueue(await invoke('remove_playback_queue_entry', { id }));
 
+/**
+ * Takes the entry out of the queue to start it: `null` when it is already gone,
+ * because another start (the phone, a second press, the end of the last song)
+ * took it while its song was prepared, or it was removed meanwhile.
+ */
+export const claimPlaybackQueueEntry = async (id: string): Promise<PlaybackQueueEntry[] | null> => {
+  const value = await invoke('remove_playback_queue_entry', { id, claim: true });
+  return value === null ? null : parseQueue(value);
+};
+
 export const clearPlaybackQueue = async (): Promise<PlaybackQueueEntry[]> =>
   parseQueue(await invoke('clear_playback_queue'));
 
