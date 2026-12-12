@@ -139,7 +139,9 @@ mod nice {
 /// app closes or is killed first, Windows ends it and what it started instead
 /// of leaving them running with nobody waiting for them. For long work the
 /// app starts in the foreground, such as setup's package installs; unlike
-/// [`run_in_background`] it keeps the command's priority.
+/// [`run_in_background`] it starts at the command's own priority, though
+/// like every tree it drops to idle while a song plays (and to below normal
+/// after it).
 pub(crate) fn output_ending_with_app(command: &mut Command) -> std::io::Result<Output> {
     let child = command
         .stdin(Stdio::null())
@@ -148,7 +150,7 @@ pub(crate) fn output_ending_with_app(command: &mut Command) -> std::io::Result<O
         .spawn()?;
     // Kept until the child is reaped; dropping it then ends only what the
     // child left running.
-    let _tree = ChildTree::attach(&child);
+    let _tree = ChildTree::attach_running(&child);
     child.wait_with_output()
 }
 
@@ -162,8 +164,21 @@ impl ChildTree {
     /// at the background priority playback currently allows, and then lets
     /// it run (a child of [`run_in_background`] starts suspended on
     /// Windows). Call it right after spawning.
-    #[cfg_attr(not(windows), allow(unused_variables))]
     pub(crate) fn attach(child: &Child) -> Self {
+        Self::attach_with(child, true)
+    }
+
+    /// [`ChildTree::attach`] for a child that was not started suspended (not
+    /// through [`run_in_background`]): it is already running, so its threads
+    /// are left alone. Resuming them could start a thread the child itself
+    /// created suspended, and a failed thread lookup (Toolhelp can fail when
+    /// memory runs short) must not end a child that runs fine.
+    fn attach_running(child: &Child) -> Self {
+        Self::attach_with(child, false)
+    }
+
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn attach_with(child: &Child, started_suspended: bool) -> Self {
         #[cfg(windows)]
         {
             let job = match windows::Job::for_child(child) {
@@ -187,6 +202,9 @@ impl ChildTree {
             }
             trees.push(std::sync::Arc::downgrade(&tree));
             drop(trees);
+            if !started_suspended {
+                return Self { tree };
+            }
             if let Err(error) = windows::resume(child) {
                 // A process that cannot start would only hang; ending it lets
                 // the caller see it exit.
