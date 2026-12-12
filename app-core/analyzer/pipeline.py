@@ -10,7 +10,7 @@ from audio import check_stem_space, run_ffmpeg_atomic, write_json_atomic
 from gpu import hard_free_gpu, log_vram
 from whisper_compat import progress
 from key_detect import detect_key_or_none
-from stems import separate_stems, separate_stems_uvr
+from stems import MAX_SEPARATION_SECONDS, separate_stems, separate_stems_uvr
 from transcribe import transcribe_vocals
 from align import align_lyrics
 from tj_transcript import try_tj_transcript
@@ -132,7 +132,10 @@ def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key
 
     # Fail now, with a readable message, rather than after minutes of
     # separation on a drive that cannot hold the stems.
-    check_stem_space(audio_path, tempfile.gettempdir(), output_dir)
+    # Decoding stops a second past the separation limit, so no more than
+    # that is ever written, whatever length the file's header claims.
+    check_stem_space(audio_path, tempfile.gettempdir(), output_dir,
+                     max_secs=MAX_SEPARATION_SECONDS + 1)
     # ignore_cleanup_errors: on Windows an antivirus scan can still hold a
     # just-written stem; failing the finished analysis over that is wrong.
     with tempfile.TemporaryDirectory(prefix="nightingale_", ignore_cleanup_errors=True) as work_dir:
