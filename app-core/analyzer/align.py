@@ -620,6 +620,7 @@ def _resolve_line_overlaps(segments: list[dict]) -> None:
         if cw[0]["start"] < prev_end:
             _move_misplaced_lead(pw, cw, prev_end)
         limit = cw[0]["start"]
+        _fit_tail_before(pw, limit)
         for w in reversed(pw):
             if w["end"] <= limit and w["start"] <= limit:
                 break
@@ -629,6 +630,33 @@ def _resolve_line_overlaps(segments: list[dict]) -> None:
         for seg in (prev, cur):
             seg["start"] = seg["words"][0]["start"]
             seg["end"] = max(seg["start"], seg["words"][-1]["end"])
+
+
+def _fit_tail_before(pw: list[dict], limit: float) -> None:
+    """Fit the previous line's words placed at or after ``limit`` (the next
+    line's start) in just before it, as estimates.
+
+    Cutting them at ``limit`` left them zero-length on the next line's start,
+    so the colour jumped over them (fast rap lines aligned in overlapping
+    windows). They take at most their estimated length before ``limit``: the
+    time after the last word that starts before it, or else that word's
+    second half, as :func:`_interpolate_missing` does for an untimed run.
+    """
+    k = len(pw)
+    while k > 0 and pw[k - 1]["start"] >= limit:
+        k -= 1
+    if k == 0 or k == len(pw):
+        return
+    before = pw[k - 1]
+    if before["end"] <= limit:
+        lo = before["end"]
+    else:
+        lo = before["start"] + (limit - before["start"]) / 2
+        before["end"] = round(lo, 3)
+    est = sum(_units(w["word"]) for w in pw[k:]) * EST_SECONDS_PER_UNIT
+    _respread(pw[k:], max(lo, limit - est), limit)
+    for w in pw[k:]:
+        w["estimated"] = True
 
 
 def _move_misplaced_lead(pw: list[dict], cw: list[dict], prev_end: float) -> None:
