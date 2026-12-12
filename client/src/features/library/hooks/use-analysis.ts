@@ -43,16 +43,15 @@ export const useAnalysis = () => {
   const filters = useLibraryMenuFilters();
 
   return useMemo(() => {
-    const invalidateQueue = () => {
-      void queryClient.invalidateQueries({ queryKey: ANALYSIS_QUEUE });
-    };
+    const invalidateQueue = () => queryClient.invalidateQueries({ queryKey: ANALYSIS_QUEUE });
 
-    const invalidateSongs = () => {
-      void queryClient.invalidateQueries({ queryKey: MENU });
-      void queryClient.invalidateQueries({ queryKey: SONGS });
-      void queryClient.invalidateQueries({ queryKey: SONGS_META });
-      void queryClient.invalidateQueries({ queryKey: ANALYSIS_QUEUE });
-    };
+    const invalidateSongs = () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: MENU }),
+        queryClient.invalidateQueries({ queryKey: SONGS }),
+        queryClient.invalidateQueries({ queryKey: SONGS_META }),
+        queryClient.invalidateQueries({ queryKey: ANALYSIS_QUEUE }),
+      ]);
 
     const markSongCacheDeleted = (fileHash: string) => {
       queryClient.setQueriesData<InfiniteData<SongsStore>>(
@@ -70,7 +69,9 @@ export const useAnalysis = () => {
       );
     };
 
-    const run = async <R>(handler: () => Promise<R>, invalidate: () => void) => {
+    // Resolves once the lists have refreshed: until then the song still shows
+    // the action, and a second press of it ran the work again.
+    const run = async <R>(handler: () => Promise<R>, invalidate: () => Promise<unknown>) => {
       try {
         return await handler();
       } catch (error: unknown) {
@@ -81,12 +82,15 @@ export const useAnalysis = () => {
         );
         return undefined;
       } finally {
-        invalidate();
+        await invalidate();
       }
     };
 
     const wrap =
-      <A extends unknown[], R>(handler: (...args: A) => Promise<R>, invalidate: () => void) =>
+      <A extends unknown[], R>(
+        handler: (...args: A) => Promise<R>,
+        invalidate: () => Promise<unknown>,
+      ) =>
       async (...args: A) => {
         await run(() => handler(...args), invalidate);
       };
@@ -96,7 +100,7 @@ export const useAnalysis = () => {
         kind: BulkActionKind,
         label: TranslationKey,
         handler: (...args: A) => Promise<number>,
-        invalidate: () => void,
+        invalidate: () => Promise<unknown>,
       ) =>
       async (...args: A) => {
         const count = await run(() => handler(...args), invalidate);
