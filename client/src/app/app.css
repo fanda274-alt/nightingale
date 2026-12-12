@@ -10,6 +10,28 @@
   font-display: swap;
 }
 
+/* Hangul in Malgun Gothic, which every Windows 10 has, with its real bold.
+ * When the interface language is not Korean the generic sans-serif has no
+ * Hangul, so lyrics fell to the bundled Chinese font: one regular weight,
+ * drawn fake-bold. The range holds Hangul only, so Latin text and CJK
+ * punctuation keep their fonts; elsewhere local() finds nothing and the
+ * stack goes on as before. */
+@font-face {
+  font-family: 'Nightingale Hangul';
+  src: local('Malgun Gothic'), local('MalgunGothic'), local('MalgunGothicRegular');
+  font-weight: 400;
+  font-style: normal;
+  unicode-range: U+1100-11FF, U+3130-318F, U+A960-A97F, U+AC00-D7AF, U+D7B0-D7FF, U+FFA0-FFDC;
+}
+
+@font-face {
+  font-family: 'Nightingale Hangul';
+  src: local('Malgun Gothic Bold'), local('MalgunGothicBold'), local('MalgunGothic-Bold');
+  font-weight: 700;
+  font-style: normal;
+  unicode-range: U+1100-11FF, U+3130-318F, U+A960-A97F, U+AC00-D7AF, U+D7B0-D7FF, U+FFA0-FFDC;
+}
+
 @custom-variant dark (&:is(.dark *));
 
 :root {
@@ -92,8 +114,9 @@
 @theme inline {
   /* The CJK font's typographic punctuation is full-width (U+2019 is 1 em),
    * so it backs the system font instead of leading it: Latin quotes and
-   * dashes keep Latin widths, CJK text still falls back to it. */
-  --font-sans: ui-sans-serif, system-ui, sans-serif, 'Noto Sans CJK SC';
+   * dashes keep Latin widths, CJK text still falls back to it. Hangul goes
+   * to the Hangul-only face first, whatever the interface language. */
+  --font-sans: 'Nightingale Hangul', ui-sans-serif, system-ui, sans-serif, 'Noto Sans CJK SC';
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
