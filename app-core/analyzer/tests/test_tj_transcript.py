@@ -304,6 +304,17 @@ class FailureTest(Base):
             self.assertIsNone(out)
             self.assertEqual(unused, [], repr(err))
 
+    def test_lyrics_in_an_unknown_language_do_not_mark_the_video_unreadable(self):
+        # English lyrics with no language stored yet: nothing is wrong with the
+        # video, and once the language is known it should still be tried.
+        lyrics = self.write_lyrics(["Hold me closer tonight", "Never let me go"])
+        unused = []
+        with mock.patch.object(tj_timing, "time_lyrics") as tl:
+            out = tt.try_tj_transcript(self.video, self.audio, lyrics, unused=unused)
+        self.assertIsNone(out)
+        tl.assert_not_called()
+        self.assertEqual(unused, [])
+
     def test_missing_video_is_not_reported_unreadable(self):
         os.remove(self.video)
         unused = []

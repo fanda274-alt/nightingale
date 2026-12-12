@@ -92,6 +92,17 @@ def write_json_atomic(path, obj) -> None:
         raise
 
 
+def _flush_to_disk(path) -> None:
+    """Put ``path``'s contents on disk before it is renamed: a power cut after
+    the rename could otherwise leave the final name on a zero-filled file.
+    A file held for a moment is only renamed, as before."""
+    try:
+        with open(path, "r+b") as f:
+            os.fsync(f.fileno())
+    except OSError:
+        pass
+
+
 def run_ffmpeg_atomic(args, dest, what, fmt) -> None:
     """Run ffmpeg writing ``dest`` (muxer ``fmt``) only once the output is complete.
 
@@ -101,6 +112,7 @@ def run_ffmpeg_atomic(args, dest, what, fmt) -> None:
     part = f"{dest}.part"
     try:
         run_ffmpeg([*args, "-f", fmt, part], what)
+        _flush_to_disk(part)
         replace_file(part, dest)
     except BaseException:
         _remove_quietly(part)

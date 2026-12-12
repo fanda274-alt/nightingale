@@ -44,6 +44,10 @@ class TjTranscriptError(RuntimeError):
     """The TJ timing is not complete or sane enough to replace AI alignment."""
 
 
+class TjLyricsUnsuitable(TjTranscriptError):
+    """The lyrics, not the video, keep the video from being read this time."""
+
+
 def _log(msg: str) -> None:
     print(f"[nightingale:LOG] TJ transcript: {msg}", flush=True)
 
@@ -202,10 +206,10 @@ def build_tj_transcript(
 
     lines, spans = lyric_lines(lyrics_path)
     if not lines:
-        raise TjTranscriptError("the lyrics have no lines")
+        raise TjLyricsUnsuitable("the lyrics have no lines")
     language = lyrics_language(lines, language_override)
     if language is None:
-        raise TjTranscriptError("language unknown without a speech model")
+        raise TjLyricsUnsuitable("language unknown without a speech model")
 
     sync_audio = None
     if sync_audio_path and os.path.isfile(sync_audio_path):
@@ -319,8 +323,14 @@ def try_tj_transcript(
         # Running out of memory says nothing about the video: noting it as
         # unreadable would keep the app from ever downloading it again.
         # Nor does a file that could not be opened (held by an antivirus
-        # scan, ffmpeg missing): a later analysis may read it fine.
-        if unused is not None and not resources.is_memory_error(e) and not isinstance(e, OSError):
+        # scan, ffmpeg missing): a later analysis may read it fine. Lyrics
+        # in a language not known yet leave the video unread: it may be
+        # used once the language is stored.
+        if (
+            unused is not None
+            and not resources.is_memory_error(e)
+            and not isinstance(e, (OSError, TjLyricsUnsuitable))
+        ):
             unused.append(f"{type(e).__name__}: {e}"[:200])
         progress(55, "TJ video timing not usable; aligning lyrics with AI")
         return None

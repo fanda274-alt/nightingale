@@ -107,6 +107,33 @@ class AtomicWriteTest(unittest.TestCase):
             self.assertFalse(os.path.exists(dest2))
             self.assertFalse(os.path.exists(dest2 + ".part"))
 
+    def test_ffmpeg_output_is_on_disk_before_it_takes_the_final_name(self):
+        # A power cut right after the rename must not leave a zero-filled
+        # stem under the final name, which later analyses reuse as it is.
+        events = []
+
+        def fake_ffmpeg(args, what):
+            with open(args[-1], "wb") as f:
+                f.write(b"mp3")
+
+        def fsync(fd):
+            events.append(("fsync", os.fstat(fd).st_ino))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "h_vocals_C_1.0.mp3")
+            real_replace = audio.replace_file
+
+            def replace(src, target):
+                events.append(("replace", os.stat(src).st_ino))
+                real_replace(src, target)
+
+            with mock.patch.object(audio, "run_ffmpeg", fake_ffmpeg), \
+                    mock.patch.object(audio.os, "fsync", fsync), \
+                    mock.patch.object(audio, "replace_file", replace):
+                audio.run_ffmpeg_atomic(["-i", "x"], dest, "Stem copy", "mp3")
+            self.assertEqual([kind for kind, _ in events], ["fsync", "replace"])
+            self.assertEqual(events[0][1], events[1][1])
+
     def test_locked_source_does_not_fail_a_written_mp3(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = os.path.join(tmp, "vocals.wav")
