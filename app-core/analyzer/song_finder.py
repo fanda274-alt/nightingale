@@ -1452,6 +1452,10 @@ def _canon(text: str) -> str:
     """비교용 표기: 대소문자·띄어쓰기·문장부호·전각/반각 차이를 없앱니다 ('&'는 'and')."""
     t = unicodedata.normalize("NFKC", text or "").lower()
     t = re.sub(r"\s*&\s*", " and ", t)
+    # 'ROSÉ' ↔ 'ROSE', 'Beyoncé' ↔ 'Beyonce': TJ는 악센트를 빼고 적어요.
+    # (NFD로 나눈 한글 자모는 NFC로 다시 붙어요.)
+    t = unicodedata.normalize("NFC", "".join(
+        ch for ch in unicodedata.normalize("NFD", t) if unicodedata.category(ch) != "Mn"))
     return normalize(t)
 
 
@@ -1463,9 +1467,10 @@ def tj_variants(text: str) -> set[str]:
     'Love (Me)'나 '봄날 (2)'처럼 같은 글자 종류의 괄호는 이름의 일부라서 통째로만 비교해요.
     """
     t = unicodedata.normalize("NFKC", text or "").lower()
-    t = _FEAT_TAIL_RE.sub("", t)
     out: set[str] = set()
+    # 덧붙인 괄호를 먼저 빼요: '에잇(Prod.&Feat. SUGA of BTS)'의 'Feat.'부터 지우면 '에잇(Prod.&'가 남아요.
     kept = BRACKET_RE.sub(lambda m: " " if _is_extra_tag(m.group(1)) else m.group(0), t)
+    kept = _FEAT_TAIL_RE.sub("", kept)
     kept = _strip_tj_trail(kept.strip())
     out.add(_canon(kept))
     inners = [m.group(1) for m in BRACKET_RE.finditer(kept)]
@@ -1587,7 +1592,10 @@ def judge_tj_candidate(cand: Candidate, title: str, artist: str, duration: float
             else:
                 return None
     else:
-        # 가수를 모르면 제목만 믿습니다 (이미 통째로 같음).
+        # 가수를 모르면 제목만 믿습니다 (이미 통째로 같음). 같은 제목의 다른 가수 곡일 수 있어
+        # 길이를 알면, 가수를 확인하지 못한 영상처럼 길이가 가까워야 받아요.
+        if diff is not None and diff > TJ_UNCONFIRMED_MAX_DIFF:
+            return None
         artist_sim = 0.0
         notes.append("no_artist")
 
@@ -1615,7 +1623,15 @@ def _artist_groups(names: list[frozenset[str]]) -> int:
     return len(groups)
 
 
+def is_unknown_artist(artist: str) -> bool:
+    """태그에 가수가 없을 때 앱이 넣는 이름('Unknown Artist')이나 빈 값인지 (lyrics_search.rs와 같은 목록).
+    이걸 가수로 믿으면 'NewJeans'처럼 영문 가수의 곡은 '다른 가수'로 빠지고 검색어도 흐려져요."""
+    return _canon(artist) in ("", "unknownartist", "unknown", "알수없음")
+
+
 def pick_tj_match(cands: list[Candidate], title: str, artist: str, duration: float | None) -> TjMatch | None:
+    if is_unknown_artist(artist):
+        artist = ""
     matches = [m for m in (judge_tj_candidate(c, title, artist, duration) for c in cands if c.id) if m is not None]
     if not matches:
         return None
@@ -1654,6 +1670,8 @@ def find_tj_video(title: str, artist: str, duration: float | None, tools: Tools,
     못 찾았는데 그 사이 검색 하나가 연결 문제(끊김·시간 초과·유튜브의 일시 차단)로
     실패했다면 None 대신 그 오류를 올려요: None은 앱이 'TJ 영상 없음'으로 기억해
     다시 찾지 않으니, 차 안의 약한 Wi-Fi 한 번이 그렇게 정하면 안 돼요."""
+    if is_unknown_artist(artist):
+        artist = ""
     failures: list[Exception] = []
     if search is None:
         def search(query: str, tools: Tools, log: Callable[[str], None]) -> list[Candidate]:

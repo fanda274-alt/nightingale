@@ -257,6 +257,69 @@ class ArtistTest(unittest.TestCase):
         self.assertIsNone(sf.pick_tj_match(cands, "봄날", "BTS", 240.0))
 
 
+class KoreanTaggingStylesTest(unittest.TestCase):
+    """Common ways Korean songs are tagged, against how TJ titles them."""
+
+    def test_untagged_artist_is_no_artist(self):
+        # The app tags a song without an artist 'Unknown Artist'; that is no singer to check.
+        cands = ranked(entry("a", tj_title("Hype Boy", "NewJeans"), duration=182.0))
+        m = sf.pick_tj_match(cands, "Hype Boy", "Unknown Artist", 179.0)
+        self.assertIsNotNone(m)
+        self.assertIn("no_artist", m.notes)
+        self.assertIsNotNone(sf.pick_tj_match(cands, "Hype Boy", "[Unknown Artist]", 179.0))
+        # Two singers of the title stay ambiguous, as with an empty artist.
+        cands = ranked(entry("bts", tj_title("봄날", "방탄소년단(BTS)"), duration=276.0),
+                       entry("kim", tj_title("봄날", "김연자"), duration=273.0))
+        self.assertIsNone(sf.pick_tj_match(cands, "봄날", "Unknown Artist", 274.0))
+
+    def test_untagged_artist_is_not_searched_for(self):
+        queries = []
+
+        def search(query, tools, log):
+            queries.append(query)
+            return ranked(entry("a", tj_title("사랑했지만", "김광석"), duration=240.0))
+
+        m = sf.find_tj_video("사랑했지만", "Unknown Artist", 238.0, sf.Tools(None, None), print, search=search)
+        self.assertEqual(queries, ["사랑했지만"])
+        self.assertTrue(m.candidate.id.startswith("a"))
+
+    def test_without_an_artist_the_length_must_be_close(self):
+        # A remake or another song of the same title by a singer we cannot check.
+        cands = ranked(entry("a", tj_title("사랑했지만", "김광석"), duration=300.0))
+        self.assertIsNone(sf.pick_tj_match(cands, "사랑했지만", "", 238.0))
+        self.assertIsNotNone(sf.pick_tj_match(cands, "사랑했지만", "", 290.0))
+
+    def test_accented_artist_matches_tj_spelling(self):
+        m = sf.pick_tj_match(ranked(entry("a", tj_title("APT.", "로제(ROSE),Bruno Mars"), duration=172.0)),
+                             "APT.", "ROSÉ", 170.0)
+        self.assertIsNotNone(m)
+        self.assertEqual(m.artist_sim, 1.0)
+        self.assertIsNotNone(sf.pick_tj_match(ranked(entry("a", tj_title("Gone", "로제(ROSE)"), duration=210.0)),
+                                              "Gone", "로제 (ROSÉ)", 206.0))
+        # Accents only fold; Hangul is not broken apart.
+        self.assertEqual(sf._canon("좋은 날 Café"), "좋은날cafe")
+
+    def test_feat_inside_a_bracket_with_prod(self):
+        # Melon tags IU's '에잇' as '에잇(Prod.&Feat. SUGA of BTS)'.
+        for tj in (tj_title("에잇(Prod.&Feat.SUGA of BTS)", "아이유"), tj_title("에잇", "아이유(IU)")):
+            with self.subTest(tj=tj):
+                cands = ranked(entry("a", tj, duration=170.0))
+                self.assertIsNotNone(sf.pick_tj_match(cands, "에잇(Prod.&Feat. SUGA of BTS)", "아이유", 168.0))
+        self.assertEqual(sf.tj_variants("에잇(Prod.&Feat. SUGA of BTS)"), {"에잇"})
+
+    def test_ost_and_alternate_titles(self):
+        for asked, artist, tj, tj_artist in (
+                ("Stay With Me (도깨비 OST Part.1)", "찬열 (CHANYEOL), 펀치 (Punch)",
+                 "Stay With Me(도깨비OST)", "찬열,펀치"),
+                ("모든 날, 모든 순간 (Every day, Every Moment)", "폴킴", "모든날모든순간(Every day, Every Moment)", "폴킴"),
+                ("Every day, Every Moment", "Paul Kim", "모든날모든순간(Every day, Every Moment)", "폴킴(Paul Kim)"),
+                ("사랑은 늘 도망가", "임영웅", "사랑은늘도망가(신사와아가씨OST)", "임영웅"),
+                ("Rough", "GFRIEND", "시간을달려서(ROUGH)", "여자친구(GFRIEND)")):
+            with self.subTest(asked=asked):
+                cands = ranked(entry("a", tj_title(tj, tj_artist), duration=232.0))
+                self.assertIsNotNone(sf.pick_tj_match(cands, asked, artist, 230.0))
+
+
 class FindTest(unittest.TestCase):
     def test_retries_with_title_only(self):
         queries = []
