@@ -650,6 +650,7 @@ pub(crate) fn auto_pick_ok(query: &SongQuery, found: &Found<'_>) -> bool {
                 && delta.is_some_and(|d| d <= AUTO_PICK_LOOSE_DELTA_SECS)
                 && !named_apart_in_hangul(&query.artists, found.artist)
                 && !named_apart_from_known(&query.artists, found.artist)
+                && !named_apart_in_latin(&query.artists, found.artist)
         }
     }
 }
@@ -685,6 +686,119 @@ fn has_hangul(name: &str) -> bool {
 /// singer written in another script ("Han Dong Geun" for "한동근").
 fn named_apart_in_hangul(ours: &[String], theirs: &str) -> bool {
     ours.iter().any(|n| has_hangul(n)) && artist_variants(theirs).iter().any(|n| has_hangul(n))
+}
+
+/// Whether one of our artist names is written in Hangul and `theirs` only in
+/// Latin letters that cannot be a romanization of it: another singer
+/// ("BEVY MACO" or "Halsoon" for "이기찬", seen with "감기"), not the same
+/// one spelled out ("Lee Ki Chan", "Han Dong Geun" for "한동근").
+fn named_apart_in_latin(ours_names: &[String], theirs: &str) -> bool {
+    let ours: Vec<Vec<usize>> = ours_names
+        .iter()
+        .filter_map(|n| hangul_initials(n))
+        .collect();
+    if ours.is_empty()
+        || has_hangul(theirs)
+        || !theirs
+            .chars()
+            .filter(|c| c.is_alphabetic())
+            .all(spaced_letter)
+    {
+        return false;
+    }
+    // One of several credited artists may be ours under another name
+    // ("HIGH4 & IU" for "하이포, 아이유").
+    let lower = theirs.to_lowercase();
+    let credited = [
+        ",", " & ", " x ", " × ", " and ", "/", " feat. ", " feat ", " ft. ",
+    ]
+    .iter()
+    .fold(vec![lower.as_str()], |parts, sep| {
+        parts.iter().flat_map(|p| p.split(sep)).collect()
+    });
+    if credited
+        .iter()
+        .any(|part| name_rank(ours_names, &artist_variants(part.trim())).is_some())
+    {
+        return false;
+    }
+    !artist_variants(theirs).iter().any(|name| {
+        let letters: Vec<u8> = name
+            .to_lowercase()
+            .bytes()
+            .filter(u8::is_ascii_lowercase)
+            .collect();
+        ours.iter().any(|initials| spells_out(initials, &letters))
+    })
+}
+
+/// The initial consonant (0 = ㄱ … 18 = ㅎ) of each syllable of `name`, when
+/// it is all Hangul syllables (spaces aside).
+fn hangul_initials(name: &str) -> Option<Vec<usize>> {
+    let mut out = Vec::new();
+    for c in name.chars().filter(|c| !c.is_whitespace()) {
+        let code = u32::from(c);
+        if !(0xAC00..=0xD7A3).contains(&code) {
+            return None;
+        }
+        out.push(usize::try_from((code - 0xAC00) / 588).ok()?);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// How a syllable starting with each initial consonant may begin when
+/// romanized, in any common spelling ("Lee", "Yi" for 이; "Choi" for 최).
+/// `""` (ㅇ) is a syllable starting with its vowel.
+const ROMAN_STARTS: [&[&str]; 19] = [
+    &["g", "k"],
+    &["kk", "gg", "k", "g"],
+    &["n"],
+    &["d", "t"],
+    &["tt", "dd", "t", "d"],
+    &["r", "l", "n"],
+    &["m"],
+    &["b", "p"],
+    &["pp", "bb", "p", "b"],
+    &["s"],
+    &["ss", "s"],
+    &["", "l", "r"],
+    &["j", "ch", "z"],
+    &["jj", "j", "ch"],
+    &["ch", "c"],
+    &["k"],
+    &["t"],
+    &["p", "f"],
+    &["h"],
+];
+
+/// Longest romanized syllable ("jjeong", "ssang" fit).
+const ROMAN_SYLLABLE_MAX: usize = 7;
+
+fn roman_vowel(b: u8) -> bool {
+    matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y' | b'w')
+}
+
+/// Whether `letters` (lowercase, no spaces) split into one piece per
+/// syllable, each starting the way its initial allows and holding a vowel.
+fn spells_out(initials: &[usize], letters: &[u8]) -> bool {
+    let Some((&first, rest)) = initials.split_first() else {
+        return letters.is_empty();
+    };
+    let starts = ROMAN_STARTS.get(first).copied().unwrap_or(&[]);
+    starts.iter().any(|start| {
+        let start = start.as_bytes();
+        if !letters.starts_with(start)
+            || (start.is_empty() && !letters.first().is_some_and(|&b| roman_vowel(b)))
+        {
+            return false;
+        }
+        let ends = start.len().max(1)..=letters.len().min(ROMAN_SYLLABLE_MAX);
+        ends.into_iter().any(|end| {
+            (rest.is_empty() == (end == letters.len()))
+                && letters[start.len()..end].iter().any(|&b| roman_vowel(b))
+                && spells_out(rest, &letters[end..])
+        })
+    })
 }
 
 /// Lower is better; `None` means the result is not this song.
@@ -749,7 +863,8 @@ pub(crate) fn score(query: &SongQuery, found: &Found<'_>) -> Option<i64> {
 /// 2. the single-language names of title and artist together ("좋은 날" +
 ///    "IU"), since a two-language tag rarely matches as a whole,
 /// 3. one free-text search of artist and title,
-/// 4. the title alone, which only counts when the length also matches.
+/// 4. a Korean title with spaces run together ("눈물샤워"),
+/// 5. the title alone, which only counts when the length also matches.
 pub(crate) fn search_plan(query: &SongQuery) -> Vec<Vec<(&'static str, String)>> {
     let mut plan: Vec<Vec<(&'static str, String)>> = Vec::new();
     let push = |plan: &mut Vec<Vec<(&'static str, String)>>, params| {
@@ -787,6 +902,16 @@ pub(crate) fn search_plan(query: &SongQuery) -> Vec<Vec<(&'static str, String)>>
         }
         if let Some(title) = titles.first() {
             push(&mut plan, vec![("q", format!("{artist} {title}"))]);
+        }
+        // LRCLIB matches words as written: "눈물 샤워" finds nothing where the
+        // song is listed as "눈물샤워", so a spaced Korean title is also
+        // searched run together.
+        if let Some(title) = titles
+            .first()
+            .filter(|t| has_hangul(t) && t.contains(char::is_whitespace))
+        {
+            let joined: String = title.chars().filter(|c| !c.is_whitespace()).collect();
+            push(&mut plan, vec![("q", joined)]);
         }
     }
     for title in titles.iter().rev().take(2) {
@@ -1052,8 +1177,9 @@ pub(crate) fn romanization_lines<S: AsRef<str>>(lines: &[S]) -> Vec<bool> {
 mod tests {
     use super::{
         Found, GOOD_ENOUGH, MAX_SEARCHES, SongQuery, alias_plan, artist_variants, auto_pick_ok,
-        clean_name, name_variants, normalize_key, romanization_lines, score, script_fits_language,
-        script_language, search_plan, typed_song_length, windows_fit,
+        clean_name, hangul_initials, name_variants, normalize_key, romanization_lines, score,
+        script_fits_language, script_language, search_plan, spells_out, typed_song_length,
+        windows_fit,
     };
     use unicode_normalization::UnicodeNormalization;
 
@@ -1197,6 +1323,17 @@ mod tests {
         assert!(plan.contains(&vec![("track_name", "좋은 날".to_string())]));
         let unique: std::collections::HashSet<_> = plan.iter().collect();
         assert_eq!(unique.len(), plan.len());
+    }
+
+    #[test]
+    fn plan_also_searches_a_spaced_korean_title_run_together() {
+        let plan = search_plan(&SongQuery::new("눈물 샤워", "배치기", "", 236.0));
+        assert!(
+            plan.contains(&vec![("q", "눈물샤워".to_string())]),
+            "{plan:?}"
+        );
+        let plan = search_plan(&SongQuery::new("Stay With Me", "Sam Smith", "", 172.0));
+        assert!(!plan.contains(&vec![("q", "StayWithMe".to_string())]));
     }
 
     #[test]
@@ -1460,6 +1597,41 @@ mod tests {
             &SongQuery::new("그대라서", "한동근", "", 250.0),
             &romanized
         ));
+    }
+
+    #[test]
+    fn another_singer_named_in_latin_letters_is_only_listed() {
+        // LRCLIB for "감기" by 이기찬: other singers' "감기" at nearly the
+        // length of the file were taken on their own.
+        let query = SongQuery::new("감기", "이기찬", "", 200.0);
+        for theirs in ["BEVY MACO", "Halsoon", "ZENE THE ZILLA"] {
+            let other = Found {
+                has_synced: true,
+                ..found("감기", theirs, 201.0)
+            };
+            assert!(score(&query, &other).is_some(), "{theirs}");
+            assert!(!auto_pick_ok(&query, &other), "{theirs}");
+        }
+        // The singer's own name spelled out still is.
+        for own in ["Lee Ki Chan", "Lee Ki-chan", "Yi Gi-chan", "LEE KICHAN"] {
+            let found = Found {
+                has_synced: true,
+                ..found("감기", own, 201.0)
+            };
+            assert!(auto_pick_ok(&query, &found), "{own}");
+        }
+    }
+
+    #[test]
+    fn romanized_names_follow_the_syllables() {
+        let initials = |n: &str| hangul_initials(n).expect("hangul");
+        assert!(spells_out(&initials("이기찬"), b"leekichan"));
+        assert!(spells_out(&initials("한동근"), b"handonggeun"));
+        assert!(spells_out(&initials("아이유"), b"aiyu"));
+        assert!(spells_out(&initials("최유리"), b"choiyuri"));
+        assert!(!spells_out(&initials("이기찬"), b"bevymaco"));
+        assert!(!spells_out(&initials("이기찬"), b"halsoon"));
+        assert!(hangul_initials("IU").is_none());
     }
 
     #[test]
