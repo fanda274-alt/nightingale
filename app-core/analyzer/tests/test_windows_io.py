@@ -25,7 +25,8 @@ FFMPEG = os.environ.get("FFMPEG_PATH", "ffmpeg")
 
 # pipeline imports the speech/GPU stages at module level: give it fakes.
 pipeline = load("pipeline", fakes={
-    name: {} for name in ("gpu", "language", "whisper_compat", "key_detect", "stems", "transcribe", "align")
+    **{name: {} for name in ("gpu", "language", "whisper_compat", "key_detect", "transcribe", "align")},
+    "stems": {"MAX_SEPARATION_SECONDS": 30 * 60},
 })
 
 
@@ -343,6 +344,29 @@ class DiskSpaceTest(unittest.TestCase):
                 full_cache = self._usage({tmp: 400 * self.MB, out: 5 * self.MB})
                 with self.assertRaises(audio.NotEnoughDiskSpace):
                     audio.check_stem_space("song.mp3", tmp, out, duration=240, disk_usage=full_cache)
+
+    def test_need_is_capped_at_what_separation_decodes(self):
+        # A header that claims hours (a long recording, or a VBR MP3 whose
+        # length ffmpeg estimates from its first frame's bitrate): separation
+        # decodes at most 30 min + 1 s, about 1 GB of WAVs, and refuses the
+        # rest as too long; asking for 5.7 GB blocked it on a roomy drive.
+        usage = self._usage({"T:/": 1_200 * self.MB})
+        with mock.patch.object(audio, "_same_volume", return_value=True):
+            audio.check_stem_space("song.mp3", "T:/", "T:/", duration=3 * 3600,
+                                   disk_usage=usage, max_secs=30 * 60 + 1)
+            with self.assertRaises(audio.NotEnoughDiskSpace):
+                audio.check_stem_space("song.mp3", "T:/", "T:/", duration=3 * 3600, disk_usage=usage)
+
+    def test_separation_plans_for_the_decoded_length_only(self):
+        with tempfile.TemporaryDirectory() as out:
+            started = mock.Mock(side_effect=RuntimeError("separation started"))
+            roomy = types.SimpleNamespace(free=1_200 * self.MB)
+            with mock.patch.object(pipeline, "separate_stems_uvr", started), \
+                    mock.patch.object(audio, "audio_duration_secs", return_value=3 * 3600.0), \
+                    mock.patch.object(audio.shutil, "disk_usage", return_value=roomy):
+                with self.assertRaisesRegex(RuntimeError, "separation started"):
+                    pipeline.separate_and_cache(os.path.join(out, "긴 녹음.mp3"), out, "h",
+                                                "karaoke", "cpu", "C", 1.0)
 
     def test_unreadable_free_space_is_not_a_refusal(self):
         def usage(path):

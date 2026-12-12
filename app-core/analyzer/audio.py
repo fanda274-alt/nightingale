@@ -150,16 +150,23 @@ def _same_volume(a, b) -> bool:
         return False
 
 
-def check_stem_space(audio_path, temp_dir, output_dir, duration=None, disk_usage=None):
+def check_stem_space(audio_path, temp_dir, output_dir, duration=None, disk_usage=None, max_secs=None):
     """Raise :class:`NotEnoughDiskSpace` when stem separation cannot fit.
 
     Separation decodes the song and writes both stems as WAV in ``temp_dir``,
     then encodes them as MP3 into ``output_dir``. On a nearly full drive it
     failed only after many minutes of CPU work, with a bare traceback. A
     drive whose free space cannot be read is not checked.
+
+    ``max_secs`` is the most audio separation decodes (it stops there and
+    refuses a longer song as too long). A length past it, whether a
+    recording hours long or a header estimate far off (a VBR MP3 without a
+    Xing header), must not ask for gigabytes that are never written.
     """
     disk_usage = disk_usage or shutil.disk_usage
     secs = duration or audio_duration_secs(audio_path) or ASSUMED_SONG_SECS
+    if max_secs:
+        secs = min(secs, max_secs)
     need_temp = int(3 * secs * STEM_WAV_BYTES_PER_SEC) + STEM_SPACE_MARGIN
     need_out = int(2 * secs * STEM_MP3_BYTES_PER_SEC) + STEM_SPACE_MARGIN // 4
     if _same_volume(temp_dir, output_dir):
