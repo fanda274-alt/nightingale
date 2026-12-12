@@ -69,6 +69,12 @@ pub(crate) fn scan_generation_is_current(generation: u64) -> bool {
     SCAN_GENERATION.load(Ordering::SeqCst) == generation
 }
 
+/// Whether [`init_library`] found `songs.db` corrupt and started an empty
+/// one that no legacy `songs.json` import is filling; true once.
+pub(crate) fn take_replaced_corrupt_database() -> bool {
+    connection::take_replaced_corrupt_database() && !migrations::is_song_migration_in_progress()
+}
+
 pub fn library_db_path() -> PathBuf {
     nightingale_dir().join("songs.db")
 }

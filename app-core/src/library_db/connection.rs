@@ -5,6 +5,7 @@
 //! Every operation goes through [`with_conn`] so the mutex scope stays tight.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use diesel::connection::{AnsiTransactionManager, TransactionManager};
@@ -20,6 +21,15 @@ use super::sql_functions::{
 };
 
 static LIBRARY_DB: OnceLock<Mutex<SqliteConnection>> = OnceLock::new();
+
+/// Set when [`open_connection_recovering`] had to start a new `songs.db`.
+static REPLACED_CORRUPT_DATABASE: AtomicBool = AtomicBool::new(false);
+
+/// Whether a corrupt `songs.db` was replaced by an empty one since the last
+/// call, so the startup can scan the configured sources again.
+pub(super) fn take_replaced_corrupt_database() -> bool {
+    REPLACED_CORRUPT_DATABASE.swap(false, Ordering::SeqCst)
+}
 
 pub(super) fn is_initialised() -> bool {
     LIBRARY_DB.get().is_some()
@@ -105,7 +115,9 @@ pub(super) fn open_connection_recovering(
                 path.display()
             );
             set_aside_corrupt_database(path)?;
-            open_connection(path)
+            let conn = open_connection(path)?;
+            REPLACED_CORRUPT_DATABASE.store(true, Ordering::SeqCst);
+            Ok(conn)
         }
         result => result,
     }
@@ -221,6 +233,10 @@ mod tests {
         let mut conn = open_connection_recovering(&path).unwrap();
         conn.batch_execute("SELECT COUNT(*) FROM songs").unwrap();
         drop(conn);
+        assert!(
+            take_replaced_corrupt_database(),
+            "the startup is told to scan again"
+        );
 
         let names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()

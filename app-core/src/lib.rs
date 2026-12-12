@@ -282,6 +282,17 @@ pub fn startup() -> Result<(), String> {
     // After the scripts are refreshed: this may start the analyzer.
     analyzer::resume_interrupted_analysis(interrupted_analysis);
 
+    // A corrupt songs.db was replaced by an empty one: the library page then
+    // offered only to pick a folder, as on a first run, though the sources
+    // are still configured. Name them again and scan them, which brings the
+    // songs back with the analyses kept in the cache.
+    if library_db::take_replaced_corrupt_database() && !config.library_sources.is_empty() {
+        if let Err(e) = sync_library_meta(&config) {
+            tracing::warn!("Failed to restore the library name after a new songs.db: {e}");
+        }
+        start_scan();
+    }
+
     if config.auto_analyze() {
         let _ = enqueue(SongTarget::Filter {
             filters: Box::new(LibraryMenuFilters::default()),
