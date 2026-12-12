@@ -112,7 +112,20 @@ class SyllableMarksTest(unittest.TestCase):
     def test_punctuation_and_untimed_chars_are_skipped(self):
         chars = self.chars("사랑해,", [1.0, None, 1.6, 1.7])
         marks = cjk.syllable_fill_marks("사랑해,", chars)
-        self.assertEqual(marks, [(1.0, 0.0), (1.6, 0.5)])
+        # The comma is narrower than a syllable.
+        self.assertEqual(marks, [(1.0, 0.0), (1.6, 2 / 3.3)])
+
+    def test_digits_and_latin_letters_take_their_narrower_width(self):
+        # "2002년에": the speech model times only 년 and 에. The four digits
+        # are narrower than Hangul, so 년 starts about half way across the
+        # word, not two thirds: at its onset the colour must not cover 년.
+        marks = cjk.syllable_fill_marks("2002년에", self.chars("2002년에", [None] * 4 + [1.0, 1.4]))
+        self.assertEqual([t for t, _ in marks], [1.0, 1.4])
+        self.assertAlmostEqual(marks[0][1], 2.2 / 4.2, delta=0.02)
+        self.assertAlmostEqual(marks[1][1], 3.2 / 4.2, delta=0.02)
+        # Pure Hangul words keep one equal share per syllable.
+        marks = cjk.syllable_fill_marks("사랑해", self.chars("사랑해", [1.0, 1.3, 1.6]))
+        self.assertEqual([round(f, 6) for _, f in marks], [0.0, round(1 / 3, 6), round(2 / 3, 6)])
 
     def test_mismatched_chars_give_none(self):
         self.assertIsNone(cjk.syllable_fill_marks("사랑해", self.chars("사랑", [1.0, 1.3])))
