@@ -54,6 +54,7 @@ below.
 - `.nge` exports of songs that play over a music video or TJ karaoke video now include the video, so they play with it again after import.
 - The first-run setup can be driven with the arrow keys and Enter: the arrows move between the buttons on every step, and Enter on the welcome screen continues instead of quitting Nightingale.
 - Settings, singer profiles and scores are no longer reset when their file is briefly locked by a virus scanner or backup tool while Nightingale reads it; the file is read again, and if it still can't be read nothing is saved over it.
+- Opening Nightingale again while it is still starting no longer runs a second copy that analyzes and downloads the same songs twice.
 - A TJ karaoke video found for a song with mostly English lyrics is no longer thrown away as unreadable, so its timing can still be used once the song's language is known.
 - Separated vocal and instrumental tracks are written to disk before they get their final name, so a power cut right after can no longer leave a broken track that later analyses keep reusing.
 

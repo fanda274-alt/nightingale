@@ -331,7 +331,15 @@ fn track_window_state(app: AppHandle, label: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Taken before logging starts, which empties the log the running copy writes.
+    let instance = app_core::acquire_instance_lock();
+    if matches!(instance, Ok(None)) {
+        return;
+    }
     logging::init();
+    if let Err(error) = &instance {
+        tracing::warn!(%error, "could not check for another running copy; starting anyway");
+    }
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

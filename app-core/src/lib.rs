@@ -20,6 +20,7 @@ mod profile;
 mod remote_control;
 mod scanner;
 mod secret;
+mod single_instance;
 mod song;
 mod song_export;
 mod song_finder;
@@ -73,6 +74,7 @@ pub use process_tree::{playback_active, set_playback_active};
 pub use profile::ProfileStore;
 pub use remote_control::{REMOTE_PORT, RemoteControl, RemoteInfo, lan_base, lan_ip};
 pub use scanner::{CacheReconcileSummary, reconcile_cache, start_scan};
+pub use single_instance::{InstanceLock, acquire_instance_lock};
 pub use song::{Song, SongOrigin};
 pub use song_export::{export_song_nge, exports_dir};
 pub use song_finder::{
