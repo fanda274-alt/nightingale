@@ -216,6 +216,10 @@ fn lrclib_search_once(
 /// Fill `lines` (from the plain lyrics, or else from the synced ones) and drop
 /// empty synced payloads; `None` when the result has no lyrics at all.
 fn with_lines(mut r: LrclibCandidate) -> Option<LrclibCandidate> {
+    // Credit lines would be shown, timed and sung as the song's first lines.
+    if let Some(synced) = r.synced_lyrics.as_mut() {
+        *synced = lyrics_netease::without_credits(synced);
+    }
     if r.synced_lyrics
         .as_deref()
         .is_some_and(|s| s.trim().is_empty())
@@ -226,7 +230,7 @@ fn with_lines(mut r: LrclibCandidate) -> Option<LrclibCandidate> {
         .plain_lyrics
         .lines()
         .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.is_empty() && !lyrics_netease::is_credit(l))
         .collect();
     if r.lines.is_empty()
         && let Some(parsed) = r
@@ -1280,6 +1284,28 @@ mod tests {
         let lyrics = found.map(|c| lyrics_from_candidate(&c, 290.0));
         assert!(lyrics.as_ref().is_some_and(|l| l.windows.is_none()));
         assert_eq!(lyrics.map(|l| l.lines.len()), Some(3));
+    }
+
+    #[test]
+    fn credit_lines_of_a_result_are_not_lyrics() {
+        let found = with_lines(candidate(
+            233.0,
+            "작사 : 김이나\n작곡 : 이민수\n첫 줄\n둘째 줄",
+            Some("[00:00.00] 作词 : 김이나\r\n[00:00.50] 作曲 : 이민수\r\n[00:10.00]첫 줄\r\n[00:14.00]둘째 줄\r\n"),
+        ))
+        .expect("lyrics");
+        assert_eq!(
+            found.lines,
+            vec!["첫 줄".to_string(), "둘째 줄".to_string()]
+        );
+        assert_eq!(
+            found.synced_lyrics.as_deref(),
+            Some("[00:10.00]첫 줄\n[00:14.00]둘째 줄\n")
+        );
+        let lyrics = lyrics_from_candidate(&found, 234.0);
+        assert_eq!(lyrics.lines.len(), 2);
+        let windows = lyrics.windows.unwrap_or_default();
+        assert!((windows[0].start - 10.0).abs() < 1e-6);
     }
 
     #[test]

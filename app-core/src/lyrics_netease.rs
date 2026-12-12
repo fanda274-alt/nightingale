@@ -178,7 +178,7 @@ const CREDIT_WORDS: &[&str] = &[
 /// Short credit words that count only as the whole part before the colon.
 const CREDIT_KEYS: &[&str] = &["词", "曲", "鼓", "op", "sp", "lyrics", "music", "vocal"];
 
-fn is_credit(content: &str) -> bool {
+pub(crate) fn is_credit(content: &str) -> bool {
     let Some(cut) = content.find([':', '：']) else {
         return false;
     };
@@ -187,6 +187,21 @@ fn is_credit(content: &str) -> bool {
         && key.chars().count() <= 12
         && (CREDIT_KEYS.contains(&key.as_str())
             || CREDIT_WORDS.iter().any(|word| key.contains(word)))
+}
+
+/// `text` without its credit lines ("[00:00.00] 作词 : 김이나", "작곡: …"),
+/// which lyrics sites copied from NetEase carry too; every other line,
+/// metadata tags such as `[offset:…]` included, is kept as it is.
+pub(crate) fn without_credits(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let (_, content, _) = lrc::split_line(line);
+        if !is_credit(&content) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// NetEase's LRC with its credit lines, untimed lines and an instrumental
