@@ -80,8 +80,10 @@ const AUTO_PICK_LOOSE_DELTA_SECS: f64 = 3.0;
 
 /// Words in a bracketed or trailing part of a name ("Butter (Hotter Remix)",
 /// "좋은 날 (Live)", "봄날 - Acoustic Ver.") that mark another recording of the
-/// song than the one its plain name stands for.
-const VERSION_WORDS: [&str; 19] = [
+/// song than the one its plain name stands for. NetEase marks them in Chinese
+/// too: "(伴奏)" accompaniment, "(现场)" live, "(DJ版)" or any other "…版"
+/// version.
+const VERSION_WORDS: [&str; 25] = [
     "live",
     "remix",
     "mix",
@@ -101,11 +103,17 @@ const VERSION_WORDS: [&str; 19] = [
     "리믹스",
     "버전",
     "어쿠스틱",
+    "반주",
+    "remake",
+    "리메이크",
+    "伴奏",
+    "现场",
+    "版",
 ];
 
 /// Words that mark a version sung in another language, whose lyrics are not
-/// the song's ("Spring Day (Japanese ver.)").
-const LANGUAGE_WORDS: [&str; 8] = [
+/// the song's ("Spring Day (Japanese ver.)", NetEase's "Ditto (中文版)").
+const LANGUAGE_WORDS: [&str; 17] = [
     "japanese",
     "english",
     "chinese",
@@ -114,6 +122,15 @@ const LANGUAGE_WORDS: [&str; 8] = [
     "영어",
     "중국어",
     "한국어",
+    "中文",
+    "国语",
+    "粤语",
+    "日语",
+    "日文",
+    "英文",
+    "英语",
+    "韩语",
+    "韩文",
 ];
 
 /// Extra cost of a result that is another version of the song than the file,
@@ -628,8 +645,31 @@ pub(crate) fn auto_pick_ok(query: &SongQuery, found: &Found<'_>) -> bool {
     match artist {
         Some(0) => true,
         Some(_) => delta.is_some_and(|d| d <= AUTO_PICK_LOOSE_DELTA_SECS),
-        None => found.has_synced && delta.is_some_and(|d| d <= AUTO_PICK_LOOSE_DELTA_SECS),
+        None => {
+            found.has_synced
+                && delta.is_some_and(|d| d <= AUTO_PICK_LOOSE_DELTA_SECS)
+                && !named_apart_in_hangul(&query.artists, found.artist)
+        }
     }
+}
+
+fn is_hangul(c: char) -> bool {
+    matches!(
+        c,
+        '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}'
+    )
+}
+
+fn has_hangul(name: &str) -> bool {
+    name.chars().any(is_hangul)
+}
+
+/// Whether both sides name their artist in Hangul, and the names (checked
+/// by the caller) share nothing: another singer for sure ("벤" for
+/// "방탄소년단", a trot cover by "이찬원" of "임영웅"'s song), not the same
+/// singer written in another script ("Han Dong Geun" for "한동근").
+fn named_apart_in_hangul(ours: &[String], theirs: &str) -> bool {
+    ours.iter().any(|n| has_hangul(n)) && artist_variants(theirs).iter().any(|n| has_hangul(n))
 }
 
 /// Lower is better; `None` means the result is not this song.
@@ -1180,6 +1220,84 @@ mod tests {
             score(&query, &found("Live Your Life", "Someone", 200.0))
                 .is_some_and(|s| s <= GOOD_ENOUGH)
         );
+    }
+
+    #[test]
+    fn another_korean_singers_song_of_the_same_name_is_only_listed() {
+        // "봄날" by BTS against NetEase's title search, which lists every
+        // "봄날" with synced lyrics: another singer's song of that name and
+        // nearly that length is not taken on its own.
+        let query = SongQuery::new("봄날", "방탄소년단", "", 274.0);
+        let other_singer = Found {
+            has_synced: true,
+            ..found("봄날", "벤", 275.0)
+        };
+        assert!(score(&query, &other_singer).is_some());
+        assert!(!auto_pick_ok(&query, &other_singer));
+        // A trot cover by another singer, and a group's song by a member.
+        let query = SongQuery::new("사랑은 늘 도망가", "임영웅", "", 237.0);
+        let cover = Found {
+            has_synced: true,
+            ..found("사랑은 늘 도망가", "이찬원", 236.0)
+        };
+        assert!(!auto_pick_ok(&query, &cover));
+        let query = SongQuery::new("Gee", "소녀시대", "", 200.0);
+        let member = Found {
+            has_synced: true,
+            ..found("Gee", "태연", 201.0)
+        };
+        assert!(!auto_pick_ok(&query, &member));
+        // The singer's own entry, under either name, still is.
+        let own = Found {
+            has_synced: true,
+            ..found("봄날", "BTS (방탄소년단)", 275.0)
+        };
+        assert!(auto_pick_ok(
+            &SongQuery::new("봄날", "방탄소년단", "", 274.0),
+            &own
+        ));
+        // A singer named only in another script may be the same one
+        // ("한동근" on the file, "Han Dong Geun" on the site).
+        let romanized = Found {
+            has_synced: true,
+            ..found("그대라서", "Han Dong Geun", 251.0)
+        };
+        assert!(auto_pick_ok(
+            &SongQuery::new("그대라서", "한동근", "", 250.0),
+            &romanized
+        ));
+    }
+
+    #[test]
+    fn chinese_marked_versions_on_netease_are_not_the_song() {
+        // NetEase lists Chinese covers and other recordings of K-pop songs
+        // under the same name with a Chinese mark.
+        let query = SongQuery::new("Ditto", "NewJeans", "", 186.0);
+        let chinese = Found {
+            has_synced: true,
+            ..found("Ditto (中文版)", "某歌手", 186.0)
+        };
+        assert!(!auto_pick_ok(&query, &chinese));
+        let japanese = Found {
+            has_synced: true,
+            ..found("Ditto (日语版)", "NewJeans", 186.0)
+        };
+        assert!(!auto_pick_ok(&query, &japanese));
+        let studio = found("Ditto", "NewJeans", 189.0);
+        assert!(score(&query, &studio) < score(&query, &japanese));
+        // Accompaniment, DJ and live versions rank below the studio entry.
+        for name in [
+            "Ditto (伴奏)",
+            "Ditto (DJ版)",
+            "Ditto (现场)",
+            "Ditto (반주)",
+        ] {
+            let version = Found {
+                has_synced: true,
+                ..found(name, "NewJeans", 186.0)
+            };
+            assert!(score(&query, &studio) < score(&query, &version), "{name}");
+        }
     }
 
     #[test]
