@@ -123,6 +123,22 @@ impl CacheDir {
         self.path.join(format!("{hash}_cover.jpg"))
     }
 
+    /// Stores cover art under its content hash and returns its path. The
+    /// file is written only when no cover of that hash and size is there
+    /// yet, and atomically: a plain write cut off by a full drive or a power
+    /// cut left a short file under the hash name, which counted as cached
+    /// and showed as a broken cover for good.
+    pub(crate) fn store_cover(&self, bytes: &[u8]) -> std::io::Result<PathBuf> {
+        let cover_hash = blake3::hash(bytes).to_hex()[..32].to_string();
+        let cover_path = self.cover_path(&cover_hash);
+        let complete = std::fs::metadata(&cover_path)
+            .is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64);
+        if !complete {
+            write_file_atomic(&cover_path, bytes)?;
+        }
+        Ok(cover_path)
+    }
+
     pub fn playable_video_path(&self, hash: &str) -> PathBuf {
         let dir = self.path.join("playable_videos");
         std::fs::create_dir_all(&dir).ok();
@@ -880,7 +896,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        format_tempo, migrate_directory_contents, normalize_tempo, overlaps_user_data,
+        CacheDir, format_tempo, migrate_directory_contents, normalize_tempo, overlaps_user_data,
         sweep_stale_partial_files, write_file_atomic,
     };
 
@@ -982,6 +998,26 @@ mod tests {
         assert_eq!(normalize_tempo(f64::NAN), 1.0);
         assert_eq!(normalize_tempo(f64::INFINITY), 1.0);
         assert_eq!(format_tempo(0.04), "0.5");
+    }
+
+    #[test]
+    fn a_cover_cut_short_is_written_again() {
+        let dir = std::env::temp_dir().join(format!("ng-cover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cache = CacheDir { path: dir.clone() };
+        let bytes = b"\xff\xd8 a whole jpeg cover \xff\xd9".to_vec();
+        let path = cache.store_cover(&bytes).expect("store");
+        assert_eq!(std::fs::read(&path).expect("read"), bytes);
+
+        // What a write stopped by a full drive left under the hash name.
+        std::fs::write(&path, &bytes[..5]).expect("short file");
+        assert_eq!(cache.store_cover(&bytes).expect("store again"), path);
+        let read_back = std::fs::read(&path).expect("read again");
+        let files = std::fs::read_dir(&dir).expect("list dir").count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read_back, bytes);
+        assert_eq!(files, 1);
     }
 
     #[test]

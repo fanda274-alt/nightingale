@@ -256,12 +256,7 @@ impl PlexSource {
         if bytes.is_empty() {
             return None;
         }
-        let cover_hash = blake3::hash(&bytes).to_hex()[..32].to_owned();
-        let cover_path = cache.cover_path(&cover_hash);
-        if !cover_path.exists() {
-            std::fs::write(&cover_path, bytes).ok()?;
-        }
-        Some(cover_path)
+        cache.store_cover(&bytes).ok()
     }
 
     fn scan_media_type(

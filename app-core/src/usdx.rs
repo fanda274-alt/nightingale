@@ -479,12 +479,7 @@ fn cache_album_art(cache: &CacheDir, bytes: &[u8]) -> Option<PathBuf> {
     if bytes.is_empty() {
         return None;
     }
-    let cover_hash = blake3::hash(bytes).to_hex()[..32].to_string();
-    let cover_path = cache.cover_path(&cover_hash);
-    if !cover_path.exists() {
-        std::fs::write(&cover_path, bytes).ok()?;
-    }
-    Some(cover_path)
+    cache.store_cover(bytes).ok()
 }
 
 /// Scan-time entry point. Parses the .txt, resolves sibling media, writes the
@@ -498,9 +493,11 @@ pub(crate) fn build_usdx_song(path: &Path, cache: &CacheDir) -> Result<Song, Nig
 
     let transcript_json = synthesize_transcript(&file);
     let transcript_path = cache.transcript_path(&file_hash);
-    std::fs::write(
+    // Atomic: a rescan that fails on a full drive must not truncate the
+    // transcript an earlier scan wrote.
+    crate::cache::write_file_atomic(
         &transcript_path,
-        serde_json::to_string_pretty(&transcript_json)?,
+        serde_json::to_string_pretty(&transcript_json)?.as_bytes(),
     )?;
 
     let (audio_duration, embedded_cover) = read_audio_metadata(&bundle.audio);

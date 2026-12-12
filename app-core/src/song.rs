@@ -186,14 +186,7 @@ fn try_read_file_derived_fields(
     // deleted (but the DB row still references its path) re-materializes
     // it, while re-reading an unchanged embedded cover is a no-op write.
     let album_art_path = cover_bytes
-        .map(|bytes| {
-            let cover_hash = blake3::hash(&bytes).to_hex()[..32].to_string();
-            let cover_path = cache.cover_path(&cover_hash);
-            if !cover_path.exists() {
-                std::fs::write(&cover_path, &bytes)?;
-            }
-            Ok::<_, std::io::Error>(cover_path)
-        })
+        .map(|bytes| cache.store_cover(&bytes))
         .transpose()?;
 
     Ok(FileDerivedFields {
@@ -455,12 +448,7 @@ fn extract_nge_cover(nge: &crate::nge_format::NgeFile, cache: &CacheDir) -> Opti
         .find(|e| e.name.starts_with("cover."))
         .map(|e| e.name.clone())?;
     let bytes = nge.read_entry(&name).ok()?;
-    let cover_hash = blake3::hash(&bytes).to_hex()[..32].to_string();
-    let path = cache.cover_path(&cover_hash);
-    if !path.exists() {
-        std::fs::write(&path, &bytes).ok()?;
-    }
-    Some(path)
+    cache.store_cover(&bytes).ok()
 }
 
 pub(crate) fn read_transcript_meta(cache: &CacheDir, hash: &str) -> TranscriptMetaInfo {
