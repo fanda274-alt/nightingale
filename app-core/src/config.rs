@@ -488,7 +488,14 @@ impl AppConfig {
     }
 
     fn with_defaults(mut self) -> Self {
-        if self.data_path.is_none() {
+        // An empty `data_path` (a hand edit) is no folder: the rest of the app
+        // (`cache::nightingale_dir`) already falls back to the default for it,
+        // but the asset scope and media roots were given "" instead.
+        if self
+            .data_path
+            .as_ref()
+            .is_none_or(|path| path.as_os_str().is_empty())
+        {
             self.data_path = Some(Self::default_data_path());
         }
         self.normalize_library_sources();
@@ -1322,6 +1329,12 @@ mod page_save_tests {
         assert_eq!(
             config.data_path,
             Some(PathBuf::from("C:/Users/me/.nightingale"))
+        );
+
+        let blank: AppConfig = serde_json::from_value(json!({ "data_path": "" })).unwrap();
+        assert_eq!(
+            blank.with_defaults().data_path,
+            Some(AppConfig::default_data_path())
         );
 
         assert!(salvage_config(r#"{"data_path": "C:/Us"#).is_none());
