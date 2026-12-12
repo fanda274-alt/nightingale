@@ -17,7 +17,9 @@ use crate::config::AppConfig;
 use crate::error::NightingaleError;
 use crate::library_db;
 use crate::library_model::{LibraryMenuFilters, SongTarget};
-use crate::lyrics::{fetch_lrclib_lyrics, lyrics_file_language, write_lyrics_file};
+use crate::lyrics::{
+    fetch_lrclib_lyrics, lyrics_file_fits_language, lyrics_file_language, write_lyrics_file,
+};
 use crate::process_tree::ChildTree;
 use crate::song::{
     Song, SongOrigin, TranscriptSource, compute_file_hash, read_transcript_meta,
@@ -1468,24 +1470,11 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
     if let Some(ref lp) = lyrics_path {
         cmd_json["lyrics"] = serde_json::json!(lp.to_string_lossy());
     }
-    let language_hint = config
-        .language_override(file_hash)
-        .map(str::to_string)
-        // Lyrics written in Hangul or kana name their own language, so a song
-        // that opens in English still aligns with the Korean/Japanese model.
-        .or_else(|| {
-            lyrics_path
-                .as_deref()
-                .and_then(lyrics_file_language)
-                .map(str::to_string)
-        })
-        .or_else(|| lyrics_path.as_ref().and_then(|_| song.language.clone()))
-        .filter(|lang| {
-            // "unknown"/empty is not a real language: passing it as a forced
-            // alignment language crashes whisperx, so let the worker detect it.
-            let normalized = lang.trim().to_ascii_lowercase();
-            !normalized.is_empty() && normalized != "unknown" && normalized != "und"
-        });
+    let language_hint = analysis_language(
+        config.language_override(file_hash),
+        lyrics_path.as_deref(),
+        song.language.as_deref(),
+    );
     if let Some(lang) = language_hint {
         cmd_json["language"] = serde_json::json!(lang);
     }
@@ -2212,6 +2201,36 @@ fn monitor_events<R: BufRead>(
     }
 }
 
+/// The language sent with an analysis: the user's choice for the song, else
+/// the one the lyrics' script names (a song that opens in English still
+/// aligns its Hangul with the Korean model), else the one stored from an
+/// earlier analysis, unless the lyrics' script rules it out: a Korean song
+/// whose lyrics are now its English version must not align them with the
+/// Korean model, which has none of their letters.
+fn analysis_language(
+    language_override: Option<&str>,
+    lyrics_path: Option<&Path>,
+    stored: Option<&str>,
+) -> Option<String> {
+    // "unknown"/empty is not a real language: passing it as a forced
+    // alignment language crashes whisperx, so it gives way to the next guess
+    // (the worker detects the language when none is left).
+    let real = |lang: &&str| {
+        let normalized = lang.trim().to_ascii_lowercase();
+        !normalized.is_empty() && normalized != "unknown" && normalized != "und"
+    };
+    language_override
+        .filter(real)
+        .or_else(|| lyrics_path.and_then(lyrics_file_language))
+        .or_else(|| {
+            let path = lyrics_path?;
+            stored
+                .filter(real)
+                .filter(|lang| lyrics_file_fits_language(path, lang))
+        })
+        .map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -2340,6 +2359,54 @@ mod tests {
             state.cancelled,
             HashSet::from(["queued".to_string()]),
             "a mark left behind drops the song's next analysis at once"
+        );
+    }
+
+    #[test]
+    fn analysis_language_follows_the_lyrics_script() {
+        let dir = std::env::temp_dir().join(format!(
+            "ng-analysis-language-{}-{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        // A K-pop song with English lines, stored as English after Whisper
+        // heard its English intro.
+        let kpop = dir.join("kpop_lyrics.json");
+        std::fs::write(
+            &kpop,
+            r#"{"lines":["Baby, baby, you're my everything","끝없이 달려가 너에게로","Hold on tight, don't let me go","눈부신 밤하늘 아래 춤을 춰"]}"#,
+        )
+        .expect("kpop lyrics");
+        // The English version of a song first analyzed in Korean.
+        let english = dir.join("english_lyrics.json");
+        std::fs::write(
+            &english,
+            r#"{"lines":["Under the summer rain I call your name","Dancing in the moonlight all night long"]}"#,
+        )
+        .expect("english lyrics");
+
+        let chosen = (
+            analysis_language(None, Some(&kpop), Some("en")),
+            analysis_language(None, Some(&english), Some("ko")),
+            analysis_language(None, Some(&english), Some("en")),
+            analysis_language(Some("ja"), Some(&kpop), Some("en")),
+            analysis_language(None, None, Some("ko")),
+            analysis_language(None, Some(&english), Some("unknown")),
+            analysis_language(Some("unknown"), Some(&kpop), None),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            chosen,
+            (
+                Some("ko".to_string()),
+                None,
+                Some("en".to_string()),
+                Some("ja".to_string()),
+                None,
+                None,
+                Some("ko".to_string()),
+            )
         );
     }
 

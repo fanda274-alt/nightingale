@@ -1170,6 +1170,16 @@ pub(crate) fn lyrics_file_language(path: &Path) -> Option<&'static str> {
     lyrics_search::script_language(&file.lines)
 }
 
+/// Whether a lyrics file's script allows `language` (see
+/// [`lyrics_search::script_fits_language`]); an unreadable file rules
+/// nothing out.
+pub(crate) fn lyrics_file_fits_language(path: &Path, language: &str) -> bool {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<LyricsFile>(&bytes).ok())
+        .is_none_or(|file| lyrics_search::script_fits_language(&file.lines, language))
+}
+
 /// Register the song's lyrics before alignment: an existing lyrics file (typed
 /// or pasted in the editor) wins, otherwise the best LRCLIB match is saved.
 /// `None` sends the song to speech recognition instead.
