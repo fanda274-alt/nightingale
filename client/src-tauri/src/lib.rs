@@ -402,10 +402,18 @@ pub fn run() {
                 serde_json::to_string(&media_endpoint).map_err(|e| e.to_string())?;
             let endpoint_b64 = B64.encode(endpoint_json.as_bytes());
 
+            // `atob` gives one character per byte, so the JSON's UTF-8 has to
+            // be decoded as such: parsed straight from `atob`, Korean profile
+            // and microphone names in the saved multiplayer setup came back
+            // as mojibake and no longer matched anything.
             let init_script = format!(
-                "window.__NIGHTINGALE_APP_CONFIG__ = JSON.parse(atob('{b64}')); \
-                 window.__NIGHTINGALE_SONGS_META__ = JSON.parse(atob('{meta_b64}')); \
-                 window.__NIGHTINGALE_MEDIA_ENDPOINT__ = JSON.parse(atob('{endpoint_b64}'));",
+                "(() => {{ \
+                 const read = (b64) => JSON.parse(new TextDecoder().decode( \
+                 Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)))); \
+                 window.__NIGHTINGALE_APP_CONFIG__ = read('{b64}'); \
+                 window.__NIGHTINGALE_SONGS_META__ = read('{meta_b64}'); \
+                 window.__NIGHTINGALE_MEDIA_ENDPOINT__ = read('{endpoint_b64}'); \
+                 }})();",
             );
 
             let window_config = app

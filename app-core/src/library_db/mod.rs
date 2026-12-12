@@ -77,7 +77,7 @@ pub fn init_library() -> Result<(), crate::error::NightingaleError> {
     if connection::is_initialised() {
         return Ok(());
     }
-    let conn = connection::open_connection(&library_db_path())?;
+    let conn = connection::open_connection_recovering(&library_db_path())?;
     connection::install(conn)?;
     analysis_queue::import_legacy_analysis_queue_json()?;
     migrations::maybe_start_songs_json_migration();

@@ -488,7 +488,14 @@ impl AppConfig {
     }
 
     fn with_defaults(mut self) -> Self {
-        if self.data_path.is_none() {
+        // An empty `data_path` (a hand edit) is no folder: the rest of the app
+        // (`cache::nightingale_dir`) already falls back to the default for it,
+        // but the asset scope and media roots were given "" instead.
+        if self
+            .data_path
+            .as_ref()
+            .is_none_or(|path| path.as_os_str().is_empty())
+        {
             self.data_path = Some(Self::default_data_path());
         }
         self.normalize_library_sources();
@@ -608,10 +615,14 @@ impl AppConfig {
                     .unwrap_or(false);
 
                 match serde_json::from_str::<Self>(&s) {
-                    Ok(config) => Some((config, has_library_source_key)),
+                    Ok(config) => Some((config, has_library_source_key, false)),
                     Err(error) => {
                         keep_unreadable_config(&path, &s, &error);
-                        None
+                        salvage_config(&s).map(|config| {
+                            let has_key = config.library_source.is_some()
+                                || !config.library_sources.is_empty();
+                            (config, has_key, true)
+                        })
                     }
                 }
             })
@@ -620,7 +631,7 @@ impl AppConfig {
         };
 
         let (mut config, mut should_save, allow_db_source_migration) = match loaded {
-            Some((mut cfg, has_library_source_key)) => {
+            Some((mut cfg, has_library_source_key, salvaged)) => {
                 let had_data_path = cfg.data_path.is_some();
                 let had_sources = !cfg.library_sources.is_empty();
                 let had_library_source = cfg.library_source.is_some() || had_sources;
@@ -633,7 +644,8 @@ impl AppConfig {
                         .library_sources
                         .iter()
                         .any(|entry| has_plaintext_secret(&entry.source));
-                let needs_save = !had_data_path
+                let needs_save = salvaged
+                    || !had_data_path
                     || (!had_library_source && had_legacy_folder)
                     || (!had_sources && cfg.library_source.is_some())
                     || had_plaintext_secret;
@@ -934,6 +946,38 @@ fn keep_unreadable_config(path: &Path, contents: &str, error: &serde_json::Error
     }
 }
 
+/// What can be kept of a `config.json` that does not parse as a whole: one
+/// value of the wrong type (a setting another build stored differently, a
+/// hand edit, a `null` where a list belongs) used to drop every setting,
+/// the library folders included, so the user's songs disappeared from the
+/// app. Each key is kept when it reads on its own, and each library source
+/// when it does; the rest is left to the defaults. `None` when the text is not
+/// a JSON object at all (cut short, say). The whole file is kept aside first
+/// by [`keep_unreadable_config`].
+fn salvage_config(text: &str) -> Option<AppConfig> {
+    let serde_json::Value::Object(stored) = serde_json::from_str(text).ok()? else {
+        return None;
+    };
+    let mut kept = serde_json::Map::new();
+    for (key, mut value) in stored {
+        if key == "library_sources"
+            && let serde_json::Value::Array(entries) = &mut value
+        {
+            entries.retain(|entry| {
+                serde_json::from_value::<LibrarySourceEntry>(entry.clone()).is_ok()
+            });
+        }
+        let mut single = serde_json::Map::new();
+        single.insert(key.clone(), value);
+        if serde_json::from_value::<AppConfig>(serde_json::Value::Object(single.clone())).is_ok() {
+            kept.extend(single);
+        } else {
+            tracing::warn!("config.json: dropped the unreadable value of `{key}`");
+        }
+    }
+    serde_json::from_value(serde_json::Value::Object(kept)).ok()
+}
+
 /// Reads `config.json` as text. A file that is not UTF-8 (saved by hand in an
 /// editor's local code page, say with a Korean library path) used to read as
 /// missing, so defaults were saved over it with no copy kept; keep it aside
@@ -1110,7 +1154,9 @@ mod page_save_tests {
 
     use serde_json::json;
 
-    use super::{AnalysisDefaults, AppConfig, LightAnalysisSuggestion};
+    use super::{
+        AnalysisDefaults, AppConfig, LibrarySource, LightAnalysisSuggestion, salvage_config,
+    };
 
     fn object(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
         match value {
@@ -1254,6 +1300,48 @@ mod page_save_tests {
         assert_eq!(written["mic_monitoring"], json!(true));
         assert_eq!(written["dark_mode"], json!(true));
         assert_eq!(written["separator"], json!("karaoke"));
+    }
+
+    #[test]
+    fn a_wrong_typed_value_keeps_the_rest_of_the_config() {
+        let text = json!({
+            "data_path": "C:/Users/me/.nightingale",
+            "library_sources": [
+                { "id": "", "label": "", "source": { "kind": "folder", "path": "D:/노래" } },
+                { "id": "x", "label": "x", "source": { "kind": "newer_kind", "url": "u" } },
+            ],
+            "beam_size": "2",
+            "custom_backgrounds": null,
+            "dark_mode": true,
+            "removed_setting": 1,
+        })
+        .to_string();
+        assert!(serde_json::from_str::<AppConfig>(&text).is_err());
+
+        let config = salvage_config(&text).unwrap().with_defaults();
+        assert_eq!(config.library_sources.len(), 1);
+        assert_eq!(
+            config.library_source,
+            Some(LibrarySource::Folder {
+                path: PathBuf::from("D:/노래")
+            })
+        );
+        assert_eq!(config.beam_size, None);
+        assert_eq!(config.dark_mode, Some(true));
+        assert_eq!(config.extra.get("removed_setting"), Some(&json!(1)));
+        assert_eq!(
+            config.data_path,
+            Some(PathBuf::from("C:/Users/me/.nightingale"))
+        );
+
+        let blank: AppConfig = serde_json::from_value(json!({ "data_path": "" })).unwrap();
+        assert_eq!(
+            blank.with_defaults().data_path,
+            Some(AppConfig::default_data_path())
+        );
+
+        assert!(salvage_config(r#"{"data_path": "C:/Us"#).is_none());
+        assert!(salvage_config("").is_none());
     }
 
     #[test]

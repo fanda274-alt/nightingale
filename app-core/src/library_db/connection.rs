@@ -88,6 +88,59 @@ pub(super) fn open_connection(path: &Path) -> Result<SqliteConnection, Nightinga
     Ok(conn)
 }
 
+/// Like [`open_connection`], but a `songs.db` that SQLite says is not a
+/// database or is malformed (a power cut on a disk that ignored the flush, a
+/// file cut short by a copy) is moved aside with its `-wal`/`-shm` files and a
+/// new, empty one is made. The app used to fail to start at all; now it
+/// starts, the song files and analysis caches are untouched, and a rescan of
+/// the library folder (kept in `config.json`) brings the songs back. The old
+/// file stays next to it as `songs.db.corrupt-<time>` for recovery.
+pub(super) fn open_connection_recovering(
+    path: &Path,
+) -> Result<SqliteConnection, NightingaleError> {
+    match open_connection(path) {
+        Err(error) if is_corrupt_database(&error) && path.is_file() => {
+            tracing::warn!(
+                "[library_db] {} is unreadable ({error}); starting a new one",
+                path.display()
+            );
+            set_aside_corrupt_database(path)?;
+            open_connection(path)
+        }
+        result => result,
+    }
+}
+
+fn is_corrupt_database(error: &NightingaleError) -> bool {
+    let message = error.to_string();
+    message.contains("file is not a database")
+        || message.contains("database disk image is malformed")
+}
+
+fn set_aside_corrupt_database(path: &Path) -> Result<(), NightingaleError> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    let file_name = path.file_name().unwrap_or_default().to_os_string();
+    let mut aside = file_name.clone();
+    aside.push(format!(".corrupt-{stamp}"));
+    // The -wal and -shm files go too: a stale WAL left beside the new
+    // database must not be read into it.
+    for suffix in ["-wal", "-shm"] {
+        let mut companion = file_name.clone();
+        companion.push(suffix);
+        let companion = path.with_file_name(companion);
+        if companion.exists() {
+            let mut target = aside.clone();
+            target.push(suffix);
+            std::fs::rename(&companion, path.with_file_name(target))?;
+        }
+    }
+    std::fs::rename(path, path.with_file_name(aside))?;
+    Ok(())
+}
+
 pub(crate) fn with_conn<T>(
     f: impl FnOnce(&mut SqliteConnection) -> Result<T, NightingaleError>,
 ) -> Result<T, NightingaleError> {
@@ -149,6 +202,63 @@ mod tests {
 
     use super::*;
 
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nightingale-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_songs_db_that_is_not_a_database_is_set_aside_and_replaced() {
+        let dir = scratch_dir("notadb");
+        let path = dir.join("songs.db");
+        let garbage = vec![0x5Au8; 8192];
+        std::fs::write(&path, &garbage).unwrap();
+        std::fs::write(dir.join("songs.db-wal"), b"stale").unwrap();
+
+        assert!(open_connection(&path).is_err());
+        let mut conn = open_connection_recovering(&path).unwrap();
+        conn.batch_execute("SELECT COUNT(*) FROM songs").unwrap();
+        drop(conn);
+
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        let aside = names
+            .iter()
+            .find(|name| name.starts_with("songs.db.corrupt-") && !name.ends_with("-wal"))
+            .expect("old file kept");
+        assert_eq!(std::fs::read(dir.join(aside)).unwrap(), garbage);
+        assert!(
+            !dir.join("songs.db-wal").exists()
+                || std::fs::read(dir.join("songs.db-wal")).unwrap() != b"stale"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_songs_db_cut_short_is_set_aside_and_replaced() {
+        let dir = scratch_dir("cutdb");
+        let path = dir.join("songs.db");
+        {
+            let mut conn = open_connection(&path).unwrap();
+            conn.batch_execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                .unwrap();
+        }
+        let _ = std::fs::remove_file(dir.join("songs.db-wal"));
+        let _ = std::fs::remove_file(dir.join("songs.db-shm"));
+        let bytes = std::fs::read(&path).unwrap();
+        // Keep a header-looking first page start but cut the rest off.
+        std::fs::write(&path, &bytes[..50]).unwrap();
+        assert!(open_connection(&path).is_err());
+
+        let mut conn = open_connection_recovering(&path).unwrap();
+        conn.batch_execute("SELECT COUNT(*) FROM songs").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn panic_inside_a_transaction_does_not_lock_the_library_for_good() {
         let mut conn = SqliteConnection::establish(":memory:").unwrap();
@@ -172,7 +282,9 @@ mod tests {
         let mut guard = lock_recovering(&mutex).unwrap();
         assert!(!mutex.is_poisoned());
         guard
-            .transaction::<(), DieselError, _>(|conn| conn.batch_execute("INSERT INTO t VALUES (2)"))
+            .transaction::<(), DieselError, _>(|conn| {
+                conn.batch_execute("INSERT INTO t VALUES (2)")
+            })
             .unwrap();
         drop(guard);
 
@@ -192,6 +304,9 @@ mod tests {
             .load(&mut *guard)
             .unwrap();
         assert_eq!(rows[0].n, 1);
-        assert!(guard.batch_execute("COMMIT").is_err(), "no transaction left open");
+        assert!(
+            guard.batch_execute("COMMIT").is_err(),
+            "no transaction left open"
+        );
     }
 }

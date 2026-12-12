@@ -964,6 +964,24 @@ mod tests {
     }
 
     #[test]
+    fn a_cache_folder_that_cannot_be_made_does_not_panic() {
+        let dir =
+            std::env::temp_dir().join(format!("nightingale-nocache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let blocker = dir.join("file");
+        std::fs::write(&blocker, "not a folder").expect("write");
+
+        let cache = super::CacheDir::at(blocker.join("cache"));
+        assert!(!cache.transcript_exists("hash"));
+
+        let deleted = dir.join("deleted");
+        let _ = super::CacheDir::at(deleted.clone());
+        assert!(deleted.is_dir(), "a deleted cache folder is made again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn only_a_cache_of_its_own_is_cleared() {
         let p = |path: &str| PathBuf::from(path);
         let holders = [p("/home/u"), p("/home/u/.nightingale")];
