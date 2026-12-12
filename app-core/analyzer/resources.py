@@ -472,6 +472,43 @@ def configure_thread_env(threads: int | None = None) -> int:
     return threads
 
 
+PUNKT_TAB_MISSING = (
+    "Could not get NLTK's punkt_tab sentence data, which word alignment needs "
+    "(it is downloaded once, from GitHub). Check the internet connection and "
+    "analyze the song again."
+)
+
+
+def ensure_punkt_tab() -> None:
+    """Make sure NLTK's ``punkt_tab`` data is installed before alignment.
+
+    whisperx (and ``ctc_align``) load it for every alignment and, when it is
+    missing, quietly try to download it in the middle of the song; a failed
+    download (no connection on a phone hotspot) then failed the song with a
+    bare ``LookupError``. Fetch it here into ``NLTK_DATA`` (the app's models
+    folder) and fail with a plain message when that is not possible.
+    """
+    import nltk
+
+    def installed() -> bool:
+        try:
+            nltk.data.find("tokenizers/punkt_tab/english/")
+            return True
+        except LookupError:
+            return False
+
+    if installed():
+        return
+    target = os.environ.get("NLTK_DATA") or None
+    print("[nightingale:LOG] Downloading NLTK punkt_tab for word alignment", flush=True)
+    try:
+        nltk.download("punkt_tab", download_dir=target, quiet=True, raise_on_error=True)
+    except Exception as e:  # noqa: BLE001 - any failure means "not installed"
+        print(f"[nightingale:LOG] punkt_tab download failed: {e}", flush=True)
+    if not installed():
+        raise RuntimeError(PUNKT_TAB_MISSING)
+
+
 def utf8_stdio() -> None:
     """Write stdout/stderr as UTF-8 and never fail on a character.
 

@@ -18,11 +18,11 @@ import pandas as pd
 import torch
 from torchaudio.functional import forced_align, merge_tokens
 
-import nltk
 from nltk.data import load as nltk_load
 
 from whisperx.utils import interpolate_nans, PUNKT_LANGUAGES
 
+import resources
 from audio import ALIGNMENT_SAMPLE_RATE
 from chunked_emissions import frame_seconds
 
@@ -119,7 +119,7 @@ def ctc_align(
         try:
             sentence_splitter = nltk_load(f"tokenizers/punkt_tab/{punkt_lang}.pickle")
         except LookupError:
-            nltk.download("punkt_tab", quiet=True)
+            resources.ensure_punkt_tab()
             sentence_splitter = nltk_load(f"tokenizers/punkt_tab/{punkt_lang}.pickle")
         sentence_spans = list(sentence_splitter.span_tokenize(text))
 

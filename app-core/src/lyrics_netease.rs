@@ -15,7 +15,9 @@ use tracing::warn;
 use crate::lrc;
 use crate::lyrics::null_as_default;
 
-const SEARCH_URL: &str = "https://music.163.com/api/search/get/web";
+/// The plain search. `/api/search/get/web` now answers with an encrypted
+/// string in place of the song list (seen December 2026), so it found nothing.
+const SEARCH_URL: &str = "https://music.163.com/api/search/get";
 const LYRIC_URL: &str = "https://music.163.com/api/song/lyric";
 /// NetEase answers its web API only to a browser-like request.
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
@@ -121,7 +123,11 @@ struct LyricAnswer {
 /// NetEase refused the search.
 pub(crate) fn parse_search(body: &str) -> Result<Vec<NeteaseSong>, ()> {
     let answer: SearchAnswer = serde_json::from_str(body).map_err(|e| {
-        warn!("[netease] Unreadable search answer: {e}");
+        if encrypted_result(body) {
+            warn!("[netease] Search answered with an encrypted result; the search API changed");
+        } else {
+            warn!("[netease] Unreadable search answer: {e}");
+        }
     })?;
     if answer.code != 200 {
         warn!("[netease] Search refused (code {})", answer.code);
@@ -133,6 +139,13 @@ pub(crate) fn parse_search(body: &str) -> Result<Vec<NeteaseSong>, ()> {
         .into_iter()
         .filter(|s| s.id > 0 && !s.name.trim().is_empty())
         .collect())
+}
+
+/// Whether `body` is an answer whose `result` is a string (NetEase's
+/// encrypted form) rather than the song list.
+fn encrypted_result(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .is_ok_and(|v| v.get("result").is_some_and(serde_json::Value::is_string))
 }
 
 /// The cleaned LRC of a lyric answer, `None` when the song has none.
@@ -317,7 +330,10 @@ pub(crate) fn lyrics(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_ANSWER_BYTES, clean_lrc, parse_lyrics, parse_search, read_answer};
+    use super::{
+        MAX_ANSWER_BYTES, SEARCH_URL, clean_lrc, encrypted_result, parse_lyrics, parse_search,
+        read_answer,
+    };
 
     /// A web search answer as NetEase sends it, with `null`s where a field
     /// is missing.
@@ -374,6 +390,20 @@ mod tests {
         assert!(parse_search(r#"{"code": 200}"#).expect("empty").is_empty());
         assert!(parse_search(r#"{"code": -460, "message": "Cheating"}"#).is_err());
         assert!(parse_search("<html>").is_err());
+    }
+
+    #[test]
+    fn an_encrypted_search_answer_is_no_result() {
+        // What `/api/search/get/web` sends now: the result as a hex string.
+        let body = r#"{"result":"35b1748964af8a7c1d883e3a6f3c773bc1ab67b1"}"#;
+        assert!(encrypted_result(body));
+        assert!(parse_search(body).is_err());
+        assert!(!encrypted_result(SEARCH));
+    }
+
+    #[test]
+    fn the_search_is_sent_to_the_plain_api() {
+        assert!(!SEARCH_URL.ends_with("/web"));
     }
 
     #[test]

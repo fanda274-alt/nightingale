@@ -1320,7 +1320,37 @@ pub fn step_install_packages() -> Result<(), String> {
         run_uv("onnxruntime-gpu reinstall", &ort_args, &[])?;
     }
 
-    verify_python_imports(&py)
+    verify_python_imports(&py)?;
+    prefetch_punkt_tab(&py);
+    Ok(())
+}
+
+/// Downloads NLTK's `punkt_tab` data, which every word alignment loads, into
+/// the models folder the analyzer gets as `NLTK_DATA`. Without it whisperx
+/// fetches it in the middle of the first song, and a song analysed while
+/// offline failed. A failure here is only logged: the analyzer tries again
+/// before aligning and then says what is missing.
+fn prefetch_punkt_tab(py: &Path) {
+    let dir = models_dir().join("nltk_data");
+    let result = silent_command(py)
+        .args([
+            "-I",
+            "-c",
+            "import sys, nltk; nltk.download('punkt_tab', download_dir=sys.argv[1], \
+             quiet=True, raise_on_error=True)",
+        ])
+        .arg(&dir)
+        .output();
+    match result {
+        Ok(output) if output.status.success() => {
+            info!("[vendor] NLTK punkt_tab saved to {}", dir.display());
+        }
+        Ok(output) => warn!(
+            "[vendor] Could not download NLTK punkt_tab; the analyzer will try again: {}",
+            stderr_tail(&output.stderr)
+        ),
+        Err(e) => warn!("[vendor] Could not run Python to download NLTK punkt_tab: {e}"),
+    }
 }
 
 /// What a failed import check means on Windows, where the usual cause is a

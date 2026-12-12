@@ -133,6 +133,9 @@ def free_gpu():
 
 
 def _run_align(raw_segments, audio, language, device, model_name=None, return_chars=False):
+    # Before the model loads: a missing punkt_tab fails here with a plain
+    # message instead of inside whisperx.align after a minute of work.
+    resources.ensure_punkt_tab()
     key_suffix = model_name or language
     with gpu_model(f"wav2vec2:{key_suffix}:{device}") as held:
         # The model is loaded and used in a helper so its locals are gone when
