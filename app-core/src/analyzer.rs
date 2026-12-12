@@ -827,12 +827,19 @@ fn enqueue_hashes(mut hashes: Vec<String>, skip_persisted: bool) -> usize {
         {
             continue;
         }
-        if state.active_hash.as_deref() != Some(&file_hash)
-            && !state.queue.iter().any(|hash| hash == &file_hash)
-        {
+        if !state.is_active(&file_hash) && !state.queue.iter().any(|hash| hash == &file_hash) {
             state.queue.push_back(file_hash.clone());
             newly_queued.push(file_hash);
         }
+    }
+
+    // Written before the lock goes, so before the worker can take the songs:
+    // a running worker that reached one first (a song gone, or its server
+    // offline, fails within milliseconds) had its "failed" or "analyzing" row
+    // overwritten by this "queued" one, which then stayed for good and made
+    // every later "analyze all" skip the song as already queued.
+    for hash in &newly_queued {
+        let _ = library_db::analysis_queue_upsert_row(hash, "queued", None, None);
     }
 
     let should_start = !state.worker_running && !state.queue.is_empty();
@@ -840,10 +847,6 @@ fn enqueue_hashes(mut hashes: Vec<String>, skip_persisted: bool) -> usize {
         state.worker_running = true;
     }
     drop(state);
-
-    for hash in &newly_queued {
-        let _ = library_db::analysis_queue_upsert_row(hash, "queued", None, None);
-    }
 
     if should_start {
         spawn_worker();
