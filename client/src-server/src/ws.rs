@@ -12,11 +12,20 @@ use crate::events::EventEnvelope;
 use crate::jukebox::{next_client_id, ClientId, JukeboxState};
 use crate::state::AppState;
 
+/// Largest message a client may send. Clients only send the small jukebox
+/// frames below; axum's default (64 MiB a message) let any paired phone on
+/// the car's Wi-Fi make the host buffer that much per socket, on an 8 GB
+/// machine.
+const MAX_INBOUND_MESSAGE: usize = 64 * 1024;
+
 pub(crate) async fn handle_upgrade(
     State(state): State<AppState>,
     upgrade: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    upgrade.on_upgrade(move |socket| run(state, socket))
+    upgrade
+        .max_message_size(MAX_INBOUND_MESSAGE)
+        .max_frame_size(MAX_INBOUND_MESSAGE)
+        .on_upgrade(move |socket| run(state, socket))
 }
 
 async fn run(state: AppState, socket: WebSocket) {

@@ -261,6 +261,13 @@ pub fn local_media_roots() -> Vec<PathBuf> {
 /// never the data folder, so a pairing token cannot read configs, the secret
 /// seed, cached stems, or the music itself.
 pub fn is_cover_art_path(input: &Path) -> bool {
+    // Checked before anything touches the path: on Windows even
+    // canonicalizing `\\host\share\a.jpg` connects to `host` over SMB and
+    // offers the signed-in user's NTLM login, and stalls the request for as
+    // long as the host takes to answer.
+    if cfg!(windows) && !share_is_allowed(input) {
+        return false;
+    }
     let Ok(canonical) = std::fs::canonicalize(input) else {
         return false;
     };
@@ -286,6 +293,60 @@ pub fn is_cover_art_path(input: &Path) -> bool {
                 if std::fs::canonicalize(path).is_ok_and(|root| canonical.starts_with(root))
         )
     })
+}
+
+/// True when `input` is a local drive path, or a network path on the same
+/// share as the songs cache or a folder library (a NAS library keeps its
+/// covers). Any other server, and device paths such as `\\.\pipe\...`, are
+/// refused.
+fn share_is_allowed(input: &Path) -> bool {
+    let Some(share) = windows_share(&input.to_string_lossy()) else {
+        return true;
+    };
+    let config = AppConfig::load();
+    std::iter::once(crate::cache::songs_cache_dir())
+        .chain(
+            config
+                .library_sources
+                .iter()
+                .filter_map(|entry| match &entry.source {
+                    LibrarySource::Folder { path } => Some(path.clone()),
+                    _ => None,
+                }),
+        )
+        .any(|root| windows_share(&root.to_string_lossy()).as_deref() == Some(share.as_str()))
+}
+
+/// The lower-cased `server\share` a Windows path names (`\\server\share\...`,
+/// `//server/share/...`, `\\?\UNC\server\share\...`), the whole lower-cased
+/// path for any other device path, or `None` for a local or relative path.
+fn windows_share(path: &str) -> Option<String> {
+    let path = path.replace('/', "\\");
+    let rest = path.strip_prefix(r"\\")?;
+    let rest = match rest
+        .strip_prefix(r"?\")
+        .or_else(|| rest.strip_prefix(r".\"))
+    {
+        Some(device) => {
+            let bytes = device.as_bytes();
+            let is_drive = bytes.len() >= 2
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && bytes.get(2).is_none_or(|&byte| byte == b'\\');
+            if is_drive {
+                return None;
+            }
+            match device.get(..4) {
+                Some(unc) if unc.eq_ignore_ascii_case(r"UNC\") => &device[4..],
+                _ => return Some(path.to_lowercase()),
+            }
+        }
+        None => rest,
+    };
+    let mut parts = rest.split('\\');
+    let server = parts.next().unwrap_or_default();
+    let share = parts.next().unwrap_or_default();
+    Some(format!(r"{server}\{share}").to_lowercase())
 }
 
 fn serve_file(request: Request, file_path: &Path) {
@@ -752,6 +813,37 @@ mod tests {
             ByteRange::Partial { start, end } => Some((start, end)),
             _ => None,
         }
+    }
+
+    #[test]
+    fn windows_share_names_the_server_a_path_would_reach() {
+        for local in [
+            r"C:\Users\me\.nightingale\songs\abc\cover.jpg",
+            "c:/music/cover.png",
+            r"\\?\C:\music\cover.jpg",
+            r"\\.\D:\music\cover.jpg",
+            r"\\?\C:",
+            "/home/me/cover.jpg",
+            "cover.jpg",
+        ] {
+            assert_eq!(windows_share(local), None, "{local}");
+        }
+
+        let nas = Some(r"nas\music".to_string());
+        assert_eq!(windows_share(r"\\NAS\Music\a\cover.jpg"), nas);
+        assert_eq!(windows_share("//nas/music/cover.jpg"), nas);
+        assert_eq!(windows_share(r"\/nas\music"), nas);
+        assert_eq!(windows_share(r"\\?\UNC\nas\MUSIC\cover.jpg"), nas);
+        assert_eq!(windows_share(r"\\.\unc\nas\music\cover.jpg"), nas);
+        assert_ne!(windows_share(r"\\evil\music\cover.jpg"), nas);
+        assert_ne!(windows_share(r"\\nas\other\cover.jpg"), nas);
+
+        // Device paths never equal a share, so they can never be allowed.
+        assert_eq!(
+            windows_share(r"\\.\pipe\x.jpg"),
+            Some(r"\\.\pipe\x.jpg".to_string())
+        );
+        assert!(windows_share(r"\\?\GLOBALROOT\Device\Mup\nas\music\a.jpg").is_some());
     }
 
     #[test]
