@@ -269,17 +269,45 @@ fn consume_text_remainder(s: &str) -> String {
 // ─── Encoding ────────────────────────────────────────────────────────
 
 pub(crate) fn decode_text(bytes: &[u8]) -> String {
-    let stripped = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        &bytes[3..]
-    } else {
-        bytes
-    };
+    decode_text_with(bytes, crate::song::decode_korean_ansi)
+}
+
+/// Text files that are not UTF-8 come from Windows editors and tools. Korean
+/// Windows saves "ANSI" text (Notepad, ALSong lyrics, old UltraStar songs,
+/// Winamp playlists) in CP949: read as CP-1252, a Korean `#MP3:` file name no
+/// longer matched the audio next to it and Korean lyrics came out garbled.
+/// Notepad's "Unicode" saves UTF-16 with a byte-order mark, which read as
+/// CP-1252 turned into text with a NUL after every letter. `decode_ansi`
+/// decodes in the system code page (`None` when it is not Korean); its result
+/// is used only when it holds Hangul, so a European CP-1252 file stays as is.
+fn decode_text_with(bytes: &[u8], decode_ansi: impl Fn(&[u8]) -> Option<String>) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return decode_utf16(rest, u16::from_le_bytes);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return decode_utf16(rest, u16::from_be_bytes);
+    }
+    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
 
     if let Ok(s) = std::str::from_utf8(stripped) {
         return s.to_string();
     }
 
+    let is_hangul = |c: char| ('\u{AC00}'..='\u{D7A3}').contains(&c);
+    if let Some(decoded) = decode_ansi(stripped).filter(|text| text.chars().any(is_hangul)) {
+        return decoded;
+    }
+
     stripped.iter().map(|&b| cp1252_to_char(b)).collect()
+}
+
+/// A trailing odd byte (a head read cut short) is dropped.
+fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| unit([pair[0], pair[1]]))
+        .collect();
+    String::from_utf16_lossy(&units)
 }
 
 fn cp1252_to_char(b: u8) -> char {
@@ -545,4 +573,54 @@ pub(crate) fn build_usdx_song(path: &Path, cache: &CacheDir) -> Result<Song, Nig
     };
 
     Ok(song)
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::decode_text_with;
+
+    /// "#MP3:노래.mp3" with the name in CP949, as Korean Notepad's ANSI
+    /// encoding saves it.
+    const ANSI_TAG: &[u8] = b"#MP3:\xb3\xeb\xb7\xa1.mp3";
+
+    fn korean_code_page(bytes: &[u8]) -> Option<String> {
+        (bytes == ANSI_TAG).then(|| "#MP3:노래.mp3".to_string())
+    }
+
+    fn not_korean(_: &[u8]) -> Option<String> {
+        None
+    }
+
+    #[test]
+    fn korean_ansi_text_is_read_in_the_code_page() {
+        assert_eq!(decode_text_with(ANSI_TAG, korean_code_page), "#MP3:노래.mp3");
+    }
+
+    #[test]
+    fn european_ansi_text_stays_cp1252() {
+        assert_eq!(decode_text_with(b"Caf\xe9", not_korean), "Café");
+        // Valid in the code page but no Hangul: not Korean text.
+        let hanja = |_: &[u8]| Some("漢字".to_string());
+        assert_eq!(decode_text_with(b"Caf\xe9", hanja), "Café");
+    }
+
+    #[test]
+    fn utf8_wins_over_the_code_page() {
+        let panics = |_: &[u8]| -> Option<String> { panic!("must not decode") };
+        assert_eq!(decode_text_with("\u{feff}노래".as_bytes(), panics), "노래");
+        assert_eq!(decode_text_with("노래".as_bytes(), panics), "노래");
+    }
+
+    #[test]
+    fn notepad_unicode_files_are_read_as_utf16() {
+        let text = "#MP3:노래.mp3";
+        let mut le = vec![0xFF, 0xFE];
+        le.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        let mut be = vec![0xFE, 0xFF];
+        be.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+        assert_eq!(decode_text_with(&le, not_korean), text);
+        assert_eq!(decode_text_with(&be, not_korean), text);
+        // A sniffed head cut in the middle of a unit.
+        assert_eq!(decode_text_with(&le[..le.len() - 1], not_korean), "#MP3:노래.mp");
+    }
 }
