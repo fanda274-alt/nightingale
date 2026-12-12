@@ -895,11 +895,13 @@ fn run_uv<S: AsRef<std::ffi::OsStr>>(
 ) -> Result<(), String> {
     let mut last_err = String::new();
     for attempt in 1..=UV_ATTEMPTS {
-        let output = uv_command()
-            .args(args)
-            .envs(envs.iter().copied())
-            .output()
-            .map_err(|e| format!("Failed to run uv ({what}): {e}"))?;
+        // Ends with the app: a setup cut off by closing the window otherwise
+        // went on downloading and installing into the venv unseen, beside
+        // the next start's analyzer and setup run.
+        let output = crate::process_tree::output_ending_with_app(
+            uv_command().args(args).envs(envs.iter().copied()),
+        )
+        .map_err(|e| format!("Failed to run uv ({what}): {e}"))?;
         if output.status.success() {
             return Ok(());
         }

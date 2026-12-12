@@ -254,7 +254,9 @@ pub(crate) fn sweep_stale_partial_files(dir: &Path, max_age: std::time::Duration
         let Some(name) = entry.file_name().to_str() else {
             continue;
         };
-        if !(name.ends_with(".part") || name.ends_with(".tmp")) {
+        // `.tmp.mp4`: a playable-video transcode (`<hash>.<pid>.tmp.mp4`),
+        // named after the process that wrote it, so no later run reuses it.
+        if !(name.ends_with(".part") || name.ends_with(".tmp") || name.ends_with(".tmp.mp4")) {
             continue;
         }
         let old_enough = entry
@@ -959,11 +961,17 @@ mod tests {
         let old_mp3 = make(dir.join("h_instrumental.mp3.part"), true);
         let old_json = make(dir.join("h_transcript.json.1234abcd.tmp"), true);
         let old_download = make(sources.join("h.part"), true);
+        let videos = dir.join("playable_videos");
+        std::fs::create_dir_all(&videos).expect("videos dir");
+        let old_transcode = make(videos.join("h.4321.tmp.mp4"), true);
+        let finished_video = make(videos.join("h.mp4"), true);
         let writing_now = make(dir.join("g_vocals.mp3.part"), false);
         let finished = make(dir.join("h_instrumental.mp3"), true);
 
-        assert_eq!(sweep_stale_partial_files(&dir, Duration::from_secs(3600)), 3);
+        assert_eq!(sweep_stale_partial_files(&dir, Duration::from_secs(3600)), 4);
         assert!(!old_mp3.exists() && !old_json.exists() && !old_download.exists());
+        assert!(!old_transcode.exists(), "a cut-off video transcode is swept");
+        assert!(finished_video.exists(), "a finished playable video is kept");
         assert!(writing_now.exists(), "a write in progress is kept");
         assert!(finished.exists(), "finished files are kept");
         let _ = std::fs::remove_dir_all(&dir);

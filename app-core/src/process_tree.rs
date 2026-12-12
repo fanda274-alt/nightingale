@@ -17,7 +17,7 @@
 //! [`set_playback_active`] drops every running tree to idle priority, so they
 //! only get the CPU time playback leaves over.
 
-use std::process::{Child, Command};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How much CPU a background process tree may take.
@@ -134,6 +134,24 @@ mod nice {
     }
 }
 
+/// Runs `command` to the end and collects its output, like
+/// [`Command::output`], but in a job of its own (see [`ChildTree`]): if the
+/// app closes or is killed first, Windows ends it and what it started instead
+/// of leaving them running with nobody waiting for them. For long work the
+/// app starts in the foreground, such as setup's package installs; unlike
+/// [`run_in_background`] it keeps the command's priority.
+pub(crate) fn output_ending_with_app(command: &mut Command) -> std::io::Result<Output> {
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Kept until the child is reaped; dropping it then ends only what the
+    // child left running.
+    let _tree = ChildTree::attach(&child);
+    child.wait_with_output()
+}
+
 pub(crate) struct ChildTree {
     #[cfg(windows)]
     tree: std::sync::Arc<windows::Tree>,
@@ -197,8 +215,8 @@ impl ChildTree {
             // the parent links instead.
             let _ = crate::vendor::silent_command("taskkill")
                 .args(["/PID", &self.tree.pid.to_string(), "/T", "/F"])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .status();
         }
     }
@@ -507,6 +525,20 @@ mod tests {
         let lowered = niceness_seen_by(background);
 
         assert_eq!(lowered, (base + BACKGROUND_NICENESS).min(19));
+    }
+
+    #[test]
+    fn output_ending_with_app_collects_the_output_and_status() {
+        let mut command = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+        if cfg!(windows) {
+            command.args(["/C", "echo out& echo err 1>&2& exit 3"]);
+        } else {
+            command.args(["-c", "echo out; echo err >&2; exit 3"]);
+        }
+        let output = output_ending_with_app(&mut command).expect("run");
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "out");
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "err");
     }
 
     #[test]

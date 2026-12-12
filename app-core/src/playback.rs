@@ -277,7 +277,10 @@ pub(crate) fn is_mp4_compatible_source(path: &Path) -> bool {
 }
 
 fn convert_video_to_mp4(source: &Path, target: &Path, tmp: &Path) -> Result<(), NightingaleError> {
-    let status = silent_command(ffmpeg_path())
+    // A full re-encode keeps every core busy for minutes on the car PC; it
+    // ends with the app instead of running on after the window closes.
+    let mut command = silent_command(ffmpeg_path());
+    command
         .args(["-y", "-i"])
         .arg(source)
         .args([
@@ -304,8 +307,8 @@ fn convert_video_to_mp4(source: &Path, target: &Path, tmp: &Path) -> Result<(), 
             "-v",
             "error",
         ])
-        .arg(tmp)
-        .status()?;
+        .arg(tmp);
+    let status = crate::process_tree::output_ending_with_app(&mut command)?.status;
 
     if !status.success() {
         let _ = std::fs::remove_file(tmp);
