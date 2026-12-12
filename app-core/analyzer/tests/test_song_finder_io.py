@@ -104,6 +104,42 @@ class LockedFileTest(unittest.TestCase):
             self.assertEqual(dest.read_bytes(), b"x")
             self.assertEqual(sorted(os.listdir(tmp)), ["노래.m4a"])
 
+    def test_content_reaches_the_disk_before_the_rename(self):
+        # A power cut right after the rename must not leave a zero-filled file
+        # under the final name, taken later as a good download.
+        with tempfile.TemporaryDirectory() as tmp:
+            src, part, dest = Path(tmp, "a.mp4"), Path(tmp, "h_tj.mp4.part"), Path(tmp, "h_tj.mp4")
+            src.write_bytes(b"video")
+            order = []
+            real_fsync, real_replace = os.fsync, os.replace
+
+            def fsync(fd):
+                order.append("fsync")
+                real_fsync(fd)
+
+            def replace(a, b):
+                order.append("replace")
+                real_replace(a, b)
+
+            with mock.patch.object(song_finder.os, "fsync", fsync), \
+                    mock.patch.object(song_finder.os, "replace", replace):
+                song_finder.move_into_place(src, part, dest)
+            self.assertEqual(order, ["fsync", "replace"])
+            self.assertEqual(dest.read_bytes(), b"video")
+
+    def test_a_failed_flush_still_moves_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, part, dest = Path(tmp, "a.mp4"), Path(tmp, "b.mp4.part"), Path(tmp, "b.mp4")
+            src.write_bytes(b"video")
+
+            def no_flush(fd):
+                raise OSError(5, "I/O error")
+
+            with mock.patch.object(song_finder.os, "fsync", no_flush):
+                song_finder.move_into_place(src, part, dest)
+            self.assertEqual(dest.read_bytes(), b"video")
+            self.assertFalse(part.exists())
+
     def test_lasting_lock_fails_and_leaves_no_part(self):
         with tempfile.TemporaryDirectory() as tmp:
             src, part, dest = Path(tmp, "a.m4a"), Path(tmp, "b.m4a.part"), Path(tmp, "b.m4a")
