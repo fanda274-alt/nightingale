@@ -478,6 +478,22 @@ class OverlapTest(unittest.TestCase):
         self.assertEqual(segs[0]["end"], 10.9)
         self.assertEqual(segs[1]["start"], 10.9)
 
+    def test_rap_line_end_keeps_its_last_word_when_the_next_line_starts_with_it(self):
+        # The next line's first word lands on the same frame as the previous
+        # line's last word, right where the word before it ends: there is no
+        # time between them, so the last word takes that word's second half
+        # (it used to be squeezed to zero length on the next line's start).
+        segs = [
+            self.seg(("보고", 10.0, 10.5), ("싶어", 10.5, 11.0), ("너무", 11.0, 11.6)),
+            self.seg(("오늘도", 11.0, 11.5), ("난", 11.5, 11.8)),
+        ]
+        align._resolve_line_overlaps(segs)
+        words = segs[0]["words"]
+        self.assertTrue(all(w["end"] > w["start"] for w in words), words)
+        self.assertEqual([(w["start"], w["end"]) for w in words], [(10.0, 10.5), (10.5, 10.75), (10.75, 11.0)])
+        self.assertTrue(words[2].get("estimated"))
+        self.assertEqual(segs[1]["start"], 11.0)
+
     def test_estimated_leading_words_move_after_the_previous_line(self):
         segs = [
             self.seg(("a", 1.0, 2.5)),

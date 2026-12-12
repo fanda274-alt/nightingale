@@ -760,10 +760,13 @@ def _fit_tail_before(pw: list[dict], limit: float) -> None:
     if k == 0 or k == len(pw):
         return
     before = pw[k - 1]
-    if before["end"] <= limit:
+    # (Almost) no time left after that word -- it ends on or just before
+    # ``limit``, as when the next line starts on the same frame as these
+    # words: take its second half, like _interpolate_missing.
+    if limit - before["end"] >= 0.05 * (len(pw) - k):
         lo = before["end"]
     else:
-        lo = before["start"] + (limit - before["start"]) / 2
+        lo = before["start"] + (min(before["end"], limit) - before["start"]) / 2
         before["end"] = round(lo, 3)
     est = sum(_units(w["word"]) for w in pw[k:]) * EST_SECONDS_PER_UNIT
     _respread(pw[k:], max(lo, limit - est), limit)
