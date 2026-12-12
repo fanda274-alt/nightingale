@@ -114,14 +114,25 @@ pub fn export_song_nge(file_hash: &str, dest_dir: &Path) -> Result<PathBuf, Nigh
     result.map(|()| path)
 }
 
+/// Bytes each of the artist and title keeps in an export's file name. Windows
+/// refuses a name over 255 UTF-16 units and Linux one over 255 bytes, so a
+/// song with a long title and artist (a medley, a classical movement) could
+/// not be exported; two parts this size, the suffix and `.nge.part` fit both.
+const MAX_SLUG_PART_BYTES: usize = 100;
+
 fn kebab(field: &str) -> String {
     let mut out = String::new();
     let mut prev_dash = false;
     for ch in field.chars() {
         if ch.is_alphanumeric() {
-            out.extend(ch.to_lowercase());
+            for lower in ch.to_lowercase() {
+                if out.len() + lower.len_utf8() > MAX_SLUG_PART_BYTES {
+                    return out.trim_matches('-').to_string();
+                }
+                out.push(lower);
+            }
             prev_dash = false;
-        } else if !prev_dash {
+        } else if !prev_dash && out.len() < MAX_SLUG_PART_BYTES {
             out.push('-');
             prev_dash = true;
         }
@@ -144,4 +155,33 @@ fn slug_name(title: &str, artist: &str) -> String {
     }
     parts.push(suffix);
     parts.join("_")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::slug_name;
+
+    #[test]
+    fn long_titles_still_make_a_file_name_every_system_takes() {
+        let title = "아주 긴 메들리 제목 ".repeat(40);
+        let artist = "Orchestra of a Very Long Name ".repeat(20);
+        let name = format!("{}.nge.part", slug_name(&title, &artist));
+        assert!(name.len() <= 255, "{} bytes", name.len());
+        assert!(name.encode_utf16().count() <= 255);
+        assert!(name.starts_with("orchestra-of-a-very-long-name-"));
+        assert!(!name.contains("-_"));
+
+        let dir = std::env::temp_dir().join(format!("nge-slug-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let written = std::fs::write(dir.join(&name), b"");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(written.is_ok(), "{written:?}");
+    }
+
+    #[test]
+    fn short_names_are_unchanged() {
+        let name = slug_name("좋은 날", "IU");
+        assert!(name.starts_with("iu_좋은-날_"), "{name}");
+    }
 }
