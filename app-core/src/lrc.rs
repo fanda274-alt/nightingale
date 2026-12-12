@@ -122,7 +122,9 @@ fn parse_word_tokens(content: &str) -> Vec<(f64, String)> {
 pub(crate) fn split_line(line: &str) -> (Vec<f64>, String, Option<f64>) {
     let mut timestamps = Vec::new();
     let mut offset_ms = None;
-    let mut rest = line.trim();
+    // A byte-order mark (from a file saved with one, or pasted from it) is
+    // not whitespace to `trim`, and would hide the line's timestamp.
+    let mut rest = line.trim().trim_start_matches('\u{feff}');
 
     while rest.starts_with('[') {
         let Some(close) = rest.find(']') else {
@@ -291,5 +293,13 @@ mod tests {
         assert_eq!(parsed.segments[0].text, "후렴");
         // The empty timestamp ends the line before it.
         assert!((parsed.segments[1].end - 25.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_the_first_line() {
+        let parsed = parse_lrc("\u{feff}[00:01.00]첫 줄\r\n[00:03.00]둘째 줄\r\n").unwrap();
+        let texts: Vec<&str> = parsed.segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["첫 줄", "둘째 줄"]);
+        assert!((parsed.segments[0].start - 1.0).abs() < 1e-9);
     }
 }

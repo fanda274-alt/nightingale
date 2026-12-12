@@ -195,7 +195,7 @@ pub(crate) fn clean_lrc(text: &str) -> Option<String> {
     let mut out = String::new();
     let mut sung = 0;
     for line in text.lines() {
-        let line = line.trim();
+        let line = line.trim().trim_start_matches('\u{feff}');
         if !line.starts_with('[') {
             continue;
         }
@@ -319,6 +319,14 @@ mod tests {
         );
         assert_eq!(clean_lrc("[00:00.00] 纯音乐，请欣赏\n"), None);
         assert_eq!(clean_lrc("어쩜 이렇게\n"), None);
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_the_first_line() {
+        assert_eq!(
+            clean_lrc("\u{feff}[00:10.00]어쩜 이렇게\r\n").as_deref(),
+            Some("[00:10.00]어쩜 이렇게\n")
+        );
     }
 
     #[test]
