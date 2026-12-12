@@ -779,8 +779,12 @@ pub(crate) fn windows_fit(found_duration_secs: f64, song_duration_secs: f64) -> 
 }
 
 /// The language the lyrics are written in, when their script says so plainly:
-/// "ko" for mostly Hangul, "ja" for text with kana. Alignment then uses the
-/// right model even when the singing opens in English.
+/// "ko" when Hangul is at least about half of what is sung, "ja" for text
+/// with kana. Alignment then uses the right model even when the singing
+/// opens in English. A Hangul syllable is sung as one syllable while English
+/// spends about three letters on one, so a K-pop song with English lines is
+/// weighed by syllables, not letters: by letters even a quarter of English
+/// would outweigh its Hangul.
 pub(crate) fn script_language<S: AsRef<str>>(lines: &[S]) -> Option<&'static str> {
     let (mut letters, mut hangul, mut kana) = (0usize, 0usize, 0usize);
     for c in lines.iter().flat_map(|l| l.as_ref().chars()) {
@@ -788,17 +792,15 @@ pub(crate) fn script_language<S: AsRef<str>>(lines: &[S]) -> Option<&'static str
             continue;
         }
         letters += 1;
-        match c {
-            '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' => {
-                hangul += 1;
-            }
-            '\u{3040}'..='\u{30FF}' => kana += 1,
-            _ => {}
+        if is_hangul(c) {
+            hangul += 1;
+        } else if is_kana(c) {
+            kana += 1;
         }
     }
     if letters == 0 {
         None
-    } else if hangul * 2 >= letters && hangul >= kana {
+    } else if hangul > 0 && hangul * 3 >= letters - hangul && hangul >= kana {
         Some("ko")
     } else if kana * 10 >= letters {
         Some("ja")
@@ -807,12 +809,39 @@ pub(crate) fn script_language<S: AsRef<str>>(lines: &[S]) -> Option<&'static str
     }
 }
 
+fn is_hangul(c: char) -> bool {
+    matches!(c, '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}')
+}
+
+fn is_kana(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30FF}')
+}
+
+fn is_han(c: char) -> bool {
+    matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}')
+}
+
+/// Whether lyrics could be sung in `language` at all: Korean lyrics have
+/// Hangul, Japanese kana or kanji, Chinese Han characters. A language stored
+/// from an earlier analysis that the lyrics' script rules out (a Korean song
+/// whose lyrics are now its English version) would align every word with a
+/// model that has none of its letters.
+pub(crate) fn script_fits_language<S: AsRef<str>>(lines: &[S], language: &str) -> bool {
+    let has = |wanted: fn(char) -> bool| lines.iter().any(|l| l.as_ref().chars().any(wanted));
+    match language.trim().to_ascii_lowercase().as_str() {
+        "ko" => has(is_hangul),
+        "ja" => has(|c| is_kana(c) || is_han(c)),
+        "zh" | "yue" => has(is_han),
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         Found, GOOD_ENOUGH, MAX_SEARCHES, SongQuery, alias_plan, artist_variants, auto_pick_ok,
-        clean_name, name_variants, normalize_key, score, script_language, search_plan,
-        typed_song_length, windows_fit,
+        clean_name, name_variants, normalize_key, score, script_fits_language, script_language,
+        search_plan, typed_song_length, windows_fit,
     };
 
     fn found<'a>(track: &'a str, artist: &'a str, duration_secs: f64) -> Found<'a> {
@@ -987,6 +1016,41 @@ mod tests {
         );
         assert_eq!(script_language(&["Hello darkness my old friend"]), None);
         assert_eq!(script_language::<&str>(&[]), None);
+    }
+
+    #[test]
+    fn korean_song_with_english_lines_is_korean() {
+        // Half the lines in English, as K-pop often has: a Hangul syllable is
+        // one sung syllable, the English takes several letters for each.
+        let kpop = [
+            "We're on the highway tonight yeah",
+            "끝없이 달려가 너에게로",
+            "Hold on tight, don't let me go",
+            "우리만의 세상 속으로",
+            "Baby, baby, you're my everything",
+            "눈부신 밤하늘 아래 춤을 춰",
+        ];
+        assert_eq!(script_language(&kpop), Some("ko"));
+        // An English song with one Korean word stays unknown.
+        let english = [
+            "Under the summer rain I call your name",
+            "사랑해, I'll never let you go",
+            "Dancing in the moonlight all night long",
+        ];
+        assert_eq!(script_language(&english), None);
+    }
+
+    #[test]
+    fn stored_language_must_fit_the_lyrics_script() {
+        let korean = ["너의 이름을 부르면", "Oh my love"];
+        let english = ["Under the summer rain I call your name"];
+        assert!(script_fits_language(&korean, "ko"));
+        assert!(!script_fits_language(&english, "ko"));
+        assert!(!script_fits_language(&english, "ja"));
+        assert!(script_fits_language(&["夜に駆ける"], "ja"));
+        assert!(!script_fits_language(&korean, "zh"));
+        assert!(script_fits_language(&english, "en"));
+        assert!(script_fits_language(&korean, "en"));
     }
 
     #[test]
