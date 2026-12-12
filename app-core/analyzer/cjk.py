@@ -669,17 +669,23 @@ def _is_hangul_syllable(ch: str) -> bool:
 def syllable_fill_marks(word: str, chars: list[dict]) -> list[tuple[float, float]] | None:
     """Absolute ``(time, fill)`` knots for a Korean word from its char timings.
 
-    Every Hangul block is one sung syllable and takes about the same width on
-    screen, so the fill reaches ``i / len(word)`` when the syllable at index
-    ``i`` starts. ``chars`` is the aligner's per-character output for exactly
-    ``word`` (one entry per character, in order). Returns ``None`` when the
-    timings don't line up with the word or fewer than two syllables are timed,
-    leaving the word to fill evenly.
+    The fill reaches the share of the word's on-screen width left of a
+    syllable when that syllable starts. Every Hangul block takes about the
+    same width (``i / len(word)`` in a pure Hangul word); digits, Latin
+    letters and punctuation are narrower (``2002년``: 년 starts about half way
+    across, not four fifths). ``chars`` is the aligner's per-character output
+    for exactly ``word`` (one entry per character, in order). Returns ``None``
+    when the timings don't line up with the word or fewer than two syllables
+    are timed, leaving the word to fill evenly.
     """
+    from tj_timing import char_units
+
     if not word or len(chars) != len(word):
         return None
     if any(c.get("char") != ch for c, ch in zip(chars, word)):
         return None
+    widths = [char_units(ch) for ch in word]
+    total = sum(widths)
     marks: list[tuple[float, float]] = []
     for index, (ch, c) in enumerate(zip(word, chars)):
         start = c.get("start")
@@ -693,7 +699,7 @@ def syllable_fill_marks(word: str, chars: list[dict]) -> list[tuple[float, float
             continue
         if marks and start <= marks[-1][0]:
             continue
-        marks.append((start, index / len(word)))
+        marks.append((start, sum(widths[:index]) / total))
     return marks if len(marks) >= 2 else None
 
 

@@ -106,12 +106,15 @@ class LrcFit:
 
 _HANGUL = re.compile(r"[가-힣]")
 _CJK = re.compile(r"[぀-ヿ㐀-鿿]")
+_DIGIT = re.compile(r"[0-9]")
 _VOWEL_RUN = re.compile(r"[aeiouyàáâãäåèéêëìíîïòóôõöùúûüý]+", re.IGNORECASE)
 
 
 def sung_units(text: str) -> int:
-    """Rough count of sung syllables in a lyric line (at least 1)."""
-    units = len(_HANGUL.findall(text)) + len(_CJK.findall(text))
+    """Rough count of sung syllables in a lyric line (at least 1).
+
+    A digit counts as about one syllable (2002년 is sung 이천이년)."""
+    units = len(_HANGUL.findall(text)) + len(_CJK.findall(text)) + len(_DIGIT.findall(text))
     units += len(_VOWEL_RUN.findall(_CJK.sub("", _HANGUL.sub("", text))))
     return max(1, units)
 

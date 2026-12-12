@@ -249,6 +249,19 @@ def build_tj_transcript(
             cjk.attach_reading(words, language, line=lines[index], spans=spans[index])
         ordered.append(seg)
 
+    for i in range(1, len(ordered)):
+        prev, cur = ordered[i - 1], ordered[i]
+        # A held last syllable (its box trailing on screen) can run past the
+        # start of the next line's wipe: end the previous line's words where
+        # the next line starts, before the fill knots are made relative to
+        # the word ends. Words starting after that are left as they are.
+        limit = cur["words"][0]["start"]
+        for w in reversed(prev["words"]):
+            if w["end"] <= limit or w["start"] >= limit:
+                break
+            w["end"] = limit
+        prev["end"] = max(prev["start"], prev["words"][-1]["end"])
+
     _finalize_fill_marks(ordered)
 
     for i in range(1, len(ordered)):

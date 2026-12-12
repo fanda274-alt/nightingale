@@ -248,6 +248,23 @@ class FailureTest(Base):
         out, _ = self.run_tj(segs)
         self.assertEqual(out["segments"][0]["start"], 0.0)
 
+    def test_held_last_word_ends_where_the_next_line_starts(self):
+        # The last syllable of "노래" is held (its box trails on screen) past
+        # the moment the next line's wipe starts.
+        segs = tj_segments(LINES)
+        held, nxt = segs[2]["words"][-1], segs[3]["words"][0]
+        held["end"] = nxt["start"] + 0.3
+        segs[2]["end"] = held["end"]
+        out, _ = self.run_tj(segs)
+        line2, line3 = out["segments"][2], out["segments"][3]
+        last, first = line2["words"][-1], line3["words"][0]
+        self.assertEqual(last["end"], first["start"])
+        self.assertLessEqual(line2["end"], line3["start"])
+        # The next line starts with its first word, which fills from there.
+        self.assertEqual(line3["start"], first["start"])
+        # The syllable knot (래 at 17.7) is placed on the word's final span.
+        self.assertEqual(last["fill"], [[0.0, 0.0], [0.133, 0.5]])
+
     def test_unknown_segment_text_falls_back(self):
         segs = tj_segments(LINES)
         segs[2]["text"] = "엉뚱한 줄"

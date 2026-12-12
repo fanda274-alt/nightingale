@@ -132,6 +132,9 @@ class FitLineWindowsTest(unittest.TestCase):
         self.assertEqual(lrc_sync.sung_units("사랑해 너를"), 5)
         self.assertEqual(lrc_sync.sung_units("baby I love you"), 6)
         self.assertEqual(lrc_sync.sung_units("..."), 1)
+        # Digits are sung (이천이년, 원 투 쓰리 포): about a syllable each.
+        self.assertEqual(lrc_sync.sung_units("2002년 월드컵"), 8)
+        self.assertEqual(lrc_sync.sung_units("1 2 3 4"), 4)
 
 
 def bar_grid_song(seed=4, bpm=124.0, layout=(0, 8, 4, 8, 4, 0, 8, 4, 8, 4, 4, 0, 8, 4), bars_per_line=1,
@@ -450,11 +453,30 @@ class OverlapTest(unittest.TestCase):
         self.assertEqual(segs[0]["end"], 3.0)
         self.assertEqual(segs[1]["start"], 3.0)
 
-    def test_word_placed_inside_the_next_line_collapses_onto_its_start(self):
+    def test_word_placed_inside_the_next_line_moves_just_before_its_start(self):
+        # It used to collapse to zero length on the next line's start (the
+        # colour jumped over it at once).
         segs = [self.seg(("a", 1.0, 2.0), ("b", 3.2, 3.5)), self.seg(("c", 3.0, 3.6))]
         align._resolve_line_overlaps(segs)
-        self.assertEqual((segs[0]["words"][1]["start"], segs[0]["words"][1]["end"]), (3.0, 3.0))
-        self.assertLessEqual(segs[0]["words"][0]["end"], 3.0)
+        b = segs[0]["words"][1]
+        self.assertEqual((b["start"], b["end"]), (2.7, 3.0))
+        self.assertTrue(b.get("estimated"))
+        self.assertEqual(segs[0]["words"][0]["end"], 2.0)
+        self.assertEqual(segs[0]["end"], 3.0)
+
+    def test_fast_rap_line_end_keeps_every_word_when_the_next_line_starts_early(self):
+        # Back-to-back rap lines aligned in overlapping windows: the next
+        # line's first word lands just before the previous line's last word.
+        segs = [
+            self.seg(("보고", 10.0, 10.5), ("싶어", 10.5, 11.0), ("너무", 11.0, 11.6)),
+            self.seg(("오늘도", 10.9, 11.5), ("난", 11.5, 11.8)),
+        ]
+        align._resolve_line_overlaps(segs)
+        words = segs[0]["words"]
+        self.assertTrue(all(w["end"] > w["start"] for w in words), words)
+        self.assertEqual([(w["start"], w["end"]) for w in words], [(10.0, 10.5), (10.5, 10.7), (10.7, 10.9)])
+        self.assertEqual(segs[0]["end"], 10.9)
+        self.assertEqual(segs[1]["start"], 10.9)
 
     def test_estimated_leading_words_move_after_the_previous_line(self):
         segs = [
