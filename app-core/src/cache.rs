@@ -641,9 +641,19 @@ fn resolve_configured_path(path: PathBuf) -> Option<PathBuf> {
     }
 }
 
-fn configured_data_path() -> Option<PathBuf> {
-    let path = config_path();
+/// `config.json` as text, without the byte-order mark Notepad on Windows 10
+/// 1809 puts before UTF-8 it saves (serde_json refuses one), so a hand-edited
+/// config still points at the data and cache folders the user chose.
+fn read_config_json(path: &Path) -> Option<String> {
     let content = std::fs::read_to_string(path).ok()?;
+    Some(match content.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_string(),
+        None => content,
+    })
+}
+
+fn configured_data_path() -> Option<PathBuf> {
+    let content = read_config_json(&config_path())?;
     let configured = serde_json::from_str::<DataPathOnlyConfig>(&content)
         .ok()
         .and_then(|cfg| cfg.data_path)?;
@@ -651,8 +661,7 @@ fn configured_data_path() -> Option<PathBuf> {
 }
 
 fn configured_cache_paths() -> CachePaths {
-    let path = config_path();
-    let Some(content) = std::fs::read_to_string(path).ok() else {
+    let Some(content) = read_config_json(&config_path()) else {
         return CachePaths::default();
     };
     let Some(paths) = serde_json::from_str::<PathsOnlyConfig>(&content)
@@ -911,9 +920,33 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        CacheDir, format_tempo, migrate_directory_contents, normalize_tempo, overlaps_user_data,
-        sweep_stale_partial_files, write_file_atomic,
+        CacheDir, DataPathOnlyConfig, PathsOnlyConfig, format_tempo, migrate_directory_contents,
+        normalize_tempo, overlaps_user_data, read_config_json, sweep_stale_partial_files,
+        write_file_atomic,
     };
+
+    #[test]
+    fn folders_in_a_config_saved_with_a_byte_order_mark_are_kept() {
+        let dir = std::env::temp_dir().join(format!("ng-bom-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("config.json");
+        std::fs::write(
+            &path,
+            "\u{feff}{\"data_path\":\"E:/노래방\",\"cache_paths\":{\"songs\":\"F:/cache\"}}",
+        )
+        .expect("write");
+
+        let text = read_config_json(&path).expect("read");
+        let data: DataPathOnlyConfig = serde_json::from_str(&text).expect("data path");
+        assert_eq!(data.data_path, Some(PathBuf::from("E:/노래방")));
+        let paths: PathsOnlyConfig = serde_json::from_str(&text).expect("cache paths");
+        assert_eq!(
+            paths.cache_paths.and_then(|paths| paths.songs),
+            Some(PathBuf::from("F:/cache"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_cache_folder_that_cannot_be_created_is_no_panic() {

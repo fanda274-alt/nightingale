@@ -981,11 +981,16 @@ fn salvage_config(text: &str) -> Option<AppConfig> {
 /// Reads `config.json` as text. A file that is not UTF-8 (saved by hand in an
 /// editor's local code page, say with a Korean library path) used to read as
 /// missing, so defaults were saved over it with no copy kept; keep it aside
-/// like any other file that does not parse.
+/// like any other file that does not parse. The byte-order mark Notepad on
+/// Windows 10 1809 puts before UTF-8 is dropped: serde_json refuses it, so a
+/// hand-edited config was read as broken and saved over with the defaults.
 fn read_config_text(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
     match String::from_utf8(bytes) {
-        Ok(text) => Some(text),
+        Ok(text) => Some(match text.strip_prefix('\u{feff}') {
+            Some(rest) => rest.to_string(),
+            None => text,
+        }),
         Err(error) => {
             tracing::warn!("config.json is not UTF-8 ({error}); starting from defaults");
             let backup = path.with_extension("json.unreadable");
@@ -1066,6 +1071,26 @@ mod write_atomic_tests {
 
         std::fs::write(&path, "{\"a\":\"노래\"}").unwrap();
         assert_eq!(read_config_text(&path).unwrap(), "{\"a\":\"노래\"}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_config_saved_with_a_byte_order_mark_still_reads() {
+        // Notepad on Windows 10 1809 saves UTF-8 with a byte-order mark,
+        // which serde_json does not take: the hand-edited config was read as
+        // broken and saved over with the defaults (library folders gone).
+        let dir = std::env::temp_dir().join(format!("nightingale-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, "\u{feff}{\"last_folder\":\"D:/노래\"}").unwrap();
+
+        let text = read_config_text(&path).unwrap();
+        let config: super::AppConfig = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            config.last_folder,
+            Some(std::path::PathBuf::from("D:/노래"))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
