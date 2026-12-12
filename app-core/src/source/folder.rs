@@ -88,12 +88,7 @@ impl MediaSource for FolderSource {
             if !library_db::scan_generation_is_current(generation) {
                 return Ok(());
             }
-            let result = match kind {
-                MediaKind::Audio => build_song(path, ctx.cache, false),
-                MediaKind::Video => build_song(path, ctx.cache, true),
-                MediaKind::Usdx => usdx::build_usdx_song(path, ctx.cache),
-                MediaKind::Nge => build_nge_song(path, ctx.cache),
-            };
+            let result = read_media_file(path, *kind, ctx.cache);
             match result {
                 Ok(mut song) => {
                     song.source_id = Some(self.id.clone());
@@ -134,6 +129,31 @@ impl MediaSource for FolderSource {
         _cache: &CacheDir,
     ) -> Result<PathBuf, NightingaleError> {
         Ok(song.path.clone())
+    }
+}
+
+/// The library row for one file the walk found.
+///
+/// A zero-byte file is a copy that is still running or was cut off (the car
+/// turned off while songs were copied to the USB drive). It used to become a
+/// song with no duration under the hash of empty content, shared by every
+/// such file, and as its path then counted as scanned it was never read
+/// again once the copy finished. It is skipped until it has content.
+fn read_media_file(
+    path: &Path,
+    kind: MediaKind,
+    cache: &CacheDir,
+) -> Result<Song, NightingaleError> {
+    if std::fs::metadata(path)?.len() == 0 {
+        return Err(NightingaleError::Other(
+            "the file is empty; it is added once it has content".into(),
+        ));
+    }
+    match kind {
+        MediaKind::Audio => build_song(path, cache, false),
+        MediaKind::Video => build_song(path, cache, true),
+        MediaKind::Usdx => usdx::build_usdx_song(path, cache),
+        MediaKind::Nge => build_nge_song(path, cache),
     }
 }
 
@@ -406,6 +426,26 @@ mod tests {
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
         assert_eq!(keep, expected);
+    }
+
+    #[test]
+    fn an_empty_file_is_not_added_until_it_has_content() {
+        let dir = std::env::temp_dir().join(format!("nightingale-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let cache = CacheDir { path: dir.clone() };
+        let song = dir.join("copy cut off.mp3");
+        std::fs::write(&song, b"").unwrap_or_else(|e| panic!("{e}"));
+
+        assert!(read_media_file(&song, MediaKind::Audio, &cache).is_err());
+
+        std::fs::write(&song, b"not really audio").unwrap_or_else(|e| panic!("{e}"));
+        let read = read_media_file(&song, MediaKind::Audio, &cache);
+        assert_eq!(
+            read.map(|song| song.title).ok().as_deref(),
+            Some("copy cut off")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
