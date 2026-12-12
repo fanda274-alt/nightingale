@@ -132,6 +132,9 @@ class FitLineWindowsTest(unittest.TestCase):
         self.assertEqual(lrc_sync.sung_units("사랑해 너를"), 5)
         self.assertEqual(lrc_sync.sung_units("baby I love you"), 6)
         self.assertEqual(lrc_sync.sung_units("..."), 1)
+        # Digits are sung (이천이년, 원 투 쓰리 포): about a syllable each.
+        self.assertEqual(lrc_sync.sung_units("2002년 월드컵"), 8)
+        self.assertEqual(lrc_sync.sung_units("1 2 3 4"), 4)
 
 
 def bar_grid_song(seed=4, bpm=124.0, layout=(0, 8, 4, 8, 4, 0, 8, 4, 8, 4, 4, 0, 8, 4), bars_per_line=1,
