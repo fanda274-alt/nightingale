@@ -134,13 +134,23 @@ pub(crate) struct SongQuery {
 
 impl SongQuery {
     pub(crate) fn new(title: &str, artist: &str, album: &str, duration_secs: f64) -> Self {
-        let artists = if is_unknown_artist(artist) {
+        let mut artists = if is_unknown_artist(artist) {
             Vec::new()
         } else {
             artist_variants(artist)
         };
+        // The artist beside the title is no part of the song's name.
+        let titles = match title_beside_artist(title, &artists) {
+            Some((song, singer)) => {
+                if artists.is_empty() {
+                    artists = artist_variants(&singer);
+                }
+                name_variants(&song)
+            }
+            None => name_variants(title),
+        };
         Self {
-            titles: name_variants(title),
+            titles,
             artists,
             album: album.to_string(),
             duration_secs,
@@ -172,6 +182,28 @@ impl SongQuery {
             }
         }
     }
+}
+
+/// The title and the artist of a name that carries both, "좋은 날 - IU" or
+/// "[MV] 아이유 - 좋은 날" (a file name, a music video's title), when one side
+/// is the song's artist (`artists`) or, with no artist tagged, a known artist.
+fn title_beside_artist(title: &str, artists: &[String]) -> Option<(String, String)> {
+    let clean = clean_name(title);
+    let (left, right) = [" - ", " – "]
+        .iter()
+        .find_map(|sep| clean.split_once(sep))?;
+    [(left, right), (right, left)]
+        .into_iter()
+        .find(|&(song, singer)| {
+            let names = artist_variants(singer);
+            let is_artist = if artists.is_empty() {
+                names.iter().any(|n| known_artist_names(n).next().is_some())
+            } else {
+                name_rank(artists, &names) == Some(0)
+            };
+            is_artist && !normalize_key(song).is_empty()
+        })
+        .map(|(song, singer)| (tidy(song), tidy(singer)))
 }
 
 /// One result as far as matching is concerned.
@@ -365,19 +397,41 @@ pub(crate) fn name_variants(name: &str) -> Vec<String> {
 /// Names to search an artist by: like [`name_variants`], plus the first of
 /// several credited artists ("A, B", "A & B", "A x B").
 pub(crate) fn artist_variants(artist: &str) -> Vec<String> {
+    // A known artist's name is one name: "(여자)아이들" is not "여자" and
+    // "아이들", "TOMORROW X TOGETHER" not "TOMORROW".
+    let own_names = |name: &str| {
+        if known_artist_names(name).next().is_some() {
+            vec![clean_name(name)]
+        } else {
+            name_variants(name)
+        }
+    };
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for name in name_variants(artist) {
+    for name in own_names(artist) {
         push_unique(&mut out, &mut seen, name);
     }
     let clean = clean_name(artist);
     let lower = clean.to_lowercase();
+    let known_spans: Vec<(usize, usize)> = KNOWN_ARTISTS
+        .iter()
+        .flat_map(|row| row.iter())
+        .filter_map(|name| {
+            let name = name.to_lowercase();
+            lower.find(&name).map(|at| (at, at + name.len()))
+        })
+        .collect();
     let first_cut = [",", " & ", " x ", " × ", " and ", "/"]
         .iter()
-        .filter_map(|sep| lower.find(sep))
+        .flat_map(|sep| lower.match_indices(sep).map(|(at, _)| at))
+        .filter(|&at| {
+            !known_spans
+                .iter()
+                .any(|&(start, end)| start < at && at < end)
+        })
         .min();
     if let Some(cut) = first_cut.filter(|&cut| clean.is_char_boundary(cut)) {
-        for name in name_variants(&clean[..cut]) {
+        for name in own_names(&clean[..cut]) {
             push_unique(&mut out, &mut seen, name);
         }
     }
@@ -485,22 +539,66 @@ fn known_artist_names(name: &str) -> impl Iterator<Item = &'static &'static str>
         .flat_map(|row| row.iter())
 }
 
+/// A name's [`normalize_key`] letters, with whether a word break (a space or
+/// a mark) came before each letter and after the last one.
+fn key_letters(name: &str) -> (Vec<char>, Vec<bool>) {
+    let mut letters = Vec::new();
+    let mut breaks = vec![true];
+    let mut gap = false;
+    for c in name.nfkc().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            if !letters.is_empty() {
+                breaks.push(gap);
+            }
+            letters.push(c);
+            gap = false;
+        } else {
+            gap = true;
+        }
+    }
+    breaks.push(true);
+    (letters, breaks)
+}
+
+/// Letters of scripts written with spaces between words, where a name joined
+/// to more letters is part of another word ("IU" in "Julius").
+fn spaced_letter(c: char) -> bool {
+    c.is_ascii_alphanumeric() || ('\u{C0}'..='\u{24F}').contains(&c)
+}
+
+/// Whether `short` (at least two letters) is in `long`, not as part of a
+/// longer Latin word: "IU" is in "IU 아이유" but not in "Julius", "Ailee" not
+/// in "Hailee". Hangul has no reliable spaces, so "좋은날" is in "좋은날이야".
+fn contains_name(short: &[char], (long, breaks): &(Vec<char>, Vec<bool>)) -> bool {
+    let n = short.len();
+    if n < 2 || n > long.len() {
+        return false;
+    }
+    let joined = |a: char, b: char| spaced_letter(a) && spaced_letter(b);
+    (0..=long.len() - n).any(|start| {
+        let end = start + n;
+        long[start..end] == *short
+            && (breaks[start] || !joined(long[start - 1], long[start]))
+            && (breaks[end] || !joined(long[end - 1], long[end]))
+    })
+}
+
 /// 0 when one of our names equals one of theirs, 1 when one contains the other
-/// (at least two letters), `None` when they share nothing.
+/// (at least two letters, whole words in Latin script), `None` when they
+/// share nothing.
 fn name_rank(ours: &[String], theirs: &[String]) -> Option<u8> {
-    let ours: Vec<String> = ours.iter().map(|n| normalize_key(n)).collect();
-    let theirs: Vec<String> = theirs.iter().map(|n| normalize_key(n)).collect();
-    if ours.iter().any(|a| theirs.iter().any(|b| a == b)) {
+    let ours: Vec<(Vec<char>, Vec<bool>)> = ours.iter().map(|n| key_letters(n)).collect();
+    let theirs: Vec<(Vec<char>, Vec<bool>)> = theirs.iter().map(|n| key_letters(n)).collect();
+    if ours.iter().any(|a| theirs.iter().any(|b| a.0 == b.0)) {
         return Some(0);
     }
     let contains = ours.iter().any(|a| {
         theirs.iter().any(|b| {
-            let (short, long) = if a.chars().count() <= b.chars().count() {
-                (a, b)
+            if a.0.len() <= b.0.len() {
+                contains_name(&a.0, b)
             } else {
-                (b, a)
-            };
-            short.chars().count() >= 2 && long.contains(short.as_str())
+                contains_name(&b.0, a)
+            }
         })
     });
     contains.then_some(1)
@@ -814,6 +912,7 @@ mod tests {
         clean_name, name_variants, normalize_key, score, script_language, search_plan,
         typed_song_length, windows_fit,
     };
+    use unicode_normalization::UnicodeNormalization;
 
     fn found<'a>(track: &'a str, artist: &'a str, duration_secs: f64) -> Found<'a> {
         Found {
@@ -1106,6 +1205,109 @@ mod tests {
             has_synced: true,
         };
         assert!(auto_pick_ok(&query, &found));
+    }
+
+    #[test]
+    fn mac_jamo_width_and_spacing_forms_are_one_name() {
+        let nfd: String = "좋은 날".nfd().collect();
+        assert_ne!(nfd, "좋은 날");
+        assert_eq!(normalize_key(&nfd), "좋은날");
+        assert_eq!(normalize_key("좋은날"), normalize_key("좋은 날"));
+        assert_eq!(normalize_key("ＢＴＳ（방탄소년단）"), "bts방탄소년단");
+        // Compatibility jamo fold to the same letters as conjoining jamo.
+        assert_eq!(normalize_key("ㅋㅋ"), normalize_key("\u{110F}\u{110F}"));
+        let query = SongQuery::new(&nfd, &"아이유".nfd().collect::<String>(), "", 233.0);
+        assert!(auto_pick_ok(&query, &found("좋은날", "IU", 234.0)));
+        let query = SongQuery::new("밤편지 (Through the Night)", "IU", "", 253.0);
+        assert!(auto_pick_ok(&query, &found("밤편지", "아이유", 253.0)));
+    }
+
+    #[test]
+    fn a_short_latin_name_inside_another_word_is_not_the_artist() {
+        // "IU" is in "Julius" and "Delirium", "Ailee" in "Hailee Steinfeld",
+        // "PSY" in "Psychic Fever": none of them is the artist.
+        for (title, ours, theirs) in [
+            ("Love", "아이유", "Julius"),
+            ("Love", "IU", "Delirium"),
+            ("Home", "에일리", "Hailee Steinfeld"),
+            ("Gentleman", "싸이", "PSYCHIC FEVER"),
+        ] {
+            let query = SongQuery::new(title, ours, "", 200.0);
+            let other = found(title, theirs, 201.0);
+            assert!(!auto_pick_ok(&query, &other), "{ours} / {theirs}");
+            assert!(score(&query, &found(title, theirs, 230.0)).is_none());
+        }
+        // A whole word of the other name still counts as a partial match.
+        let query = SongQuery::new("좋은 날", "IU", "", 233.0);
+        assert!(score(&query, &found("좋은 날", "IU 아이유", 260.0)).is_some());
+        assert!(auto_pick_ok(&query, &found("좋은 날", "IU 아이유", 234.0)));
+        // Titles too: "Butterfly" is not "Butter".
+        let query = SongQuery::new("Butter", "BTS", "", 164.0);
+        assert!(score(&query, &found("Butterfly", "BTS", 230.0)).is_none());
+    }
+
+    #[test]
+    fn a_known_artist_name_is_not_split_into_other_artists() {
+        let names = artist_variants("TOMORROW X TOGETHER");
+        assert!(!names.iter().any(|n| n == "TOMORROW"), "{names:?}");
+        assert!(names.iter().any(|n| n == "투모로우바이투게더"));
+        let query = SongQuery::new("Sugar Rush Ride", "TOMORROW X TOGETHER", "", 190.0);
+        assert!(
+            !search_plan(&query)
+                .iter()
+                .any(|params| params.contains(&("artist_name", "TOMORROW".to_string())))
+        );
+        assert!(!auto_pick_ok(
+            &query,
+            &found("Sugar Rush Ride", "Tomorrow", 200.0)
+        ));
+
+        let names = artist_variants("(여자)아이들");
+        assert!(
+            !names.iter().any(|n| n == "여자" || n == "아이들"),
+            "{names:?}"
+        );
+        assert!(names.iter().any(|n| n == "(G)I-DLE"));
+        // GFRIEND (여자친구) is another group.
+        let query = SongQuery::new("Love", "(여자)아이들", "", 200.0);
+        assert!(!auto_pick_ok(&query, &found("Love", "여자친구", 201.0)));
+        assert!(!artist_variants("(G)I-DLE").iter().any(|n| n == "G"));
+        // Credited with another artist, the known name stays whole.
+        let names = artist_variants("TOMORROW X TOGETHER, Jonas Brothers");
+        assert!(!names.iter().any(|n| n == "TOMORROW"), "{names:?}");
+        assert!(names.iter().any(|n| n == "TOMORROW X TOGETHER"));
+        assert!(names.iter().any(|n| n == "TXT"));
+    }
+
+    #[test]
+    fn a_title_that_carries_the_artist_finds_the_song() {
+        // Tagged artist beside the title.
+        let query = SongQuery::new("좋은 날 - IU", "IU", "", 233.0);
+        assert_eq!(query.titles, vec!["좋은 날"]);
+        assert!(auto_pick_ok(&query, &found("좋은 날", "IU", 234.0)));
+        assert!(search_plan(&query).contains(&vec![
+            ("track_name", "좋은 날".to_string()),
+            ("artist_name", "아이유".to_string())
+        ]));
+        // An untagged file named "[MV] 아이유 - 좋은 날": the artist is known.
+        let query = SongQuery::new("[MV] 아이유 - 좋은 날", "Unknown Artist", "", 233.0);
+        assert_eq!(query.titles, vec!["좋은 날"]);
+        assert!(query.artists.iter().any(|a| a == "IU"));
+        assert!(auto_pick_ok(&query, &found("좋은 날", "IU", 240.0)));
+        // A version after the dash is no artist.
+        let query = SongQuery::new("봄날 - Acoustic Ver.", "BTS", "", 280.0);
+        assert_eq!(query.titles, vec!["봄날 - Acoustic Ver."]);
+        assert_eq!(query.marks, vec!["ver", "acoustic"]);
+        // A two-language title beside the artist keeps both languages.
+        let query = SongQuery::new("BTS - 봄날 (Spring Day)", "방탄소년단", "", 274.0);
+        assert_eq!(
+            query.titles,
+            vec!["봄날 (Spring Day)", "봄날", "Spring Day"]
+        );
+        // An unknown name beside the title is left alone.
+        let query = SongQuery::new("한동근 - 그대라는 사치", "Unknown Artist", "", 250.0);
+        assert!(query.artists.is_empty());
+        assert_eq!(query.titles, vec!["한동근 - 그대라는 사치"]);
     }
 
     #[test]
