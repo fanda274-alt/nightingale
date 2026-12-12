@@ -7,7 +7,7 @@ import { singleFlight } from './single-flight';
 
 void test('a second press while the first one runs is ignored', async () => {
   let calls = 0;
-  let finish: () => void = () => undefined;
+  let finish: (() => void) | undefined;
   const press = singleFlight(async () => {
     calls += 1;
     await new Promise<void>((resolve) => {
@@ -19,11 +19,11 @@ void test('a second press while the first one runs is ignored', async () => {
   await press();
   assert.equal(calls, 1);
 
-  finish();
+  finish?.();
   await first;
   const again = press();
   assert.equal(calls, 2, 'once the work is over the button works again');
-  finish();
+  finish?.();
   await again;
 });
 
