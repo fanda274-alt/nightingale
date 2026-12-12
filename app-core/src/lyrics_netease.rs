@@ -23,6 +23,9 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 const REFERER: &str = "https://music.163.com/";
 /// Results asked for per search.
 const SEARCH_LIMIT: usize = 10;
+/// The most of an answer read: ten search results or one song's lyrics are
+/// tens of kilobytes, where ureq alone would take up to 10 MiB.
+const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
 
 /// The source name shown in the lyrics editor.
 pub(crate) const SOURCE_NAME: &str = "NetEase";
@@ -281,10 +284,14 @@ fn get(agent: &ureq::Agent, url: &str, timeout: Duration) -> Result<String, ()> 
         .build()
         .call()
         .map_err(|e| warn!("[netease] Request failed: {e}"))?;
-    response
-        .into_body()
+    read_answer(&mut response.into_body())
+}
+
+fn read_answer(body: &mut ureq::Body) -> Result<String, ()> {
+    body.with_config()
+        .limit(MAX_ANSWER_BYTES)
         .read_to_string()
-        .map_err(|e| warn!("[netease] Answer cut off: {e}"))
+        .map_err(|e| warn!("[netease] Answer cut off or too long: {e}"))
 }
 
 pub(crate) fn search(
@@ -310,7 +317,7 @@ pub(crate) fn lyrics(
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_lrc, parse_lyrics, parse_search};
+    use super::{MAX_ANSWER_BYTES, clean_lrc, parse_lyrics, parse_search, read_answer};
 
     /// A web search answer as NetEase sends it, with `null`s where a field
     /// is missing.
@@ -321,6 +328,16 @@ mod tests {
         {"id": 7, "name": "좋은 날 (Inst.)", "artists": [{"name": "IU"}],
          "album": null, "duration": 233000, "alias": null}
     ], "songCount": 2}, "code": 200}"#;
+
+    #[test]
+    fn an_answer_longer_than_the_limit_is_not_read() {
+        // ureq refuses an answer that reaches the limit.
+        let len = usize::try_from(MAX_ANSWER_BYTES).expect("limit fits usize") - 1;
+        let mut fits = ureq::Body::builder().data(vec![b' '; len]);
+        assert_eq!(read_answer(&mut fits).map(|s| s.len()), Ok(len));
+        let mut too_long = ureq::Body::builder().data(vec![b' '; len + 1]);
+        assert!(read_answer(&mut too_long).is_err());
+    }
 
     #[test]
     fn search_answer_is_read_with_its_other_names() {
