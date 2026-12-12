@@ -260,7 +260,7 @@
   "lyrics.editor.unsavedChanges": " • modifications non enregistrées",
   "lyrics.footer.lineTimedHint": "Le format LRC par ligne surligne des lignes entières, sans synchronisation mot à mot.",
   "lyrics.footer.originalMixWarning": "Le mixage d’origine est utilisé : l’évaluation de la justesse risque d’être imprécise.",
-  "lyrics.language.forceTranscript": "Forcer la transcription",
+  "lyrics.language.forceTranscript": "Récupérer et aligner les paroles",
   "lyrics.language.mode": "Mode",
   "lyrics.language.realignSavedLyrics": "Réaligner les paroles enregistrées",
   "lyrics.language.select": "Choisir",

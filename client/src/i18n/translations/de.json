@@ -260,7 +260,7 @@
   "lyrics.editor.unsavedChanges": " • ungespeicherte Änderungen",
   "lyrics.footer.lineTimedHint": "LRC auf Zeilenebene hebt ganze Zeilen hervor – kein Timing pro Wort.",
   "lyrics.footer.originalMixWarning": "Es wird der Original-Mix verwendet, daher ist die Tonhöhenbewertung wahrscheinlich ungenau.",
-  "lyrics.language.forceTranscript": "Transkript erzwingen",
+  "lyrics.language.forceTranscript": "Songtext neu laden & ausrichten",
   "lyrics.language.mode": "Modus",
   "lyrics.language.realignSavedLyrics": "Gespeicherten Songtext neu ausrichten",
   "lyrics.language.select": "Auswählen",
