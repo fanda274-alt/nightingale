@@ -248,6 +248,25 @@ class FitInAlignTest(unittest.TestCase):
         self.assertEqual(len(fitted), len(lines))
         self.assertEqual(spans[-1], [(0, 1, str(len(texts) - 3))])
 
+    def test_last_line_without_an_end_gets_room_to_be_sung(self):
+        # LRC gives the last line no end, so its window ends 4 s after the
+        # stamp; a ballad's held last line (9 s) must not be squeezed into it.
+        windows, texts, sung, duration = make_song()
+        start = windows[-1][0]
+        windows[-1] = (start, start + 4.0)
+        texts[-1] = "그대 없는 하루가 너무 길어요"
+        sung[-1] = (start, start + 9.0)
+        audio_len = duration + 10.0
+        lines, _, fitted = align._fit_lrc_windows(
+            texts, [[] for _ in texts], windows, activity(sung, audio_len), audio_len,
+        )
+        self.assertIsNotNone(fitted)
+        self.assertGreaterEqual(fitted[-1][1], fitted[-1][0] + 9.0)
+        seg = align._window_segments(lines, fitted, audio_len)[-1]
+        self.assertGreaterEqual(seg["end"], sung[-1][1])
+        # Lines before it keep their LRC ends.
+        self.assertAlmostEqual(fitted[-2][1] - fitted[-2][0], windows[-2][1] - windows[-2][0], places=2)
+
     def test_rejected_lrc_aligns_without_windows(self):
         windows, texts, sung, duration = make_song()
         lines, _, fitted = align._fit_lrc_windows(

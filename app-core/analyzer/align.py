@@ -531,11 +531,34 @@ def _fit_lrc_windows(
         f"{len(kept)} line windows",
         flush=True,
     )
+    lines = [clean_lines[i] for i in kept]
     return (
-        [clean_lines[i] for i in kept],
+        lines,
         [line_spans[i] for i in kept],
-        [fit.windows[i] for i in kept],
+        _open_last_window(lines, [fit.windows[i] for i in kept], duration),
     )
+
+
+def _open_last_window(
+    texts: list[str], windows: list[tuple[float, float]], duration: float,
+) -> list[tuple[float, float]]:
+    """Give the last line the room any line before a break gets.
+
+    LRC gives the last line no end, so its window ends a few seconds after its
+    stamp (4 s, ``lrc.rs``); a ballad's held last line outlasts that, and the
+    aligner would squeeze every syllable into it. Its window runs as long as
+    :func:`_window_segments` lets a line run (inside the audio).
+    """
+    if not windows:
+        return windows
+    last = max(start for start, _ in windows)
+    out = []
+    for text, (start, end) in zip(texts, windows):
+        if start >= last - 1e-6:
+            room = max(WINDOW_MIN_SECONDS, _units(text) * WINDOW_SECONDS_PER_UNIT)
+            end = round(max(end, min(duration, start + room)), 3)
+        out.append((start, end))
+    return out
 
 
 # A line nothing could be aligned in is spread over where it is sung, assuming
