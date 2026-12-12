@@ -232,11 +232,14 @@ fn with_lines(mut r: LrclibCandidate) -> Option<LrclibCandidate> {
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty() && !lyrics_netease::is_credit(l))
         .collect();
-    if r.lines.is_empty()
-        && let Some(parsed) = r
-            .synced_lyrics
-            .as_deref()
-            .and_then(|s| lrc::parse_lrc(s).ok())
+    // When the synced lyrics carried a translation or romanization under
+    // each line, the plain lyrics carry it too, with no timestamp left to
+    // tell it apart: the synced lines are taken instead.
+    if let Some(parsed) = r
+        .synced_lyrics
+        .as_deref()
+        .and_then(|s| lrc::parse_lrc(s).ok())
+        .filter(|parsed| r.lines.is_empty() || parsed.companions_dropped > 0)
     {
         r.lines = parsed
             .segments
@@ -245,6 +248,10 @@ fn with_lines(mut r: LrclibCandidate) -> Option<LrclibCandidate> {
             .filter(|l| !l.is_empty())
             .collect();
     }
+    // A romanization written under each Korean line is not sung on its own.
+    let romanized = lyrics_search::romanization_lines(&r.lines);
+    let mut marks = romanized.into_iter();
+    r.lines.retain(|_| !marks.next().unwrap_or(false));
     (!r.lines.is_empty()).then_some(r)
 }
 
@@ -1096,7 +1103,7 @@ fn lyrics_from_candidate(candidate: &LrclibCandidate, song_duration_secs: f64) -
         .filter(|_| lyrics_search::windows_fit(candidate.duration_secs, song_duration_secs))
         .and_then(|text| lrc::parse_lrc(text).ok())
         .map(|parsed| {
-            parsed
+            let (texts, windows): (Vec<String>, Vec<LineWindow>) = parsed
                 .segments
                 .into_iter()
                 .filter(|segment| !segment.text.trim().is_empty() && segment.end > segment.start)
@@ -1109,7 +1116,22 @@ fn lyrics_from_candidate(candidate: &LrclibCandidate, song_duration_secs: f64) -
                         },
                     )
                 })
-                .unzip::<_, _, Vec<_>, Vec<_>>()
+                .unzip();
+            // A romanization timed after its Korean line: the Korean line
+            // is sung over both lines' time.
+            let romanized = lyrics_search::romanization_lines(&texts);
+            let mut lines = Vec::with_capacity(texts.len());
+            let mut kept: Vec<LineWindow> = Vec::with_capacity(windows.len());
+            for ((text, window), romanization) in texts.into_iter().zip(windows).zip(romanized) {
+                match kept.last_mut() {
+                    Some(last) if romanization => last.end = last.end.max(window.end),
+                    _ => {
+                        lines.push(text);
+                        kept.push(window);
+                    }
+                }
+            }
+            (lines, kept)
         })
         .filter(|(lines, _)| !lines.is_empty());
 
@@ -1330,6 +1352,55 @@ mod tests {
         assert_eq!(lyrics.lines.len(), 2);
         let windows = lyrics.windows.unwrap_or_default();
         assert!((windows[0].start - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn translation_under_each_line_is_neither_shown_nor_aligned() {
+        let found = with_lines(candidate(
+            233.0,
+            "어쩜 이렇게 하늘은\n天空怎么会\n더 파란 건지\n这么蓝\n",
+            Some(
+                "[00:10.00]어쩜 이렇게 하늘은\n[00:10.00]天空怎么会\n\
+                 [00:14.50]더 파란 건지\n[00:14.50]这么蓝\n[00:19.00]\n",
+            ),
+        ))
+        .expect("lyrics");
+        let sung = vec!["어쩜 이렇게 하늘은".to_string(), "더 파란 건지".to_string()];
+        assert_eq!(found.lines, sung);
+        let timed = lyrics_from_candidate(&found, 234.0);
+        assert_eq!(timed.lines, sung);
+        let windows = timed.windows.unwrap_or_default();
+        assert_eq!(windows.len(), 2);
+        assert!((windows[0].end - 14.5).abs() < 1e-6);
+        // A song of another length takes the lines alone, still without the
+        // translation.
+        assert_eq!(lyrics_from_candidate(&found, 290.0).lines, sung);
+    }
+
+    #[test]
+    fn romanization_under_each_line_is_neither_shown_nor_aligned() {
+        let plain = "어쩜 이렇게 하늘은\neojjeom ireoke haneureun\n더 파란 건지\ndeo paran geonji\n\
+                     오늘은 너와 함께\noneureun neowa hamkke\nOh my love";
+        let synced = "[00:10.00]어쩜 이렇게 하늘은\n[00:12.00]eojjeom ireoke haneureun\n\
+                      [00:14.50]더 파란 건지\n[00:16.00]deo paran geonji\n\
+                      [00:18.00]오늘은 너와 함께\n[00:20.00]oneureun neowa hamkke\n\
+                      [00:22.00]Oh my love\n[00:25.00]\n";
+        let sung = vec![
+            "어쩜 이렇게 하늘은".to_string(),
+            "더 파란 건지".to_string(),
+            "오늘은 너와 함께".to_string(),
+            "Oh my love".to_string(),
+        ];
+        let found = with_lines(candidate(233.0, plain, Some(synced))).expect("lyrics");
+        assert_eq!(found.lines, sung);
+        let timed = lyrics_from_candidate(&found, 234.0);
+        assert_eq!(timed.lines, sung);
+        let windows = timed.windows.unwrap_or_default();
+        assert_eq!(windows.len(), 4);
+        // The Korean line keeps the time its romanization was given.
+        assert!((windows[0].start - 10.0).abs() < 1e-6);
+        assert!((windows[0].end - 14.5).abs() < 1e-6);
+        assert!((windows[3].start - 22.0).abs() < 1e-6);
     }
 
     #[test]

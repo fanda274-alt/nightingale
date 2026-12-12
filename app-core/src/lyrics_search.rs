@@ -947,10 +947,6 @@ pub(crate) fn script_language<S: AsRef<str>>(lines: &[S]) -> Option<&'static str
     }
 }
 
-fn is_hangul(c: char) -> bool {
-    matches!(c, '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}')
-}
-
 fn is_kana(c: char) -> bool {
     matches!(c, '\u{3040}'..='\u{30FF}')
 }
@@ -974,12 +970,75 @@ pub(crate) fn script_fits_language<S: AsRef<str>>(lines: &[S], language: &str) -
     }
 }
 
+/// Whether `latin` reads as a romanization of the Korean line `korean`
+/// ("어쩜 이렇게 하늘은" / "eojjeom ireoke haneureun"): Latin letters only,
+/// and about one vowel group (a, eo, ae, ui, …) for each Hangul syllable.
+/// English words of the Korean line ("Baby") are not counted on either side.
+fn romanizes(korean: &str, latin: &str) -> bool {
+    let syllables = korean
+        .chars()
+        .filter(|c| ('\u{AC00}'..='\u{D7A3}').contains(c))
+        .count();
+    if syllables < 2
+        || !latin.chars().any(char::is_alphabetic)
+        || latin
+            .chars()
+            .any(|c| c.is_alphabetic() && !(c.is_ascii_alphabetic() || "ŏŭŎŬ".contains(c)))
+    {
+        return false;
+    }
+    let korean_words: HashSet<String> = korean
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let mut groups = 0;
+    for word in latin.split(|c: char| !c.is_alphabetic()) {
+        if word.is_empty() || korean_words.contains(&word.to_lowercase()) {
+            continue;
+        }
+        let mut in_vowel = false;
+        for c in word.to_lowercase().chars() {
+            let vowel = "aeiouŏŭ".contains(c);
+            if vowel && !in_vowel {
+                groups += 1;
+            }
+            in_vowel = vowel;
+        }
+    }
+    // Vowels of neighbouring syllables run together ("아이" is "ai"), so a
+    // romanization has somewhat fewer groups than syllables, never many more.
+    groups * 10 >= syllables * 6 && groups <= syllables + 1 + syllables / 4
+}
+
+/// Which lines are a romanization written under the Korean line before them,
+/// on lyrics that put one under each line. Taken only when most Korean
+/// lines have one, so an English line that happens to follow a Korean line
+/// in a song is never taken for one.
+pub(crate) fn romanization_lines<S: AsRef<str>>(lines: &[S]) -> Vec<bool> {
+    let mut marks = vec![false; lines.len()];
+    let has_hangul = |text: &str| text.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+    let korean_lines = lines.iter().filter(|l| has_hangul(l.as_ref())).count();
+    let mut found = 0;
+    for i in 1..lines.len() {
+        if !marks[i - 1] && romanizes(lines[i - 1].as_ref(), lines[i].as_ref()) {
+            marks[i] = true;
+            found += 1;
+        }
+    }
+    if found >= 3 && found * 3 >= korean_lines * 2 {
+        marks
+    } else {
+        vec![false; lines.len()]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         Found, GOOD_ENOUGH, MAX_SEARCHES, SongQuery, alias_plan, artist_variants, auto_pick_ok,
-        clean_name, name_variants, normalize_key, score, script_fits_language, script_language,
-        search_plan, typed_song_length, windows_fit,
+        clean_name, name_variants, normalize_key, romanization_lines, score, script_fits_language,
+        script_language, search_plan, typed_song_length, windows_fit,
     };
     use unicode_normalization::UnicodeNormalization;
 
@@ -1155,6 +1214,62 @@ mod tests {
         );
         assert_eq!(script_language(&["Hello darkness my old friend"]), None);
         assert_eq!(script_language::<&str>(&[]), None);
+        // Half the lines in English, half in Korean: a Korean song.
+        assert_eq!(
+            script_language(&[
+                "Hey boy, look at me now",
+                "오늘 밤 너에게 말할게",
+                "I want you to know my heart",
+                "네 곁에 있고 싶어",
+            ]),
+            Some("ko")
+        );
+        // One Korean word in an English song does not make it Korean.
+        assert_eq!(
+            script_language(&[
+                "Hello darkness my old friend",
+                "I've come to talk with you again",
+                "사랑해",
+            ]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_romanization_under_each_korean_line_is_found() {
+        let lines = [
+            "어쩜 이렇게 하늘은",
+            "eojjeom ireoke haneureun",
+            "더 파란 건지",
+            "deo paran geonji",
+            "Baby 오늘은 너와 함께",
+            "Baby oneureun neowa hamkke",
+            "너무 좋은 날",
+            "neomu joeun nal",
+            "Oh my love",
+        ];
+        assert_eq!(
+            romanization_lines(&lines),
+            vec![false, true, false, true, false, true, false, true, false]
+        );
+        // English lines sung between Korean ones are not a romanization.
+        let sung = [
+            "어쩜 이렇게 하늘은",
+            "Why is the sky so blue",
+            "더 파란 건지",
+            "Baby you know",
+            "너무 좋은 날",
+            "Oh my love",
+            "오늘은 너와 함께",
+            "I want you",
+        ];
+        assert!(romanization_lines(&sung).iter().all(|m| !m));
+        // Too few pairs to tell.
+        assert!(
+            romanization_lines(&["사랑해", "saranghae", "Hey"])
+                .iter()
+                .all(|m| !m)
+        );
     }
 
     #[test]

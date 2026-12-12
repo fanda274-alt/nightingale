@@ -32,6 +32,50 @@ pub(crate) struct LrcSegment {
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedLrc {
     pub segments: Vec<LrcSegment>,
+    /// Lines dropped as a translation or romanization of the line sharing
+    /// their timestamp ([`drop_companion_lines`]).
+    pub companions_dropped: usize,
+}
+
+/// Whether `text` has Hangul or kana, the scripts a Korean or Japanese song
+/// is sung in.
+fn has_hangul_or_kana(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(c,
+            '\u{AC00}'..='\u{D7A3}'
+            | '\u{1100}'..='\u{11FF}'
+            | '\u{3130}'..='\u{318F}'
+            | '\u{3040}'..='\u{30FF}')
+    })
+}
+
+/// Lyrics sites (and NetEase uploads) put a translation or a romanization
+/// under each Korean line with the same timestamp ("[00:10.12]어쩜 이렇게
+/// 하늘은" then "[00:10.12]eojjeom ireoke haneureun" or "[00:10.12]天空怎么会").
+/// Two sung lines never start at the same moment, so where a line written
+/// in Hangul or kana shares its timestamp with lines that are not, those
+/// others are dropped. `entries` must be sorted by start; returns how many
+/// were dropped.
+fn drop_companion_lines(entries: &mut Vec<RawEntry>) -> usize {
+    let mut keep = vec![true; entries.len()];
+    let mut i = 0;
+    while i < entries.len() {
+        let mut j = i + 1;
+        while j < entries.len() && (entries[j].start - entries[i].start).abs() < 1e-6 {
+            j += 1;
+        }
+        let group = &entries[i..j];
+        if group.len() > 1 && group.iter().any(|e| has_hangul_or_kana(&e.text)) {
+            for (k, entry) in group.iter().enumerate() {
+                keep[i + k] = has_hangul_or_kana(&entry.text);
+            }
+        }
+        i = j;
+    }
+    let before = entries.len();
+    let mut flags = keep.into_iter();
+    entries.retain(|_| flags.next().unwrap_or(true));
+    before - entries.len()
 }
 
 /// Intermediate per-timestamp entry before segment ends are resolved.
@@ -219,6 +263,7 @@ pub(crate) fn parse_lrc(text: &str) -> Result<ParsedLrc, String> {
             .partial_cmp(&b.start)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+    let companions_dropped = drop_companion_lines(&mut entries);
 
     // A segment's highlight ends at the earliest boundary after its start: the
     // next line's start or an empty-timestamp marker, whichever comes first.
@@ -268,7 +313,10 @@ pub(crate) fn parse_lrc(text: &str) -> Result<ParsedLrc, String> {
         });
     }
 
-    Ok(ParsedLrc { segments })
+    Ok(ParsedLrc {
+        segments,
+        companions_dropped,
+    })
 }
 
 #[cfg(test)]
@@ -293,6 +341,29 @@ mod tests {
         assert_eq!(parsed.segments[0].text, "후렴");
         // The empty timestamp ends the line before it.
         assert!((parsed.segments[1].end - 25.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn translation_or_romanization_under_a_korean_line_is_not_a_sung_line() {
+        let parsed = parse_lrc(
+            "[00:10.12]어쩜 이렇게 하늘은\n[00:10.12]eojjeom ireoke haneureun\n\
+             [00:14.50]Baby 더 파란 건지\n[00:14.50]宝贝 天空为何更蓝\n\
+             [00:18.00]Oh my love\n[00:21.00]\n",
+        )
+        .unwrap();
+        let texts: Vec<&str> = parsed.segments.iter().map(|s| s.text.as_str()).collect();
+        // A line with no Korean of its own and no twin at its timestamp
+        // ("Oh my love") is still sung.
+        assert_eq!(
+            texts,
+            vec!["어쩜 이렇게 하늘은", "Baby 더 파란 건지", "Oh my love"]
+        );
+        assert_eq!(parsed.companions_dropped, 2);
+        assert!((parsed.segments[0].end - 14.5).abs() < 1e-9);
+        // Two English lines at one timestamp (no Korean line to keep) stay.
+        let parsed = parse_lrc("[00:05.00]Hey\n[00:05.00]Ho\n").unwrap();
+        assert_eq!(parsed.segments.len(), 2);
+        assert_eq!(parsed.companions_dropped, 0);
     }
 
     #[test]
