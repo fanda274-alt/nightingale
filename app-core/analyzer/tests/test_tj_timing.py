@@ -823,6 +823,22 @@ class OddVideoTest(unittest.TestCase):
             with self.assertRaises(T.TjTimingError):
                 T.probe_video("h_tj.mp4")
 
+    def test_locked_video_soundtrack_is_a_permission_error(self):
+        # The soundtrack decode starts before the probe: a lock lifted in
+        # between must not get the video noted as unreadable either.
+        from types import SimpleNamespace
+        from unittest import mock
+
+        denied = SimpleNamespace(returncode=1, stdout=b"", stderr=b"C:\\cache\\h_tj.mp4: Permission denied\n")
+        with mock.patch.object(T.subprocess, "run", return_value=denied):
+            with self.assertRaises(PermissionError):
+                T.load_audio("h_tj.mp4", T.SYNC_SR, True)
+        broken = SimpleNamespace(returncode=1, stdout=b"",
+                                 stderr=b"h_tj.mp4: Invalid data found when processing input\n")
+        with mock.patch.object(T.subprocess, "run", return_value=broken):
+            with self.assertRaises(T.TjTimingError):
+                T.load_audio("h_tj.mp4", T.SYNC_SR, True)
+
     @unittest.skipUnless(HAVE_FFMPEG, "needs ffmpeg")
     def test_video_without_soundtrack_is_rejected_before_reading_the_picture(self):
         import subprocess
