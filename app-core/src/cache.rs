@@ -972,11 +972,11 @@ mod tests {
         let blocker = dir.join("file");
         std::fs::write(&blocker, "not a folder").expect("write");
 
-        let cache = super::CacheDir::at(blocker.join("cache"));
+        let cache = CacheDir::at(blocker.join("cache"));
         assert!(!cache.transcript_exists("hash"));
 
         let deleted = dir.join("deleted");
-        let _ = super::CacheDir::at(deleted.clone());
+        let _ = CacheDir::at(deleted.clone());
         assert!(deleted.is_dir(), "a deleted cache folder is made again");
         let _ = std::fs::remove_dir_all(&dir);
     }

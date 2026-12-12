@@ -736,8 +736,8 @@ pub(crate) fn try_when_not_analyzing(
     file_hash: &str,
     request: impl FnOnce(&str) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
-    let outcome = std::sync::Arc::new(Mutex::new(Ok(())));
-    let slot = std::sync::Arc::clone(&outcome);
+    let outcome = Arc::new(Mutex::new(Ok(())));
+    let slot = Arc::clone(&outcome);
     when_not_analyzing(file_hash, move |file_hash| {
         let result = request(file_hash);
         if let Err(error) = &result {
