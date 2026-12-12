@@ -986,7 +986,10 @@ pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> 
         file.write_all(contents)?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&temporary, path)
+        // An antivirus scan of the new file, or another program reading
+        // `path`, blocks the rename for a moment on Windows; the save was
+        // then lost with only a log line.
+        crate::vendor::rename_waiting_for_scan(&temporary, path)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
