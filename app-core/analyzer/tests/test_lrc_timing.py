@@ -529,6 +529,35 @@ class CleanupTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(align._is_sung_line(text))
 
+    def test_part_notes_and_repeat_marks_are_not_sung(self):
+        lines = ["[Verse 1: RM]", "[정국]", "[후렴 x2]", "후렴", "* 후렴 반복 *", "Verse 2:", "(랩)", "1절",
+                 "【Chorus】", "(반복)", "x2", "[RM] 사랑해 너를", "이 밤 그날의 반딧불을 (x2)",
+                 "당신의 창 가까이 ×2", "(후렴) 너를 원해", "그대여 (2번 반복)"]
+        windows = [(float(i), float(i + 1)) for i in range(len(lines))]
+        cleaned = align.clean_lyric_lines(lines, windows)
+        self.assertEqual(cleaned.lines, ["사랑해 너를", "이 밤 그날의 반딧불을", "당신의 창 가까이",
+                                         "너를 원해", "그대여"])
+        self.assertEqual(cleaned.windows, [windows[i] for i in (11, 12, 13, 14, 15)])
+        self.assertEqual(cleaned.labels, 11)
+        # Sung words that only look like marks are kept.
+        for line in ("Don't repeat", "사랑해 (사랑해)", "Chorus girls dance", "Rap 하는 너", "(Bridge over troubled water)"):
+            with self.subTest(line=line):
+                self.assertEqual(align.clean_lyric_lines([line]).lines, [line])
+
+    def test_booklet_credits_and_copyright_notice_are_not_sung(self):
+        lines = ["Mixed by : 고현정 @ 821 Sound", "Guitar : 홍준호", "混音师：赵靖", "和音 : 김연서",
+                 "Rap Making : RM", "未经著作权人许可，不得翻唱、翻录或使用", "어쩜 이렇게 하늘은"]
+        self.assertEqual(align.clean_lyric_lines(lines).lines, ["어쩜 이렇게 하늘은"])
+        self.assertEqual(align.clean_lyric_lines(["Baby: 내 맘을 알아줘"]).lines, ["Baby: 내 맘을 알아줘"])
+
+    def test_entities_invisible_characters_and_emoji_are_not_words(self):
+        cleaned = align.clean_lyric_lines(
+            ["I don&#39;t care &amp; 너만 봐 💕", "사랑\u200b해 ♥ 너를", "\ufeff좋은 날", "♪ ♪", "R&B 리듬에",
+             "{漢字|かんじ} x2"])
+        self.assertEqual(cleaned.lines, ["I don't care & 너만 봐", "사랑해 너를", "좋은 날", "R&B 리듬에", "漢字"])
+        self.assertEqual(cleaned.spans[-1], [(0, 2, "かんじ")])
+        self.assertEqual(cleaned.labels, 1)
+
     def test_title_header_near_the_start_is_not_sung(self):
         lines = ["아이유 (IU) - 밤편지", "작사 : 아이유", "이 밤 그날의 반딧불을", "사랑 - 그 쓸쓸함에"]
         windows = [(0.0, 0.5), (0.5, 20.0), (20.0, 24.0), (24.0, 28.0)]

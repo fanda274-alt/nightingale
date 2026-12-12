@@ -156,16 +156,28 @@ const CREDIT_WORDS: &[&str] = &[
     "混音",
     "录音",
     "和声",
+    "和音",
     "吉他",
     "贝斯",
+    "钢琴",
+    "键盘",
     "弦乐",
     "母带",
     "出品",
     "发行",
+    "企划",
+    "统筹",
+    "配唱",
     "작사",
     "작곡",
     "편곡",
     "프로듀서",
+    "프로듀싱",
+    "디렉팅",
+    "믹싱",
+    "마스터링",
+    "레코딩",
+    "랩메이킹",
     "lyricist",
     "composer",
     "composed by",
@@ -174,11 +186,36 @@ const CREDIT_WORDS: &[&str] = &[
     "producer",
     "produced by",
     "written by",
+    "mixed by",
+    "mixing",
+    "mastered by",
+    "mastering",
+    "recorded by",
+    "recording",
+    "engineer",
+    "directed by",
+    "rap making",
+    "guitar",
+    "bass",
+    "piano",
+    "keyboard",
+    "drum",
+    "strings",
 ];
 /// Short credit words that count only as the whole part before the colon.
 const CREDIT_KEYS: &[&str] = &["词", "曲", "鼓", "op", "sp", "lyrics", "music", "vocal"];
 
+/// NetEase's copyright notice ("未经著作权人许可，不得翻唱、翻录或使用"), which
+/// it puts among the first timed lines like a credit.
+fn is_notice(content: &str) -> bool {
+    (content.contains("未经") && content.contains("许可"))
+        || (content.contains("不得") && content.contains("翻唱"))
+}
+
 pub(crate) fn is_credit(content: &str) -> bool {
+    if is_notice(content) {
+        return true;
+    }
     let Some(cut) = content.find([':', '：']) else {
         return false;
     };
@@ -342,6 +379,17 @@ mod tests {
             clean_lrc("\u{feff}[00:10.00]어쩜 이렇게\r\n").as_deref(),
             Some("[00:10.00]어쩜 이렇게\n")
         );
+    }
+
+    #[test]
+    fn booklet_credits_and_the_copyright_notice_are_taken_out() {
+        let lrc = clean_lrc(
+            "[00:00.00] 作词 : 김이나\n[00:01.00] Mixed by : 고현정 @ 821 Sound\n\
+             [00:02.00] Guitar : 홍준호\n[00:03.00] 和音 : 김연서\n[00:04.00] 混音师：赵靖\n\
+             [00:05.00] 未经著作权人许可，不得翻唱、翻录或使用\n[00:10.00]어쩜 이렇게 하늘은\n",
+        )
+        .expect("lyrics");
+        assert_eq!(lrc, "[00:10.00]어쩜 이렇게 하늘은\n");
     }
 
     #[test]

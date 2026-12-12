@@ -1,10 +1,12 @@
 """Lyrics alignment: align pre-fetched lyrics text to vocals audio using WhisperX."""
 
 import dataclasses
+import html
 import itertools
 import json
 import math
 import re
+import unicodedata
 
 import cjk
 from audio import ALIGNMENT_SAMPLE_RATE, VOICE_HOP_SECONDS, detect_vocal_region, silent_gaps, vocal_activity
@@ -370,12 +372,91 @@ _TITLE_MAX_START_SECONDS = 1.0
 # Lines starting within this of each other share a timestamp.
 _SAME_START_SECONDS = 0.05
 _PRIMARY_SCRIPT_SHARE = 0.2
+_SECTION_WORDS = (
+    r"(verse|chorus|pre-?chorus|post-?chorus|hook|pre-?hook|post-?hook|bridge|intro|outro|refrain|"
+    r"interlude|instrumental|inst\.?|rap|rap\s+break|breakdown|spoken|narration|ad-?libs?|repeat|"
+    r"간주|간주\s*중|전주|후주|후렴|브릿지|브리지|코러스|랩|나레이션|내레이션|애드리브|반복|도입부|"
+    r"\d\s*절|副歌|主歌|间奏|说唱|念白)"
+)
+# "x2", "×2", "2x", "2번 반복", "반복", "repeat": the line (or label) is sung again.
+_REPEAT_WORDS = r"([x×]\s*\d{1,2}|\d{1,2}\s*[x×]|\d{1,2}\s*(번|회)(\s*반복)?|반복|repeat)"
 _SECTION_LABEL = re.compile(
-    r"^\s*[\[(]\s*(verse|chorus|pre-?chorus|post-?chorus|hook|bridge|intro|outro|refrain|"
-    r"interlude|instrumental|간주|간주\s*중|전주|후렴|브릿지|코러스)"
-    r"(\s*\d+)?(\s*[:：-][^\])]*)?\s*[\])]\s*$",
+    r"^\s*[*※]*\s*[\[(【]\s*" + _SECTION_WORDS
+    + r"(\s*\d+)?(\s*" + _REPEAT_WORDS + r")?(\s*[:：-][^\])】]*)?\s*[\])】]\s*[*※]*\s*$",
     re.IGNORECASE,
 )
+# The same labels without brackets, alone on their line ("후렴", "Verse 1:",
+# "* 후렴 반복 *"); never with lyrics after them.
+_BARE_SECTION_LABEL = re.compile(
+    r"^\s*[*※]*\s*" + _SECTION_WORDS + r"(\s*\d+)?\s*[:：]?(\s*" + _REPEAT_WORDS
+    + r")?\s*[*※]*\s*$",
+    re.IGNORECASE,
+)
+# A whole line in square brackets ("[정국]", "[RM, SUGA]"): a part or singer
+# note, never sung (parentheses can hold sung backing vocals, brackets don't).
+_BRACKETED_LINE = re.compile(r"^\s*[\[【][^\]】]*[\]】]\s*$")
+# Such a note in front of the lyrics ("[RM] 사랑해", "(후렴) 너를"), taken off.
+_LEADING_NOTE = re.compile(
+    r"^\s*([\[【][^\]】]{1,30}[\]】]|[(（]\s*" + _SECTION_WORDS + r"(\s*\d+)?\s*[)）])\s*(?=\S)",
+    re.IGNORECASE,
+)
+# A repeat mark after the lyrics ("사랑해 (x2)", "너를 ×2", "그대여 (2번 반복)"),
+# taken off. Words ("반복", "repeat") only in brackets, so "Don't repeat" stays.
+_TRAILING_REPEAT = re.compile(
+    r"(^|\s)([\[(（]\s*" + _REPEAT_WORDS + r"\s*[\])）]|[x×]\s*\d{1,2}|\d{1,2}\s*[x×])\s*$",
+    re.IGNORECASE,
+)
+# Credit lines in the longer forms music sites and NetEase copy from album
+# booklets ("Mixed by : 고현정", "混音师：…", "Guitar : 홍준호"): the part before
+# the colon is short and holds one of these.
+_CREDIT_KEY_WORDS = (
+    "작사", "작곡", "편곡", "프로듀서", "프로듀싱", "디렉팅", "믹싱", "마스터링", "레코딩", "랩메이킹",
+    "作词", "作詞", "作曲", "编曲", "編曲", "制作", "製作", "监制", "混音", "录音", "和声", "和音",
+    "吉他", "贝斯", "钢琴", "键盘", "弦乐", "母带", "出品", "发行", "企划", "统筹", "配唱",
+    "lyricist", "composer", "arranger", "producer", "produced by", "written by", "mixed by",
+    "mixing", "mastered by", "mastering", "recorded by", "recording", "engineer", "directed by",
+    "rap making", "guitar", "bass", "piano", "keyboard", "drum", "strings", "synth", "programming",
+)
+_CREDIT_KEYS = {"词", "曲", "鼓", "op", "sp", "lyrics", "music", "vocal", "vocals"}
+_CREDIT_KEY_MAX_CHARS = 16
+# NetEase's copyright notice ("未经著作权人许可，不得翻唱、翻录或使用").
+_NOTICE_LINE = re.compile(r"未经.{0,12}许可|不得.{0,6}翻唱|版权所有")
+# HTML entities left in lyrics by the sites they were copied from ("&#39;", "&amp;").
+_HTML_ENTITY = re.compile(r"&(#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
+# Emoji and pictographs (♥, ★, ♪, 💕): never sung, and no aligner model knows them.
+_PICTOGRAPHS = re.compile(r"\s*[\u2600-\u27bf\u2b00-\u2bff\U0001f000-\U0001faff]+\s*")
+
+
+def _is_credit_key(text: str) -> bool:
+    cut = min((i for i in (text.find(":"), text.find("：")) if i >= 0), default=-1)
+    if cut < 0:
+        return False
+    key = text[:cut].strip().strip("[]()").strip().lower()
+    return bool(key) and len(key) <= _CREDIT_KEY_MAX_CHARS and (
+        key in _CREDIT_KEYS or any(word in key for word in _CREDIT_KEY_WORDS)
+    )
+
+
+def _plain_text(line: str) -> str:
+    """``line`` without what a lyrics site left in it that is not text: HTML
+    entities decoded, zero-width and other invisible characters, emoji and
+    pictographs taken out."""
+    for _ in range(2):  # "&amp;#39;" was escaped twice
+        unescaped = _HTML_ENTITY.sub(lambda m: html.unescape(m.group(0)), line)
+        if unescaped == line:
+            break
+        line = unescaped
+    line = "".join(
+        ch for ch in line
+        if unicodedata.category(ch) != "Cf" and not "\ufe00" <= ch <= "\ufe0f" and ch != "\u20e3"
+    )
+    return _PICTOGRAPHS.sub(" ", line).strip()
+
+
+def _without_marks(text: str) -> str:
+    """A sung line without a part note in front and a repeat mark after it."""
+    text = _LEADING_NOTE.sub("", text, count=1)
+    return _TRAILING_REPEAT.sub("", text, count=1).strip()
 
 
 def _is_sung_line(text: str) -> bool:
@@ -384,6 +465,8 @@ def _is_sung_line(text: str) -> bool:
         return False
     return not (
         _CREDIT_LINE.match(text) or _CREDIT_BY_LINE.match(text) or _SECTION_LABEL.match(text)
+        or _BARE_SECTION_LABEL.match(text) or _BRACKETED_LINE.match(text)
+        or _is_credit_key(text) or _NOTICE_LINE.search(text)
         or (len(text) <= _CREDIT_NAME_MAX_CHARS and _CREDIT_NAME_LINE.match(text))
     )
 
@@ -424,12 +507,18 @@ def clean_lyric_lines(raw_lines, windows: list[tuple[float, float]] | None = Non
     kept_windows: list[tuple[float, float]] = []
     labels = 0
     for index, line in enumerate(raw_lines):
-        text = line.strip() if isinstance(line, str) else str(line).strip()
-        text, line_spans = cjk.parse_reading_markup(text)
-        if not text:
+        raw = line if isinstance(line, str) else str(line)
+        if not raw.strip():
             continue
+        raw = _plain_text(raw)
+        text, line_spans = cjk.parse_reading_markup(raw)
         window = windows[index] if windows is not None else None
-        if not _is_sung_line(text) or _is_title_line(text, index, window):
+        if not text or not _is_sung_line(text) or _is_title_line(text, index, window):
+            labels += 1
+            continue
+        # "[RM] 사랑해 (x2)": the note and the mark are not sung either.
+        text, line_spans = cjk.parse_reading_markup(_without_marks(raw))
+        if not _is_sung_line(text):
             labels += 1
             continue
         texts.append(text)
