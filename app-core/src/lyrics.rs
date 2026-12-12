@@ -1724,6 +1724,99 @@ mod other_source_tests {
         assert_eq!(results.others.len(), 1);
     }
 
+    /// NetEase answering every search with `songs` and the same lyrics
+    /// for each.
+    struct ListedNetease {
+        songs: &'static str,
+        fetched: Vec<i64>,
+    }
+
+    impl OtherSource for ListedNetease {
+        fn search(&mut self, _text: &str) -> Result<Vec<NeteaseSong>, ()> {
+            parse_search(self.songs)
+        }
+
+        fn lyrics(&mut self, id: i64) -> Result<Option<String>, ()> {
+            self.fetched.push(id);
+            Ok(Some(
+                "[00:20.00]보고 싶다 이렇게 말하니까\n[00:25.00]더 보고 싶다\n".to_string(),
+            ))
+        }
+    }
+
+    fn spring_day() -> Song {
+        serde_json::from_value(serde_json::json!({
+            "path": "/music/봄날.mp3",
+            "file_hash": "spring",
+            "title": "봄날",
+            "artist": "방탄소년단",
+            "album": "",
+            "duration_secs": 274.0,
+            "album_art_path": null,
+            "is_analyzed": false,
+            "language": null,
+            "is_video": false,
+        }))
+        .expect("song")
+    }
+
+    #[test]
+    fn other_singers_songs_of_the_same_name_are_never_taken() {
+        // NetEase's search for "봄날" lists other singers' "봄날" and a
+        // Chinese cover at the song's length, but not BTS's own entry.
+        let mut other = ListedNetease {
+            songs: r#"{"code": 200, "result": {"songs": [
+                {"id": 1, "name": "봄날", "artists": [{"name": "벤"}],
+                 "album": {"name": "봄날"}, "duration": 275000, "alias": ["Spring Day"]},
+                {"id": 2, "name": "봄날 (中文版)", "artists": [{"name": "小歌手"}],
+                 "album": {"name": "翻唱"}, "duration": 274000},
+                {"id": 3, "name": "봄날", "artists": [{"name": "이찬원"}, {"name": "영탁"}],
+                 "album": {"name": "트롯"}, "duration": 273500}
+            ]}}"#,
+            fetched: Vec::new(),
+        };
+        let mut lrclib_searches = Vec::new();
+        let results = lyrics_results_with(
+            &spring_day(),
+            |params| {
+                lrclib_searches.push(params.to_vec());
+                Ok(Vec::new())
+            },
+            &mut other,
+            Duration::ZERO,
+        );
+        assert_eq!(results.auto_pick, None);
+        // Listed in the editor all the same.
+        assert!(!results.matches.is_empty());
+        // LRCLIB is not searched again by another singer's names.
+        assert!(
+            lrclib_searches
+                .iter()
+                .all(|p| !p.iter().any(|(_, v)| v == "Spring Day" || v == "벤"))
+        );
+
+        // With BTS's own entry among them, that one is taken.
+        let mut other = ListedNetease {
+            songs: r#"{"code": 200, "result": {"songs": [
+                {"id": 1, "name": "봄날", "artists": [{"name": "벤"}],
+                 "album": {"name": "봄날"}, "duration": 275000},
+                {"id": 4, "name": "봄날", "artists": [{"name": "BTS"}],
+                 "album": {"name": "YOU NEVER WALK ALONE"}, "duration": 274200,
+                 "alias": ["Spring Day"]}
+            ]}}"#,
+            fetched: Vec::new(),
+        };
+        let results = lyrics_results_with(
+            &spring_day(),
+            |_| Ok(Vec::new()),
+            &mut other,
+            Duration::ZERO,
+        );
+        let pick = results.auto_pick.expect("picked");
+        assert_eq!(results.matches[pick].artist_name, "BTS");
+        assert_eq!(results.matches[pick].id, Some(4));
+    }
+
     #[test]
     fn lrclib_offline_but_the_other_site_answers() {
         let mut other = FakeNetease {
