@@ -1087,13 +1087,38 @@ fn write_lyrics_json(
     Ok(out)
 }
 
+/// Whether the lyric lines of a synced text are stamped in the order they are
+/// listed. A line stamped before the line above it (a typo in a hand-made LRC)
+/// would be sorted into another line's place: its words would be aligned
+/// there, and the line it lands after would be cut short. Lines with several
+/// stamps (a chorus listed once) and empty stamps are left out of the check.
+fn stamps_in_order(synced: &str) -> bool {
+    let mut previous = f64::NEG_INFINITY;
+    for line in synced.lines() {
+        let (stamps, content, _) = lrc::split_line(line);
+        let [stamp] = stamps[..] else {
+            continue;
+        };
+        if content.trim().is_empty() {
+            continue;
+        }
+        if stamp < previous {
+            return false;
+        }
+        previous = stamp;
+    }
+    true
+}
+
 /// Lyrics to register for a fetched result: its line timings become alignment
-/// windows only when the entry is as long as the file.
+/// windows only when the entry is as long as the file and its lines are
+/// stamped in order.
 fn lyrics_from_candidate(candidate: &LrclibCandidate, song_duration_secs: f64) -> LyricsFile {
     let timed = candidate
         .synced_lyrics
         .as_deref()
         .filter(|_| lyrics_search::windows_fit(candidate.duration_secs, song_duration_secs))
+        .filter(|text| stamps_in_order(text))
         .and_then(|text| lrc::parse_lrc(text).ok())
         .map(|parsed| {
             parsed
@@ -1290,6 +1315,38 @@ mod tests {
         assert_eq!(windows.len(), 3);
         assert!((windows[0].start - 10.0).abs() < 1e-6);
         assert!((windows[1].end - 19.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_line_stamped_out_of_order_sends_the_song_to_whole_song_alignment() {
+        // "[00:28.40]" typed as "[00:18.40]": sorted, "눈을 감으면" would be
+        // aligned in the intro, ahead of the line sung before it.
+        let synced = "[00:21.10]너의 이름을 부르면\n[00:24.90]너의 목소리가\n\
+                      [00:25.30]다시 들려와\n[00:28.40]눈을 감으면\n";
+        let plain = "너의 이름을 부르면\n너의 목소리가\n다시 들려와\n눈을 감으면";
+        let found = with_lines(candidate(233.0, plain, Some(synced))).expect("lyrics");
+        assert!(lyrics_from_candidate(&found, 234.0).windows.is_some());
+
+        let typo = synced.replace("[00:28.40]", "[00:18.40]");
+        let found = with_lines(candidate(233.0, plain, Some(&typo))).expect("lyrics");
+        let lyrics = lyrics_from_candidate(&found, 234.0);
+        assert!(lyrics.windows.is_none());
+        assert_eq!(lyrics.lines.last().map(String::as_str), Some("눈을 감으면"));
+    }
+
+    #[test]
+    fn a_chorus_listed_once_with_several_stamps_keeps_its_windows() {
+        let synced = "[00:10.00]첫 소절\n[00:40.00][01:30.00]사랑해 사랑해\n\
+                      [00:44.00][01:34.00]너만을 사랑해\n[00:50.00]둘째 소절\n";
+        let found = with_lines(candidate(233.0, "", Some(synced))).expect("lyrics");
+        let lyrics = lyrics_from_candidate(&found, 234.0);
+        let starts: Vec<f64> = lyrics
+            .windows
+            .unwrap_or_default()
+            .iter()
+            .map(|w| w.start)
+            .collect();
+        assert_eq!(starts, vec![10.0, 40.0, 44.0, 50.0, 90.0, 94.0]);
     }
 
     #[test]
