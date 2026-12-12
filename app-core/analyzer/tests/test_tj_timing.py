@@ -254,10 +254,12 @@ class TjVideoTest(unittest.TestCase):
         path = os.path.join(self.tmp, "nolyrics.mp4")
         import subprocess
 
+        # With a soundtrack, so it is the picture that gets it rejected.
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30",
+                        "-f", "lavfi", "-i", "sine=frequency=440",
                         "-t", "8", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", path],
                        check=True)
-        with _Quiet(), self.assertRaises(T.TjTimingError):
+        with _Quiet(), self.assertRaisesRegex(T.TjTimingError, "no lyric wipe"):
             T.time_lyrics(path, self.orig_path, self.fetched)
 
 
@@ -801,6 +803,45 @@ class HelperTest(unittest.TestCase):
         ln = T.TjLine(0, 0.0, 1.0, 0, 200, np.arange(0, 201.0), np.linspace(0, 1, 201))
         ln.words = [(95, 99), (104, 118)]  # a syllable gap and, nearby, the real space
         self.assertEqual(T._pick_gaps(ln, [0.5], 30.0), [(104, 118)])
+
+
+class OddVideoTest(unittest.TestCase):
+    """Videos that cannot be timed fail fast and say why."""
+
+    def test_locked_video_is_a_permission_error(self):
+        # ffmpeg's answer when another program (an antivirus scan) holds the file.
+        from types import SimpleNamespace
+        from unittest import mock
+
+        denied = SimpleNamespace(returncode=1, stdout="",
+                                 stderr="C:\\cache\\h_tj.mp4: Permission denied\n")
+        with mock.patch.object(T.subprocess, "run", return_value=denied):
+            with self.assertRaises(PermissionError):
+                T.probe_video("h_tj.mp4")
+        broken = SimpleNamespace(returncode=1, stdout="", stderr="h_tj.mp4: Invalid data found when processing input\n")
+        with mock.patch.object(T.subprocess, "run", return_value=broken):
+            with self.assertRaises(T.TjTimingError):
+                T.probe_video("h_tj.mp4")
+
+    @unittest.skipUnless(HAVE_FFMPEG, "needs ffmpeg")
+    def test_video_without_soundtrack_is_rejected_before_reading_the_picture(self):
+        import subprocess
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="tj_test_") as tmp:
+            silent = os.path.join(tmp, "silent.mp4")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30",
+                            "-t", "2", "-pix_fmt", "yuv420p", silent], check=True)
+            voiced = os.path.join(tmp, "voiced.mp4")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30",
+                            "-f", "lavfi", "-i", "sine=frequency=440", "-t", "2", "-pix_fmt", "yuv420p",
+                            "-shortest", voiced], check=True)
+            self.assertFalse(T.probe_video(silent).has_audio)
+            self.assertTrue(T.probe_video(voiced).has_audio)
+            with _Quiet(), mock.patch.object(T, "learn_palette") as learn, \
+                    self.assertRaisesRegex(T.TjTimingError, "soundtrack"):
+                T.time_lyrics(silent, voiced, ["하나 둘 셋"])
+            learn.assert_not_called()
 
 
 if __name__ == "__main__":

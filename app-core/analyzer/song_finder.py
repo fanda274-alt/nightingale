@@ -267,10 +267,22 @@ def move_into_place(src: Path, part: Path, dest: Path) -> None:
     곡으로 잡히지 않게 같은 폴더에 .part로 먼저 옮긴 뒤 이름만 바꿔요."""
     try:
         retry_locked(lambda: shutil.move(str(src), str(part)))
+        _flush_to_disk(part)
         retry_locked(lambda: os.replace(part, dest))
     except BaseException:
         part.unlink(missing_ok=True)
         raise
+
+
+def _flush_to_disk(path: Path) -> None:
+    """파일 내용을 디스크에 다 쓴 뒤에 이름을 바꾸게 합니다. 차 시동을 끄며 전원이 끊기면
+    이름만 바뀌고 내용은 덜 써진(0으로 채워진) 파일이 다 받은 파일처럼 남을 수 있어요.
+    잠깐 잠겨 있는 등 실패하면 그냥 넘어가요 (전처럼 옮기기만 해요)."""
+    try:
+        with open(path, "r+b") as f:
+            os.fsync(f.fileno())
+    except OSError:
+        pass
 
 
 def unique_path(folder: Path, stem: str, ext: str) -> Path:
