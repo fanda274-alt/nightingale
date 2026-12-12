@@ -206,12 +206,19 @@ fn sync_folder_playlists(source_id: &str, root: &Path) {
             warn!("Failed to read playlist {}", path.display());
             continue;
         };
-        let content = String::from_utf8_lossy(&bytes);
         let extension = path
             .extension()
             .and_then(|ext| ext.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
+        // `.m3u8` is UTF-8 by definition; `.m3u` and `.pls` from Windows
+        // players are saved in the system code page (CP949 on Korean
+        // Windows), and their Korean file names no longer matched a song.
+        let content = if extension == "m3u8" {
+            String::from_utf8_lossy(&bytes).into_owned()
+        } else {
+            usdx::decode_text(&bytes)
+        };
         let entries = if extension == "pls" {
             parse_pls_entries(&content)
         } else {

@@ -576,7 +576,7 @@ fn repair_legacy_korean(text: String, decode: impl Fn(&[u8]) -> Option<String>) 
 /// `bytes` decoded as CP949 when that is the system ANSI code page (Korean
 /// Windows); `None` elsewhere or when the bytes are not valid CP949.
 #[cfg(windows)]
-fn decode_korean_ansi(bytes: &[u8]) -> Option<String> {
+pub(crate) fn decode_korean_ansi(bytes: &[u8]) -> Option<String> {
     use windows_sys::Win32::Globalization::{GetACP, MB_ERR_INVALID_CHARS, MultiByteToWideChar};
 
     const KOREAN_CODE_PAGE: u32 = 949;
@@ -607,7 +607,7 @@ fn decode_korean_ansi(bytes: &[u8]) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn decode_korean_ansi(_bytes: &[u8]) -> Option<String> {
+pub(crate) fn decode_korean_ansi(_bytes: &[u8]) -> Option<String> {
     None
 }
 
