@@ -3,6 +3,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { openUrl } from '@/bridge/opener';
 import { useLyricsEditor } from '@/features/lyrics/hooks/use-lyrics-editor';
+import { lookupError, matchesTab } from '@/features/lyrics/lib/matches-tab';
 import { TIMING_CHOICES, type TimingChoice } from '@/features/lyrics/lib/timing-choice';
 import { useSaveLyricsMutation } from '@/features/lyrics/mutations/use-save-lyrics-mutation';
 import {
@@ -68,8 +69,6 @@ const navigationState = (input: NavigationStateInput) => ({
   audioNav: input.useProvidedTiming && !input.stemsSeparated && !input.saving,
 });
 
-const queryError = (error: unknown): Error | null => (error instanceof Error ? error : null);
-
 const editedSong = (mode: ReturnType<typeof useDialog>['mode']): Song | null =>
   isEditLyricsDialogMode(mode) ? mode.song : null;
 
@@ -91,16 +90,6 @@ const footerMessage = (input: FooterMessageInput): string | undefined => {
   }
 
   return hints.length > 0 ? hints.join(' ') : undefined;
-};
-
-const candidateMeta = (
-  candidates: readonly LrclibCandidate[],
-  isAnalyzed: boolean,
-  loading: boolean,
-) => {
-  const count = candidates.length;
-  const hasMatches = isAnalyzed ? count > 1 : count > 0;
-  return { count, showMatchesTab: hasMatches || loading };
 };
 
 type TimingMetaInput = {
@@ -338,10 +327,11 @@ export const EditLyricsDialog = () => {
   const candidatesQuery = useLrclibCandidates(fileHash);
   const candidates = candidatesQuery.data ?? [];
   const matchesLoading = candidatesQuery.isLoading;
-  const { count: candidateCount, showMatchesTab } = candidateMeta(
+  const { count: candidateCount, showMatchesTab } = matchesTab(
     candidates,
     isAnalyzed,
     matchesLoading,
+    candidatesQuery.isError,
   );
 
   const provideLrcMutation = useProvideLrcMutation();
@@ -671,7 +661,7 @@ export const EditLyricsDialog = () => {
             setCarouselIndex={setCarouselIndex}
             editorPane={editorPane}
             candidates={candidates}
-            matchesError={queryError(candidatesQuery.error)}
+            matchesError={lookupError(candidatesQuery.isError, candidatesQuery.error)}
             useThisSegment={layout.useThisSegment}
             onSelect={applyCandidate}
             onUseLrc={applyCandidateLrc}
