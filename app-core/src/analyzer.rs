@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
-use std::sync::{LazyLock, Mutex, MutexGuard, Once, PoisonError, TryLockError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Once, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -311,10 +311,56 @@ fn drain_lines<R: BufRead>(mut reader: R, mut sink: impl FnMut(&str)) {
     }
 }
 
-fn drain_lines_to_log<R: BufRead + Send + 'static>(reader: R, label: &'static str) {
+/// How many of the analyzer's last stderr lines a failed start reports.
+const STDERR_TAIL_LINES: usize = 20;
+/// Longest kept piece of one stderr line (a progress bar redrawn with `\r`
+/// for a whole step is one line).
+const STDERR_TAIL_LINE_CHARS: usize = 500;
+/// How long a failed start waits for the last stderr lines still in the pipe.
+const STDERR_TAIL_WAIT: Duration = Duration::from_secs(2);
+
+/// Logs the analyzer's stderr and keeps its last lines in `tail`, so a start
+/// that fails can say why: a Python that dies on import (a DLL that does not
+/// load, a package left half-installed) writes its traceback there and
+/// nowhere else, and the song only showed "exited before handshake".
+fn drain_stderr<R: BufRead + Send + 'static>(
+    reader: R,
+    tail: Arc<Mutex<VecDeque<String>>>,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        drain_lines(reader, |line| info!("[analyzer {label}] {line}"));
-    });
+        drain_lines(reader, |line| {
+            info!("[analyzer stderr] {line}");
+            let last_redraw = line.rsplit('\r').next().unwrap_or(line);
+            let kept: String = last_redraw.chars().take(STDERR_TAIL_LINE_CHARS).collect();
+            let mut tail = lock_unpoisoned(&tail);
+            if tail.len() >= STDERR_TAIL_LINES {
+                tail.pop_front();
+            }
+            tail.push_back(kept);
+        });
+    })
+}
+
+/// `error` with the analyzer's last stderr lines after it, the way the
+/// analyzer itself reports a failure (a readable line, a blank line, then the
+/// traceback). Waits a moment for `stderr` to end: the process has exited or
+/// was just killed, but its last lines may still be in the pipe.
+fn with_stderr_tail(
+    error: NightingaleError,
+    stderr: Option<&std::thread::JoinHandle<()>>,
+    tail: &Mutex<VecDeque<String>>,
+) -> NightingaleError {
+    let waited = Instant::now();
+    while stderr.is_some_and(|handle| !handle.is_finished()) && waited.elapsed() < STDERR_TAIL_WAIT
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let lines = lock_unpoisoned(tail);
+    if lines.is_empty() {
+        return error;
+    }
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    NightingaleError::Other(format!("{error}\n\n{}", lines.join("\n")))
 }
 
 fn read_ready_handshake<R: BufRead>(reader: &mut R) -> Result<ReadyHandshake, NightingaleError> {
@@ -477,9 +523,11 @@ fn spawn_server(should_stop: &dyn Fn() -> bool) -> Result<ServerProcess, Nightin
 
     // Drained from the start: native libraries can fill the stderr pipe while
     // the analyzer imports them, and a full pipe blocks it before it is ready.
-    if let Some(stderr) = child.stderr.take() {
-        drain_lines_to_log(BufReader::new(stderr), "stderr");
-    }
+    let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
+    let stderr_reader = child
+        .stderr
+        .take()
+        .map(|stderr| drain_stderr(BufReader::new(stderr), Arc::clone(&stderr_tail)));
     let stdout = match child.stdout.take() {
         Some(s) => s,
         None => {
@@ -496,7 +544,7 @@ fn spawn_server(should_stop: &dyn Fn() -> bool) -> Result<ServerProcess, Nightin
             Err(e) => {
                 warn!("[analyzer] Server start failed (pid={pid}): {e}");
                 kill_child(&mut child, &tree);
-                return Err(e);
+                return Err(with_stderr_tail(e, stderr_reader.as_ref(), &stderr_tail));
             }
         };
     if let Some(device) = handshake.device.as_deref() {
@@ -512,7 +560,7 @@ fn spawn_server(should_stop: &dyn Fn() -> bool) -> Result<ServerProcess, Nightin
         Ok(pair) => pair,
         Err(e) => {
             kill_child(&mut child, &tree);
-            return Err(e);
+            return Err(with_stderr_tail(e, stderr_reader.as_ref(), &stderr_tail));
         }
     };
 
@@ -2277,6 +2325,52 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], "first");
         assert_eq!(lines[2], "last");
+    }
+
+    #[test]
+    fn a_failed_start_says_why_from_the_last_stderr_lines() {
+        let mut input = String::from("Traceback (most recent call last):\n");
+        for frame in 0..30 {
+            input.push_str(&format!(
+                "  File \"frame{frame}.py\", line 1, in <module>\n"
+            ));
+        }
+        input.push_str(&format!("loading 10%\r{}\r100%\n", "가".repeat(2000)));
+        input.push_str("ImportError: DLL load failed while importing _multiarray_umath\n");
+        let tail = Arc::new(Mutex::new(VecDeque::new()));
+        let reader = drain_stderr(Cursor::new(input.into_bytes()), Arc::clone(&tail));
+
+        let error = with_stderr_tail(
+            NightingaleError::Other("Analyzer server exited before handshake".into()),
+            Some(&reader),
+            &tail,
+        )
+        .to_string();
+
+        let (summary, log) = error.split_once("\n\n").expect("a log after the summary");
+        assert_eq!(summary, "Analyzer server exited before handshake");
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), STDERR_TAIL_LINES);
+        assert_eq!(lines[STDERR_TAIL_LINES - 2], "100%");
+        assert_eq!(
+            lines[STDERR_TAIL_LINES - 1],
+            "ImportError: DLL load failed while importing _multiarray_umath"
+        );
+
+        let silent = Arc::new(Mutex::new(VecDeque::new()));
+        let quiet = with_stderr_tail(NightingaleError::Other("timed out".into()), None, &silent);
+        assert_eq!(quiet.to_string(), "timed out");
+    }
+
+    #[test]
+    fn a_long_stderr_line_is_kept_short_and_whole() {
+        let tail = Arc::new(Mutex::new(VecDeque::new()));
+        let line = format!("{}\n", "노래".repeat(1000));
+        let reader = drain_stderr(Cursor::new(line.into_bytes()), Arc::clone(&tail));
+        reader.join().expect("drained");
+        let kept = tail.lock().expect("tail")[0].clone();
+        assert_eq!(kept.chars().count(), STDERR_TAIL_LINE_CHARS);
+        assert!(kept.starts_with("노래"));
     }
 
     #[test]
