@@ -35,10 +35,19 @@ impl ProfileStore {
     }
 
     fn load_from(path: &Path) -> Self {
-        let Ok(bytes) = std::fs::read(path) else {
-            return Self::default();
+        Self::read_from(path).unwrap_or_else(|error| {
+            tracing::warn!("profiles.json could not be read ({error}); showing none");
+            Self::default()
+        })
+    }
+
+    /// The stored profiles; an error when the file is there but could not be
+    /// read, so that nothing is saved over it.
+    fn read_from(path: &Path) -> std::io::Result<Self> {
+        let Some(bytes) = crate::config::read_settings_file(path)? else {
+            return Ok(Self::default());
         };
-        match serde_json::from_slice(&bytes) {
+        Ok(match serde_json::from_slice(&bytes) {
             Ok(store) => store,
             Err(error) => {
                 // The next score or profile change saves over this file, which
@@ -54,7 +63,7 @@ impl ProfileStore {
                 }
                 Self::default()
             }
-        }
+        })
     }
 
     pub fn save(&self) {
@@ -81,7 +90,15 @@ impl ProfileStore {
         let _guard = PROFILES_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut fresh = Self::load_from(path);
+        let mut fresh = match Self::read_from(path) {
+            Ok(store) => store,
+            Err(error) => {
+                tracing::warn!(
+                    "profiles.json could not be read ({error}); the change was not saved"
+                );
+                return;
+            }
+        };
         if change(&mut fresh) {
             fresh.save_to(path);
         }
@@ -183,6 +200,32 @@ impl ProfileStore {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_store_that_cannot_be_read_is_not_saved_over() {
+        // A link to itself exists but never reads, as a file a virus scanner
+        // holds open does on Windows.
+        let dir = std::env::temp_dir().join(format!(
+            "nightingale-profiles-unreadable-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("profiles.json");
+        std::os::unix::fs::symlink("profiles.json", &path).unwrap();
+        let mut store = ProfileStore {
+            active: Some("mom".to_string()),
+            profiles: vec!["mom".to_string(), "dad".to_string()],
+            scores: Vec::new(),
+        };
+
+        store.update_at(&path, |store| store.apply_create_profile("kid".to_string()));
+
+        assert!(path.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(store.profiles, ["mom", "dad"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn concurrent_scores_are_all_kept() {

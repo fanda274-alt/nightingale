@@ -52,6 +52,8 @@ below.
 - The Whisper model and voice-activity detector are now released from the GPU as soon as transcription finishes, so forced alignment no longer runs out of memory and falls back to a slow CPU pass on mid-size GPUs.
 - Stem separation now actually uses the NVIDIA GPU on machines with an NVIDIA card, instead of silently falling back to CPU because two ONNX Runtime installs were clobbering each other.
 - `.nge` exports of songs that play over a music video or TJ karaoke video now include the video, so they play with it again after import.
+- The first-run setup can be driven with the arrow keys and Enter: the arrows move between the buttons on every step, and Enter on the welcome screen continues instead of quitting Nightingale.
+- Settings, singer profiles and scores are no longer reset when their file is briefly locked by a virus scanner or backup tool while Nightingale reads it; the file is read again, and if it still can't be read nothing is saved over it.
 
 ## [1.4.1] - 2026-11-09
 

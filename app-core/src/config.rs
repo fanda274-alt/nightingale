@@ -600,35 +600,40 @@ impl AppConfig {
     }
 
     pub fn load() -> Self {
-        let path = config_path();
+        Self::load_at(&config_path()).0
+    }
 
-        let loaded = if path.is_file() {
-            read_config_text(&path).and_then(|s| {
-                let has_library_source_key = serde_json::from_str::<serde_json::Value>(&s)
-                    .ok()
-                    .and_then(|value| {
-                        value.as_object().map(|obj| {
-                            obj.contains_key("library_source")
-                                || obj.contains_key("library_sources")
-                        })
-                    })
-                    .unwrap_or(false);
-
-                match serde_json::from_str::<Self>(&s) {
-                    Ok(config) => Some((config, has_library_source_key, false)),
-                    Err(error) => {
-                        keep_unreadable_config(&path, &s, &error);
-                        salvage_config(&s).map(|config| {
-                            let has_key = config.library_source.is_some()
-                                || !config.library_sources.is_empty();
-                            (config, has_key, true)
-                        })
-                    }
-                }
-            })
-        } else {
-            None
+    /// The config stored at `path`, and whether it may be saved over.
+    fn load_at(path: &Path) -> (Self, bool) {
+        let text = match read_config_text(path) {
+            Ok(text) => text,
+            Err(error) => {
+                tracing::warn!("config.json could not be read ({error}); not saving over it");
+                return (Self::default().with_defaults(), false);
+            }
         };
+        let loaded = text.and_then(|s| {
+            let has_library_source_key = serde_json::from_str::<serde_json::Value>(&s)
+                .ok()
+                .and_then(|value| {
+                    value.as_object().map(|obj| {
+                        obj.contains_key("library_source") || obj.contains_key("library_sources")
+                    })
+                })
+                .unwrap_or(false);
+
+            match serde_json::from_str::<Self>(&s) {
+                Ok(config) => Some((config, has_library_source_key, false)),
+                Err(error) => {
+                    keep_unreadable_config(path, &s, &error);
+                    salvage_config(&s).map(|config| {
+                        let has_key =
+                            config.library_source.is_some() || !config.library_sources.is_empty();
+                        (config, has_key, true)
+                    })
+                }
+            }
+        });
 
         let (mut config, mut should_save, allow_db_source_migration) = match loaded {
             Some((mut cfg, has_library_source_key, salvaged)) => {
@@ -673,10 +678,10 @@ impl AppConfig {
 
         if should_save {
             // Not `save`: `update` holds the lock while it loads.
-            config.write_to_disk();
+            config.write_to_disk_at(path);
         }
 
-        config
+        (config, true)
     }
 
     /// Writes the whole config. Use [`AppConfig::update`] to change a few
@@ -704,11 +709,31 @@ impl AppConfig {
     pub fn try_update<R, E>(
         change: impl FnOnce(&mut Self) -> Result<R, E>,
     ) -> Result<(Self, R), E> {
-        locked_update(&CONFIG_LOCK, Self::load, Self::write_to_disk, change)
+        Self::try_update_at(&config_path(), change)
+    }
+
+    fn try_update_at<R, E>(
+        path: &Path,
+        change: impl FnOnce(&mut Self) -> Result<R, E>,
+    ) -> Result<(Self, R), E> {
+        let ((config, _), result) = locked_update(
+            &CONFIG_LOCK,
+            || Self::load_at(path),
+            |(config, writable): &(Self, bool)| {
+                if *writable {
+                    config.write_to_disk_at(path);
+                }
+            },
+            |(config, _)| change(config),
+        )?;
+        Ok((config, result))
     }
 
     fn write_to_disk(&self) {
-        let path = config_path();
+        self.write_to_disk_at(&config_path());
+    }
+
+    fn write_to_disk_at(&self, path: &Path) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -729,7 +754,7 @@ impl AppConfig {
             .first()
             .map(|entry| entry.source.clone());
         if let Ok(json) = serde_json::to_string_pretty(&for_disk)
-            && let Err(error) = write_atomic(&path, json.as_bytes())
+            && let Err(error) = write_atomic(path, json.as_bytes())
         {
             tracing::warn!("failed writing config: {error}");
         }
@@ -978,15 +1003,39 @@ fn salvage_config(text: &str) -> Option<AppConfig> {
     serde_json::from_value(serde_json::Value::Object(kept)).ok()
 }
 
+const SETTINGS_READ_ATTEMPTS: u32 = 5;
+const SETTINGS_READ_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Reads a settings file; `Ok(None)` when there is none. Any other failure is
+/// tried again for half a second (a virus scanner or backup tool on Windows
+/// can hold the file for a moment) and then returned: a file that is there
+/// but could not be read must not be taken for a missing one and saved over.
+pub(crate) fn read_settings_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let mut attempt = 1;
+    loop {
+        match std::fs::read(path) {
+            Ok(bytes) => return Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if attempt >= SETTINGS_READ_ATTEMPTS => return Err(error),
+            Err(_) => {
+                attempt += 1;
+                std::thread::sleep(SETTINGS_READ_RETRY_DELAY);
+            }
+        }
+    }
+}
+
 /// Reads `config.json` as text. A file that is not UTF-8 (saved by hand in an
 /// editor's local code page, say with a Korean library path) used to read as
 /// missing, so defaults were saved over it with no copy kept; keep it aside
 /// like any other file that does not parse. The byte-order mark Notepad on
 /// Windows 10 1809 puts before UTF-8 is dropped: serde_json refuses it, so a
 /// hand-edited config was read as broken and saved over with the defaults.
-fn read_config_text(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    match String::from_utf8(bytes) {
+fn read_config_text(path: &Path) -> std::io::Result<Option<String>> {
+    let Some(bytes) = read_settings_file(path)? else {
+        return Ok(None);
+    };
+    Ok(match String::from_utf8(bytes) {
         Ok(text) => Some(match text.strip_prefix('\u{feff}') {
             Some(rest) => rest.to_string(),
             None => text,
@@ -999,7 +1048,7 @@ fn read_config_text(path: &Path) -> Option<String> {
             }
             None
         }
-    }
+    })
 }
 
 fn locked_update<T, R, E>(
@@ -1063,14 +1112,57 @@ mod write_atomic_tests {
         let local = b"{\"last_folder\":\"D:/\xb3\xeb\xb7\xa1\"}".to_vec();
         std::fs::write(&path, &local).unwrap();
 
-        assert_eq!(read_config_text(&path), None);
+        assert_eq!(read_config_text(&path).unwrap(), None);
         assert_eq!(
             std::fs::read(dir.join("config.json.unreadable")).unwrap(),
             local
         );
 
         std::fs::write(&path, "{\"a\":\"노래\"}").unwrap();
-        assert_eq!(read_config_text(&path).unwrap(), "{\"a\":\"노래\"}");
+        assert_eq!(
+            read_config_text(&path).unwrap().unwrap(),
+            "{\"a\":\"노래\"}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_not_taken_for_a_missing_one() {
+        let dir = std::env::temp_dir().join(format!("nightingale-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert!(
+            super::read_settings_file(&dir.join("none.json"))
+                .unwrap()
+                .is_none()
+        );
+        let looped = dir.join("looped.json");
+        std::os::unix::fs::symlink("looped.json", &looped).unwrap();
+        assert!(super::read_settings_file(&looped).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_that_cannot_be_read_is_not_saved_over() {
+        // A link to itself is there but never reads, as a file a virus
+        // scanner holds open does on Windows.
+        let dir =
+            std::env::temp_dir().join(format!("nightingale-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::os::unix::fs::symlink("config.json", &path).unwrap();
+
+        let (_, ()) = super::AppConfig::try_update_at(&path, |config| {
+            config.tj_timing = Some(false);
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .unwrap();
+
+        assert!(path.symlink_metadata().unwrap().file_type().is_symlink());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1085,7 +1177,7 @@ mod write_atomic_tests {
         let path = dir.join("config.json");
         std::fs::write(&path, "\u{feff}{\"last_folder\":\"D:/노래\"}").unwrap();
 
-        let text = read_config_text(&path).unwrap();
+        let text = read_config_text(&path).unwrap().unwrap();
         let config: super::AppConfig = serde_json::from_str(&text).unwrap();
         assert_eq!(
             config.last_folder,

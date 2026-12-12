@@ -50,8 +50,8 @@ impl SongFinderStore {
     /// Reads the store; a missing or unreadable file gives an empty store.
     /// Jobs that were mid-flight when the app closed go back to pending.
     pub(crate) fn load_from(path: &Path) -> Self {
-        let mut store = match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
+        let mut store = match crate::config::read_settings_file(path) {
+            Ok(Some(bytes)) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
                 warn!(
                     "[song-finder] ignoring unreadable {}: {error}",
                     path.display()
@@ -63,7 +63,11 @@ impl SongFinderStore {
                 }
                 Self::default()
             }),
-            Err(_) => Self::default(),
+            Ok(None) => Self::default(),
+            Err(error) => {
+                warn!("[song-finder] could not read {}: {error}", path.display());
+                Self::default()
+            }
         };
         store.reset_interrupted();
         if !store.settings.video_default_applied {
