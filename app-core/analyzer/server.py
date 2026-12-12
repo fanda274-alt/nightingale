@@ -45,7 +45,7 @@ resources.configure_thread_env()
 
 from gpu import end_of_song_cleanup, hard_free_gpu, log_vram, reset_peak_stats, vram_snapshot
 from whisper_compat import detect_device, is_oom, progress as set_progress, set_align_backend, set_progress_sink
-from audio import set_vocal_threshold_pct, sweep_stale_temp_dirs
+from audio import NotEnoughDiskSpace, is_disk_full_error, set_vocal_threshold_pct, sweep_stale_temp_dirs
 from pipeline import run_pipeline
 
 
@@ -150,6 +150,16 @@ NETWORK_ERROR_MESSAGE = (
 internet, e.g. in a car): the bare traceback ends in an English library error
 such as ``LocalEntryNotFoundError`` that does not say what to do."""
 
+DISK_FULL_MESSAGE = (
+    "The drive ran out of free space while analyzing this song. "
+    "Free up space on the drive, then analyze the song again. / "
+    "디스크 공간이 부족해 이 곡을 분석하지 못했어요. "
+    "드라이브의 공간을 비운 뒤 다시 분석해 주세요."
+)
+"""Lead line for a write that failed on a full drive (cache drive, USB music
+drive or the temp folder): the bare traceback ends in ``[Errno 28]`` or an
+ffmpeg error that does not say what to do."""
+
 # Class names (anywhere in the exception's MRO) of the errors that
 # huggingface_hub, requests/urllib3, urllib and sockets raise when the network
 # is down or too slow. Names, so no library has to be imported to check.
@@ -193,6 +203,10 @@ def _error_payload(err, device, trace):
         # The app shows this text as the failure reason; lead with a
         # readable line instead of a traceback.
         msg = str(err) + "\n\n" + msg
+    elif kind == "generic" and isinstance(err, NotEnoughDiskSpace):
+        msg = str(err) + "\n\n" + msg
+    elif kind == "generic" and is_disk_full_error(err):
+        msg = DISK_FULL_MESSAGE + "\n\n" + msg
     elif kind == "generic" and is_network_error(err):
         msg = NETWORK_ERROR_MESSAGE + "\n\n" + msg
     return {"type": "error", "kind": kind, "msg": msg}

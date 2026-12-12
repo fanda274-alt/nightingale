@@ -627,7 +627,7 @@ fn download_and_install(
 /// freshly written `.exe` or archive and holds it meanwhile, so the rename
 /// failed with "being used by another process" and setup threw away a good
 /// download and fetched it again.
-fn rename_waiting_for_scan(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_waiting_for_scan(from: &Path, to: &Path) -> std::io::Result<()> {
     const ATTEMPTS: u32 = 10;
     let mut attempt = 1;
     loop {

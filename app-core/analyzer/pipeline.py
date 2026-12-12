@@ -6,7 +6,7 @@ import os
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-from audio import run_ffmpeg_atomic, write_json_atomic
+from audio import check_stem_space, run_ffmpeg_atomic, write_json_atomic
 from gpu import hard_free_gpu, log_vram
 from whisper_compat import progress
 from key_detect import detect_key_or_none
@@ -130,6 +130,9 @@ def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key
             convert_stems_to_mp3(legacy_v, final_vocals, legacy_i, final_instrumental)
             return final_vocals
 
+    # Fail now, with a readable message, rather than after minutes of
+    # separation on a drive that cannot hold the stems.
+    check_stem_space(audio_path, tempfile.gettempdir(), output_dir)
     # ignore_cleanup_errors: on Windows an antivirus scan can still hold a
     # just-written stem; failing the finished analysis over that is wrong.
     with tempfile.TemporaryDirectory(prefix="nightingale_", ignore_cleanup_errors=True) as work_dir:
