@@ -280,7 +280,7 @@ pub(crate) fn decode_text(bytes: &[u8]) -> String {
 /// CP-1252 turned into text with a NUL after every letter. `decode_ansi`
 /// decodes in the system code page (`None` when it is not Korean); its result
 /// is used only when it holds Hangul, so a European CP-1252 file stays as is.
-fn decode_text_with(bytes: &[u8], decode_ansi: impl Fn(&[u8]) -> Option<String>) -> String {
+pub(crate) fn decode_text_with(bytes: &[u8], decode_ansi: impl Fn(&[u8]) -> Option<String>) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         return decode_utf16(rest, u16::from_le_bytes);
     }
