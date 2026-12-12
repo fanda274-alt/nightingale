@@ -1,5 +1,6 @@
 """Audio analysis utilities: vocal region detection, silence splitting, normalization."""
 
+import errno
 import json
 import math
 import os
@@ -104,6 +105,106 @@ def run_ffmpeg_atomic(args, dest, what, fmt) -> None:
     except BaseException:
         _remove_quietly(part)
         raise
+
+
+STEM_WAV_BYTES_PER_SEC = 44100 * 2 * 2
+"""Stem separation's WAVs (decoded input, vocals, instrumental): 44.1 kHz stereo 16-bit."""
+STEM_MP3_BYTES_PER_SEC = 40_000
+"""An upper bound for the MP3 stems (320 kbps; ``-q:a 2`` writes about 190)."""
+STEM_SPACE_MARGIN = 64 * 1024 * 1024
+ASSUMED_SONG_SECS = 300.0
+"""Song length to plan for when ffmpeg cannot tell it."""
+_DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)")
+
+
+class NotEnoughDiskSpace(OSError):
+    """Too little free space to start a step; the message is for the user."""
+
+    def __init__(self, message):
+        super().__init__(errno.ENOSPC, message)
+
+    def __str__(self):
+        return self.strerror
+
+
+def audio_duration_secs(path):
+    """Length of ``path`` in seconds from ffmpeg's header dump, or ``None``."""
+    try:
+        proc = subprocess.run(
+            [os.environ.get("FFMPEG_PATH", "ffmpeg"), "-hide_banner", "-nostdin", "-i", path],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = _DURATION_RE.search(proc.stderr or "")
+    if not m:
+        return None
+    secs = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    return secs if secs > 0 else None
+
+
+def _same_volume(a, b) -> bool:
+    try:
+        return os.stat(a).st_dev == os.stat(b).st_dev
+    except OSError:
+        return False
+
+
+def check_stem_space(audio_path, temp_dir, output_dir, duration=None, disk_usage=None):
+    """Raise :class:`NotEnoughDiskSpace` when stem separation cannot fit.
+
+    Separation decodes the song and writes both stems as WAV in ``temp_dir``,
+    then encodes them as MP3 into ``output_dir``. On a nearly full drive it
+    failed only after many minutes of CPU work, with a bare traceback. A
+    drive whose free space cannot be read is not checked.
+    """
+    disk_usage = disk_usage or shutil.disk_usage
+    secs = duration or audio_duration_secs(audio_path) or ASSUMED_SONG_SECS
+    need_temp = int(3 * secs * STEM_WAV_BYTES_PER_SEC) + STEM_SPACE_MARGIN
+    need_out = int(2 * secs * STEM_MP3_BYTES_PER_SEC) + STEM_SPACE_MARGIN // 4
+    if _same_volume(temp_dir, output_dir):
+        needs = [(output_dir, need_temp + need_out)]
+    else:
+        needs = [(temp_dir, need_temp), (output_dir, need_out)]
+    for where, need in needs:
+        try:
+            free = disk_usage(where).free
+        except OSError:
+            continue
+        if free >= need:
+            continue
+        drive = os.path.splitdrive(os.path.abspath(where))[0] or where
+        need_mb, free_mb = -(-need // 2**20), free // 2**20
+        raise NotEnoughDiskSpace(
+            f"Not enough free disk space to separate this song: about {need_mb} MB is needed "
+            f"on {drive}, but only {free_mb} MB is free. Free up space and analyze it again. / "
+            f"디스크 공간이 부족해 이 곡의 음원을 분리하지 못했어요: {drive}에 약 {need_mb} MB가 "
+            f"필요한데 {free_mb} MB만 남아 있어요. 공간을 비운 뒤 다시 분석해 주세요."
+        )
+
+
+_DISK_FULL_WINERRORS = frozenset({39, 112})  # ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL
+_DISK_FULL_PATTERNS = (
+    "no space left on device",  # ENOSPC, ffmpeg's av_strerror
+    "not enough space on the disk",  # Windows' text for ERROR_DISK_FULL
+    "디스크 공간이 부족",  # the same on Korean Windows
+    "disk full",
+)
+
+
+def is_disk_full_error(err) -> bool:
+    """Whether ``err`` (or an exception it was raised from) is a full drive."""
+    seen = set()
+    while err is not None and id(err) not in seen:
+        seen.add(id(err))
+        if isinstance(err, OSError) and (
+            err.errno == errno.ENOSPC or getattr(err, "winerror", None) in _DISK_FULL_WINERRORS
+        ):
+            return True
+        if any(p in str(err).lower() for p in _DISK_FULL_PATTERNS):
+            return True
+        err = err.__cause__ or err.__context__
+    return False
 
 
 ANALYZER_TEMP_PREFIXES = ("nightingale_", "nightingale_parakeet_")

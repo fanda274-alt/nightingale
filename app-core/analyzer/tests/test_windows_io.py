@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
 from unittest import mock
 
@@ -306,6 +307,76 @@ class EnsureWavTest(unittest.TestCase):
             self.assertNotEqual(out, src)
             with wave.open(out) as w:
                 self.assertEqual((w.getnchannels(), w.getframerate()), (2, 44100))
+
+
+class DiskSpaceTest(unittest.TestCase):
+    MB = 1024 * 1024
+
+    def _usage(self, free_by_dir):
+        def usage(path):
+            return types.SimpleNamespace(free=free_by_dir[path])
+        return usage
+
+    def test_length_comes_from_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "노래 3초.mp3")
+            subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=3", src], check=True)
+            self.assertAlmostEqual(audio.audio_duration_secs(src), 3.0, delta=0.2)
+            self.assertIsNone(audio.audio_duration_secs(os.path.join(tmp, "없는 파일.mp3")))
+
+    def test_nearly_full_drive_is_refused_with_a_readable_message(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as out:
+            # A 4-minute song needs about 190 MB for its WAVs.
+            usage = self._usage({tmp: 120 * self.MB, out: 10_000 * self.MB})
+            with mock.patch.object(audio, "_same_volume", return_value=False):
+                with self.assertRaises(audio.NotEnoughDiskSpace) as ctx:
+                    audio.check_stem_space("song.mp3", tmp, out, duration=240, disk_usage=usage)
+                message = str(ctx.exception)
+                self.assertEqual(len(message.split(" / ")), 2)
+                self.assertIn("120 MB", message)
+                self.assertTrue(audio.is_disk_full_error(ctx.exception))
+
+                # Enough room on both drives: nothing is raised.
+                roomy = self._usage({tmp: 400 * self.MB, out: 50 * self.MB})
+                audio.check_stem_space("song.mp3", tmp, out, duration=240, disk_usage=roomy)
+                # The MP3s alone do not fit on the cache drive.
+                full_cache = self._usage({tmp: 400 * self.MB, out: 5 * self.MB})
+                with self.assertRaises(audio.NotEnoughDiskSpace):
+                    audio.check_stem_space("song.mp3", tmp, out, duration=240, disk_usage=full_cache)
+
+    def test_unreadable_free_space_is_not_a_refusal(self):
+        def usage(path):
+            raise PermissionError(5, "Access is denied")
+        audio.check_stem_space("song.mp3", "T:/", "U:/", duration=240, disk_usage=usage)
+
+    def test_separation_does_not_start_on_a_full_drive(self):
+        with tempfile.TemporaryDirectory() as out:
+            separate = mock.Mock(side_effect=AssertionError("separation started"))
+            full = types.SimpleNamespace(free=1 * self.MB)
+            with mock.patch.object(pipeline, "separate_stems_uvr", separate), \
+                    mock.patch.object(pipeline, "separate_stems", separate), \
+                    mock.patch.object(audio.shutil, "disk_usage", return_value=full):
+                with self.assertRaises(audio.NotEnoughDiskSpace):
+                    pipeline.separate_and_cache(os.path.join(out, "없는 곡.mp3"), out, "h",
+                                                "karaoke", "cpu", "C", 1.0)
+            separate.assert_not_called()
+            self.assertEqual(os.listdir(out), [])
+
+    def test_disk_full_errors_are_recognized(self):
+        self.assertTrue(audio.is_disk_full_error(OSError(28, "No space left on device")))
+        ffmpeg = RuntimeError("MP3 conversion failed (ffmpeg exit 1):\nav_interleaved_write_frame(): "
+                              "No space left on device")
+        self.assertTrue(audio.is_disk_full_error(ffmpeg))
+        winerr = OSError(28, "디스크 공간이 부족합니다")
+        try:
+            try:
+                raise winerr
+            except OSError as inner:
+                raise RuntimeError("stem write failed") from inner
+        except RuntimeError as outer:
+            self.assertTrue(audio.is_disk_full_error(outer))
+        self.assertFalse(audio.is_disk_full_error(PermissionError(13, "Access is denied")))
+        self.assertFalse(audio.is_disk_full_error(MemoryError()))
 
 
 def _load_server():

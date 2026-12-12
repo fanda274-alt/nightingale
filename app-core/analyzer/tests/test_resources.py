@@ -563,6 +563,27 @@ class ServerRetryTest(unittest.TestCase):
         self.assertEqual(payload(ValueError("bad lyrics"))["msg"], "Traceback ...\nboom")
         self.assertEqual(payload(FileNotFoundError("song.mp3"))["msg"], "Traceback ...\nboom")
 
+    def test_full_drive_gets_a_readable_line(self):
+        import audio
+
+        def payload(err):
+            return self.server._error_payload(err, "cpu", "Traceback ...\nboom")
+
+        for err in (OSError(28, "No space left on device"),
+                    RuntimeError("MP3 conversion failed (ffmpeg exit 1):\nNo space left on device")):
+            sent = payload(err)
+            self.assertEqual(sent["kind"], "generic")
+            self.assertTrue(sent["msg"].startswith(self.server.DISK_FULL_MESSAGE), err)
+            self.assertIn("boom", sent["msg"])
+            first = sent["msg"].split("\n\n")[0]
+            self.assertEqual(len(first.split(" / ")), 2)
+        # The check before separation already says how much space is missing.
+        early = audio.NotEnoughDiskSpace("Not enough free disk space ... / 디스크 공간이 부족해 ...")
+        sent = payload(early)
+        self.assertEqual(sent["kind"], "generic")
+        self.assertTrue(sent["msg"].startswith("Not enough free disk space ... / "))
+        self.assertEqual(payload(PermissionError(13, "Access is denied"))["msg"], "Traceback ...\nboom")
+
     def test_other_errors_are_not_retried(self):
         calls = []
 
