@@ -6,8 +6,8 @@ use tracing::{info, warn};
 use ts_rs::TS;
 
 use crate::analyzer::{
-    enqueue_one, is_usdx_song, mark_stems_only, prepare_no_stems, update_song_analyzed,
-    when_not_analyzing,
+    enqueue_one, is_usdx_song, mark_stems_only, prepare_no_stems, try_when_not_analyzing,
+    update_song_analyzed, when_not_analyzing,
 };
 use crate::cache::CacheDir;
 use crate::library_db;
@@ -897,6 +897,20 @@ pub fn provide_lrc(file_hash: &str, lrc_text: &str, separate_stems: bool) -> Res
 
     let parsed = lrc::parse_lrc(lrc_text)?;
 
+    // The song may have started its analysis while the lyrics were typed (the
+    // dialog was opened before the queue reached it): that analysis would
+    // write its own timing over the provided one when it ends, and the
+    // stems-only mark would be left for a later, unrelated analysis.
+    try_when_not_analyzing(file_hash, move |file_hash| {
+        write_provided_lrc(file_hash, &parsed, separate_stems)
+    })
+}
+
+fn write_provided_lrc(
+    file_hash: &str,
+    parsed: &ParsedLrc,
+    separate_stems: bool,
+) -> Result<(), String> {
     let Some(song) = library_db::load_song_by_hash(file_hash).ok().flatten() else {
         return Err("Song not found".to_string());
     };
@@ -908,7 +922,7 @@ pub fn provide_lrc(file_hash: &str, lrc_text: &str, separate_stems: bool) -> Res
     let language = song.language.clone();
 
     if separate_stems {
-        let value = build_lrc_transcript(&parsed, language.as_deref(), None, 1.0, false);
+        let value = build_lrc_transcript(parsed, language.as_deref(), None, 1.0, false);
         write_transcript_json(&cache, file_hash, &value)
             .map_err(|e| format!("Failed to write transcript: {e}"))?;
         // Stays not-analyzed until stem separation finishes.
@@ -916,7 +930,7 @@ pub fn provide_lrc(file_hash: &str, lrc_text: &str, separate_stems: bool) -> Res
         mark_stems_only(file_hash);
         enqueue_one(file_hash);
     } else {
-        let value = build_lrc_transcript(&parsed, language.as_deref(), None, 1.0, true);
+        let value = build_lrc_transcript(parsed, language.as_deref(), None, 1.0, true);
         write_transcript_json(&cache, file_hash, &value)
             .map_err(|e| format!("Failed to write transcript: {e}"))?;
         // Playing over the original mix needs no separation. Prepare everything
