@@ -32,3 +32,29 @@ void test('split chunks keep their word timings', () => {
   assert.equal(second.start, 5);
   assert.equal(second.text, 'w5 w6 w7 w8');
 });
+
+// Korean lyrics pasted with no line breaks: one line runs through an
+// instrumental break that the even 6 + 5 chunks would straddle.
+const timed = (text: string, from: number): Word[] =>
+  text.split(' ').map((word, i) => ({ word, start: from + i * 0.6, end: from + i * 0.6 + 0.5 }));
+
+void test('an over-long line is cut at a pause long enough for a countdown', () => {
+  const before = timed('어쩜 이렇게 하늘은 파란 건지', 10);
+  const after = timed('오늘따라 왜 바람은 또 완벽한지 그냥 좋아', 25);
+  const words = [...before, ...after];
+  const segments = splitLongSegments([
+    { text: words.map((w) => w.word).join(' '), start: 10, end: after[6].end, words },
+  ]);
+  assert.deepEqual(
+    segments.map((segment) => segment.text),
+    ['어쩜 이렇게 하늘은 파란 건지', '오늘따라 왜 바람은 또 완벽한지 그냥 좋아'],
+  );
+  assert.equal(segments[0].end, before[4].end);
+  assert.equal(segments[1].start, 25);
+});
+
+void test('a short line keeps a pause inside it', () => {
+  const words = [...timed('사랑해 너를', 0), ...timed('정말로', 10)];
+  const seg: Segment = { text: '사랑해 너를 정말로', start: 0, end: 10.5, words };
+  assert.deepEqual(splitLongSegments([seg]), [seg]);
+});
