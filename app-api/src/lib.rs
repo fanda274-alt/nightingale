@@ -509,12 +509,27 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
             #[derive(Deserialize)]
             struct Args {
                 id: String,
+                /// Starting the entry: answers `null` when it is already gone
+                /// (another start took it), so the song is not started twice.
+                #[serde(default)]
+                claim: bool,
             }
             let args: Args = deserialize(payload)?;
-            let entries = state
-                .playback_queue
-                .remove(&args.id)
-                .map_err(ApiError::internal)?;
+            let entries = if args.claim {
+                let taken = state
+                    .playback_queue
+                    .take(&args.id)
+                    .map_err(ApiError::internal)?;
+                let Some(entries) = taken else {
+                    return Ok(Value::Null);
+                };
+                entries
+            } else {
+                state
+                    .playback_queue
+                    .remove(&args.id)
+                    .map_err(ApiError::internal)?
+            };
             events.emit("playback-queue-changed", &entries);
             Ok(serde_json::to_value(entries).map_err(serde_err)?)
         }
@@ -1450,6 +1465,36 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].0, "playback-status-changed");
         assert_eq!(events[0].1["active"], Value::Bool(false));
+    }
+
+    #[test]
+    fn a_queue_entry_already_started_is_not_started_again() {
+        let runtime = Arc::new(RecordingRuntime::default());
+        let state = CommandState::new(runtime.clone());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+
+        // The phone's start took the entry while the host prepared it too.
+        let claimed = rt
+            .block_on(super::dispatch(
+                state.clone(),
+                "remove_playback_queue_entry",
+                serde_json::json!({ "id": "7", "claim": true }),
+            ))
+            .ok();
+        assert_eq!(claimed, Some(Value::Null));
+        assert!(runtime.0.lock().expect("events").is_empty());
+
+        // A plain removal still answers the queue, as the phone expects.
+        let removed = rt
+            .block_on(super::dispatch(
+                state,
+                "remove_playback_queue_entry",
+                serde_json::json!({ "id": "7" }),
+            ))
+            .ok();
+        assert_eq!(removed, Some(Value::Array(Vec::new())));
     }
 
     #[test]

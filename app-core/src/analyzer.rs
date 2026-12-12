@@ -682,6 +682,24 @@ pub(crate) fn when_not_analyzing(file_hash: &str, request: impl FnOnce(&str) + S
     }
 }
 
+/// [`when_not_analyzing`] for a request that can fail: its error is returned
+/// when it runs now, and logged when it runs after the analysis.
+pub(crate) fn try_when_not_analyzing(
+    file_hash: &str,
+    request: impl FnOnce(&str) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    let outcome = std::sync::Arc::new(Mutex::new(Ok(())));
+    let slot = std::sync::Arc::clone(&outcome);
+    when_not_analyzing(file_hash, move |file_hash| {
+        let result = request(file_hash);
+        if let Err(error) = &result {
+            warn!("[analyzer] A request for {file_hash} failed: {error}");
+        }
+        *lock_unpoisoned(&slot) = result;
+    });
+    std::mem::replace(&mut *lock_unpoisoned(&outcome), Ok(()))
+}
+
 static FORCE_TRANSCRIBE: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
@@ -827,12 +845,19 @@ fn enqueue_hashes(mut hashes: Vec<String>, skip_persisted: bool) -> usize {
         {
             continue;
         }
-        if state.active_hash.as_deref() != Some(&file_hash)
-            && !state.queue.iter().any(|hash| hash == &file_hash)
-        {
+        if !state.is_active(&file_hash) && !state.queue.iter().any(|hash| hash == &file_hash) {
             state.queue.push_back(file_hash.clone());
             newly_queued.push(file_hash);
         }
+    }
+
+    // Written before the lock goes, so before the worker can take the songs:
+    // a running worker that reached one first (a song gone, or its server
+    // offline, fails within milliseconds) had its "failed" or "analyzing" row
+    // overwritten by this "queued" one, which then stayed for good and made
+    // every later "analyze all" skip the song as already queued.
+    for hash in &newly_queued {
+        let _ = library_db::analysis_queue_upsert_row(hash, "queued", None, None);
     }
 
     let should_start = !state.worker_running && !state.queue.is_empty();
@@ -840,10 +865,6 @@ fn enqueue_hashes(mut hashes: Vec<String>, skip_persisted: bool) -> usize {
         state.worker_running = true;
     }
     drop(state);
-
-    for hash in &newly_queued {
-        let _ = library_db::analysis_queue_upsert_row(hash, "queued", None, None);
-    }
 
     if should_start {
         spawn_worker();
@@ -2223,6 +2244,36 @@ mod tests {
         assert!(state.hold_for_active("local", request("again")).is_none());
         let (hash, waiting) = state.finish_active().expect("a job was running");
         assert_eq!((hash.as_str(), waiting.len()), ("local", 1));
+    }
+
+    #[test]
+    fn lrc_provided_while_the_song_is_analyzed_waits_for_the_analysis() {
+        let hash = "lrc-provided-while-analyzing";
+        let mut state = lock_unpoisoned(&ANALYZER);
+        assert!(state.active_hash.is_none(), "no worker runs in the tests");
+        state.active_hash = Some(hash.to_string());
+        drop(state);
+
+        // Written now, the transcript and its stems-only mark were overwritten
+        // and left over by the running analysis; the song is not even in the
+        // test library, so running now fails with "Song not found".
+        let provided =
+            crate::lyrics::provide_lrc(hash, "[00:01.00]첫 줄\n[00:03.00]둘째 줄\n", true);
+        let failing = try_when_not_analyzing("another-song", |_| Err("disk full".to_string()));
+
+        let mut state = lock_unpoisoned(&ANALYZER);
+        let waiting = state.waiting.len();
+        state.waiting.clear();
+        state.active_hash = None;
+        drop(state);
+        assert_eq!(provided, Ok(()));
+        assert_eq!(waiting, 1, "the lyrics go in once the analysis is over");
+        assert!(!lock_unpoisoned(&STEMS_ONLY).contains(hash));
+        assert_eq!(
+            failing,
+            Err("disk full".to_string()),
+            "run now, the error is shown"
+        );
     }
 
     #[test]

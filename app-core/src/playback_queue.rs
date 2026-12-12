@@ -101,6 +101,24 @@ impl PlaybackQueue {
         Ok(entries.iter().cloned().collect())
     }
 
+    /// Removes the entry to start it, once: `None` when it is no longer in
+    /// the queue because another start (the phone, the host, the end of the
+    /// last song) took it while its song was being prepared, or it was
+    /// removed meanwhile.
+    pub fn take(&self, id: &str) -> Result<Option<Vec<PlaybackQueueEntry>>, String> {
+        let mut entries = self
+            .entries
+            .lock()
+            .map_err(|_| "playback queue lock poisoned".to_string())?;
+
+        let Some(index) = entries.iter().position(|entry| entry.id == id) else {
+            return Ok(None);
+        };
+        entries.remove(index);
+
+        Ok(Some(entries.iter().cloned().collect()))
+    }
+
     pub fn clear(&self) -> Result<Vec<PlaybackQueueEntry>, String> {
         let mut entries = self
             .entries
@@ -110,5 +128,49 @@ impl PlaybackQueue {
         entries.clear();
 
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str) -> PlaybackQueueEntry {
+        PlaybackQueueEntry {
+            id: id.to_string(),
+            song: serde_json::from_value(serde_json::json!({
+                "path": "/music/a.mp3",
+                "file_hash": id,
+                "title": "a",
+                "artist": "b",
+                "album": "",
+                "duration_secs": 200.0,
+                "album_art_path": null,
+                "is_analyzed": true,
+                "language": null,
+                "is_video": false,
+            }))
+            .expect("song"),
+            tempo: 1.0,
+            key_offset: 0,
+        }
+    }
+
+    #[test]
+    fn an_entry_started_twice_at_once_is_taken_once() {
+        let queue = PlaybackQueue::default();
+        if let Ok(mut entries) = queue.entries.lock() {
+            entries.extend([entry("0"), entry("1")]);
+        }
+
+        // The phone and the host both asked for the next song.
+        let first = queue.take("0").expect("lock");
+        let second = queue.take("0").expect("lock");
+        assert_eq!(
+            first.map(|entries| entries.into_iter().map(|e| e.id).collect::<Vec<_>>()),
+            Some(vec!["1".to_string()])
+        );
+        assert!(second.is_none(), "the second start finds it gone");
+        assert_eq!(queue.entries().expect("lock").len(), 1);
     }
 }
