@@ -310,10 +310,23 @@ struct Gathered {
     seen: HashSet<String>,
     scored: Vec<(i64, bool, LrclibCandidate)>,
     others: Vec<LrclibCandidate>,
+    /// While LRCLIB is searched by the other site's names: the song as
+    /// tagged and its artists' names. A result not by one of them is matched
+    /// against the song as tagged only, since another singer's song of the
+    /// same English or translated name ("Good Day") is not this song.
+    by_other_names: Option<(SongQuery, Vec<String>)>,
 }
 
 impl Gathered {
     fn add(&mut self, query: &SongQuery, candidate: LrclibCandidate) {
+        let query = match &self.by_other_names {
+            Some((tagged, artists))
+                if !lyrics_search::artist_named(artists, &candidate.artist_name) =>
+            {
+                tagged
+            }
+            _ => query,
+        };
         let key = candidate.id.map_or_else(
             || {
                 format!(
@@ -551,6 +564,7 @@ fn lyrics_results_with(
         seen: HashSet::new(),
         scored: Vec::new(),
         others: Vec::new(),
+        by_other_names: None,
     };
     // One passing network error is sent again once per lookup; a song whose
     // lookup failed is transcribed for good, so one Wi-Fi drop should not
@@ -578,6 +592,13 @@ fn lyrics_results_with(
             let mut wider = query.clone();
             wider.add_names(&findings.titles, &findings.artists);
             let plan = lyrics_search::alias_plan(&query, &findings.titles, &findings.artists);
+            let artists: Vec<String> = findings
+                .artists
+                .iter()
+                .flat_map(|a| lyrics_search::artist_variants(a))
+                .chain(query.artists.iter().cloned())
+                .collect();
+            gathered.by_other_names = Some((query.clone(), artists));
             info!(
                 "[lrclib] Searching again by the other names {:?} / {:?}",
                 findings.titles, findings.artists
@@ -1579,6 +1600,37 @@ mod other_source_tests {
         assert_eq!(results.matches[pick].track_name, "Good Day");
         assert_eq!(results.matches[pick].source, "LRCLIB");
         assert!(!results.failed);
+    }
+
+    #[test]
+    fn another_singers_song_under_the_english_name_is_not_taken() {
+        // NetEase knows the song but has no lyrics for it; LRCLIB has no
+        // "Good Day" by IU, only another band's song of that name and length.
+        let mut other = FakeNetease {
+            lyrics: None,
+            searches: Vec::new(),
+            fetched: Vec::new(),
+        };
+        let results = lyrics_results_with(
+            &song("아이유"),
+            |params| {
+                if params.len() == 1 && params[0] == ("track_name", "Good Day".to_string()) {
+                    return Ok(serde_json::from_str(
+                        r#"[{"id": 77, "trackName": "Good Day", "artistName": "Other Band",
+                             "duration": 233,
+                             "syncedLyrics": "[00:10.00]Woke up this morning\n[00:14.00]Sun\n"}]"#,
+                    )
+                    .expect("answer"));
+                }
+                Ok(Vec::new())
+            },
+            &mut other,
+            Duration::ZERO,
+        );
+        assert_eq!(results.auto_pick, None);
+        assert!(results.matches.is_empty());
+        // Still listed in the editor among the other results.
+        assert_eq!(results.others.len(), 1);
     }
 
     #[test]

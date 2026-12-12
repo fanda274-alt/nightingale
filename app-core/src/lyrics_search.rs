@@ -506,6 +506,11 @@ fn name_rank(ours: &[String], theirs: &[String]) -> Option<u8> {
     contains.then_some(1)
 }
 
+/// Whether `artist` is, by its exact name, one of `artists`.
+pub(crate) fn artist_named(artists: &[String], artist: &str) -> bool {
+    name_rank(artists, &artist_variants(artist)) == Some(0)
+}
+
 /// Whether a scored result is sure enough to be registered without anyone
 /// choosing it. Looser matches stay in the editor's list only, because a
 /// wrong song's lyrics are worse than transcribing the vocals.
