@@ -733,7 +733,7 @@ pub fn load_sidecar_lrc(file_hash: &str) -> Option<SidecarLrc> {
     }
 
     let bytes = std::fs::read(&canonical_file).ok()?;
-    let text = normalize_newlines(&decode_text(&bytes));
+    let text = normalize_newlines(&decode_sidecar(&bytes, crate::song::decode_korean_ansi));
     if text.trim().is_empty() {
         return None;
     }
@@ -743,6 +743,34 @@ pub fn load_sidecar_lrc(file_hash: &str) -> Option<SidecarLrc> {
         file_name: path.file_name()?.to_str()?.to_string(),
         kind,
     })
+}
+
+/// The text of a sidecar LRC: UTF-8 (with or without a BOM), UTF-16 with a
+/// BOM (Notepad's "Unicode"), or Korean in the system code page (CP949, as
+/// Korean LRC tools and Notepad's "ANSI" save it), which `decode_ansi` reads
+/// on Korean Windows. Anything else is read as Windows-1252.
+fn decode_sidecar(bytes: &[u8], decode_ansi: impl Fn(&[u8]) -> Option<String>) -> String {
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|pair| unit([pair[0], pair[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE][..]) {
+        return utf16(rest, u16::from_le_bytes);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF][..]) {
+        return utf16(rest, u16::from_be_bytes);
+    }
+    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(bytes);
+    if std::str::from_utf8(body).is_err()
+        && let Some(text) = decode_ansi(body)
+            .filter(|text| text.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)))
+    {
+        return text;
+    }
+    decode_text(bytes)
 }
 
 /// Windows LRC tools commonly write CRLF; the raw text lands in the editor and
@@ -1185,7 +1213,8 @@ pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathB
 #[cfg(test)]
 mod tests {
     use super::{
-        LrclibCandidate, lyrics_file_readable, lyrics_from_candidate, timing_of, with_lines,
+        LrclibCandidate, decode_sidecar, lyrics_file_readable, lyrics_from_candidate, timing_of,
+        with_lines,
     };
 
     const SYNCED: &str = "[00:10.00]첫 줄\n[00:14.50]둘째 줄\n[00:19.00]\n[00:21.00]셋째 줄\n";
@@ -1202,6 +1231,28 @@ mod tests {
             plain_lyrics: plain.to_string(),
             source: "LRCLIB".to_string(),
         }
+    }
+
+    #[test]
+    fn sidecar_lrc_in_korean_windows_encodings_is_read() {
+        let no_ansi = |_: &[u8]| None;
+        // Notepad's "Unicode" (UTF-16 LE with a BOM).
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend(
+            "[00:01.00]좋은 날\r\n"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        assert_eq!(decode_sidecar(&utf16, no_ansi), "[00:01.00]좋은 날\r\n");
+        // UTF-8 with a BOM.
+        let utf8 = [&[0xEF, 0xBB, 0xBF][..], "[00:01.00]좋은 날".as_bytes()].concat();
+        assert_eq!(decode_sidecar(&utf8, no_ansi), "[00:01.00]좋은 날");
+        // "노래" in CP949, read in the Korean code page.
+        let cp949 = b"[00:01.00]\xb3\xeb\xb7\xa1";
+        let korean = |bytes: &[u8]| (bytes == &cp949[..]).then(|| "[00:01.00]노래".to_string());
+        assert_eq!(decode_sidecar(cp949, korean), "[00:01.00]노래");
+        // Not Korean: Windows-1252 as before.
+        assert_eq!(decode_sidecar(b"Caf\xe9", korean), "Café");
     }
 
     #[test]
