@@ -27,8 +27,20 @@ impl Default for CacheDir {
 
 impl CacheDir {
     pub fn new() -> Self {
-        let path = songs_cache_dir();
-        std::fs::create_dir_all(&path).expect("could not create cache directory");
+        Self::at(songs_cache_dir())
+    }
+
+    /// The cache in `path`, made again if the user deleted it. A folder that
+    /// cannot be made (the cache set to a USB drive that is not plugged in, a
+    /// file in the way) used to panic, so the app did not start at all; now
+    /// only the reads and writes of that cache fail, each with its own error.
+    fn at(path: PathBuf) -> Self {
+        if let Err(error) = std::fs::create_dir_all(&path) {
+            tracing::warn!(
+                "could not create cache directory {}: {error}",
+                path.display()
+            );
+        }
         Self { path }
     }
 
@@ -913,6 +925,24 @@ mod tests {
         assert!(!new.join("same.txt.old").exists(), "identical files are not doubled");
         assert!(!old.join("songs.db").exists(), "the source is cleared after the copy");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cache_folder_that_cannot_be_made_does_not_panic() {
+        let dir =
+            std::env::temp_dir().join(format!("nightingale-nocache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let blocker = dir.join("file");
+        std::fs::write(&blocker, "not a folder").expect("write");
+
+        let cache = super::CacheDir::at(blocker.join("cache"));
+        assert!(!cache.transcript_exists("hash"));
+
+        let deleted = dir.join("deleted");
+        let _ = super::CacheDir::at(deleted.clone());
+        assert!(deleted.is_dir(), "a deleted cache folder is made again");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
