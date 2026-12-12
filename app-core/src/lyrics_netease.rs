@@ -7,6 +7,8 @@
 //! Every failure (no connection, a refused or changed answer) only means no
 //! results from here; the lookup goes on with what LRCLIB found.
 
+use std::time::Duration;
+
 use serde::Deserialize;
 use tracing::warn;
 
@@ -268,11 +270,15 @@ pub(crate) fn clean_lrc(text: &str) -> Option<String> {
     (sung > 0).then_some(out)
 }
 
-fn get(agent: &ureq::Agent, url: &str) -> Result<String, ()> {
+/// `timeout` bounds the whole request, the answer's reading included.
+fn get(agent: &ureq::Agent, url: &str, timeout: Duration) -> Result<String, ()> {
     let response = agent
         .get(url)
         .header("User-Agent", USER_AGENT)
         .header("Referer", REFERER)
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
         .call()
         .map_err(|e| warn!("[netease] Request failed: {e}"))?;
     response
@@ -281,17 +287,25 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<String, ()> {
         .map_err(|e| warn!("[netease] Answer cut off: {e}"))
 }
 
-pub(crate) fn search(agent: &ureq::Agent, text: &str) -> Result<Vec<NeteaseSong>, ()> {
+pub(crate) fn search(
+    agent: &ureq::Agent,
+    text: &str,
+    timeout: Duration,
+) -> Result<Vec<NeteaseSong>, ()> {
     let url = format!(
         "{SEARCH_URL}?s={}&type=1&offset=0&limit={SEARCH_LIMIT}",
         urlencoding::encode(text)
     );
-    parse_search(&get(agent, &url)?)
+    parse_search(&get(agent, &url, timeout)?)
 }
 
-pub(crate) fn lyrics(agent: &ureq::Agent, id: i64) -> Result<Option<String>, ()> {
+pub(crate) fn lyrics(
+    agent: &ureq::Agent,
+    id: i64,
+    timeout: Duration,
+) -> Result<Option<String>, ()> {
     let url = format!("{LYRIC_URL}?id={id}&lv=1&kv=1&tv=-1");
-    parse_lyrics(&get(agent, &url)?)
+    parse_lyrics(&get(agent, &url, timeout)?)
 }
 
 #[cfg(test)]

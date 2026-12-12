@@ -178,26 +178,35 @@ fn lrclib_search(
     agent: &ureq::Agent,
     params: &[(&'static str, String)],
 ) -> Option<Vec<LrclibCandidate>> {
-    lrclib_search_once(agent, params).ok()
+    lrclib_search_once(agent, params, None).ok()
+}
+
+/// How long one request of a lookup ending at `deadline` may take: the
+/// request timeout, or less when less of the lookup's budget is left, so the
+/// last request does not run past the budget.
+fn request_timeout(deadline: std::time::Instant) -> std::time::Duration {
+    LRCLIB_REQUEST_TIMEOUT.min(deadline.saturating_duration_since(std::time::Instant::now()))
 }
 
 /// `Err` when the request itself failed (no connection, timeout, bad reply),
 /// so the caller can stop instead of sending the remaining searches; `true`
-/// when sending it again may help ([`worth_retrying`]).
+/// when sending it again may help ([`worth_retrying`]). `timeout`, when
+/// given, replaces the agent's own for this request.
 fn lrclib_search_once(
     agent: &ureq::Agent,
     params: &[(&'static str, String)],
+    timeout: Option<std::time::Duration>,
 ) -> Result<Vec<LrclibCandidate>, bool> {
     let query: Vec<String> = params
         .iter()
         .map(|(key, value)| format!("{key}={}", urlencoding::encode(value)))
         .collect();
     let url = format!("https://lrclib.net/api/search?{}", query.join("&"));
-    let resp = match agent
-        .get(&url)
-        .header("User-Agent", "Nightingale/1.0")
-        .call()
-    {
+    let mut request = agent.get(&url).header("User-Agent", "Nightingale/1.0");
+    if let Some(timeout) = timeout {
+        request = request.config().timeout_global(Some(timeout)).build();
+    }
+    let resp = match request.call() {
         Ok(r) => r,
         Err(e) => {
             warn!("[lrclib] Search request failed: {e}");
@@ -264,15 +273,17 @@ trait OtherSource {
 
 struct Netease {
     agent: ureq::Agent,
+    /// When the whole lookup's budget runs out.
+    deadline: std::time::Instant,
 }
 
 impl OtherSource for Netease {
     fn search(&mut self, text: &str) -> Result<Vec<NeteaseSong>, ()> {
-        lyrics_netease::search(&self.agent, text)
+        lyrics_netease::search(&self.agent, text, request_timeout(self.deadline))
     }
 
     fn lyrics(&mut self, id: i64) -> Result<Option<String>, ()> {
-        lyrics_netease::lyrics(&self.agent, id)
+        lyrics_netease::lyrics(&self.agent, id, request_timeout(self.deadline))
     }
 }
 
@@ -281,12 +292,14 @@ fn lrclib_results(song: &Song) -> LrclibResults {
         .timeout_global(Some(LRCLIB_REQUEST_TIMEOUT))
         .build();
     let agent = ureq::Agent::new_with_config(config);
+    let deadline = std::time::Instant::now() + LYRICS_LOOKUP_BUDGET;
     let mut netease = Netease {
         agent: agent.clone(),
+        deadline,
     };
     lyrics_results_with(
         song,
-        |params| lrclib_search_once(&agent, params),
+        |params| lrclib_search_once(&agent, params, Some(request_timeout(deadline))),
         &mut netease,
         LRCLIB_RETRY_PAUSE,
     )
@@ -1967,3 +1980,7 @@ mod other_source_tests {
         assert!(results.auto_pick.is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "lyrics_lookup_tests.rs"]
+mod lookup_tests;
