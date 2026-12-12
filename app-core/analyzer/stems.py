@@ -1,6 +1,7 @@
 """Stem separation: lead vocals + instrumental."""
 
 import os
+import wave
 
 import numpy as np
 import soundfile as sf
@@ -12,6 +13,33 @@ from gpu import gpu_model
 from whisper_compat import progress
 
 KARAOKE_MODEL = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
+
+
+MAX_SEPARATION_SECONDS = 30 * 60
+"""Longest song stem separation takes on. Both separators hold the whole song
+in memory several times over (input, scaled copies, every separated source),
+about 4 MB per second of audio on CPU: a 2-hour recording needs ~30 GB and on
+an 8 GB PC paged Windows to a standstill for hours instead of failing, since
+paging raises no out-of-memory error."""
+
+
+def _check_decoded_length(wav_path: str, max_seconds: float | None = None) -> None:
+    """Raise a plain error when the decoded song is empty or too long to separate.
+
+    A WAV whose data is empty (or a corrupt file ffmpeg decoded to nothing)
+    otherwise failed deep inside the separator with an unrelated tensor error.
+    """
+    if max_seconds is None:
+        max_seconds = MAX_SEPARATION_SECONDS
+    with wave.open(wav_path, "rb") as w:
+        frames, rate = w.getnframes(), w.getframerate()
+    if frames == 0:
+        raise RuntimeError("The file has no audio that could be decoded (empty or damaged)")
+    if frames > max_seconds * rate:
+        raise RuntimeError(
+            f"The song is too long to separate (over {max_seconds / 60:.0f} minutes); "
+            "trim it to the part you want to sing"
+        )
 
 
 def _ensure_wav(audio_path: str, work_dir: str) -> str:
@@ -26,7 +54,11 @@ def _ensure_wav(audio_path: str, work_dir: str) -> str:
     # A .wav is converted too: Demucs needs exactly stereo 44.1 kHz, and a mono
     # or 48 kHz WAV from the user's library crashed or skewed separation.
     wav_path = os.path.join(work_dir, "input.wav")
-    run_ffmpeg(["-y", "-i", audio_path, "-ar", "44100", "-ac", "2", wav_path], "Audio decode")
+    # Decoding stops a second past the limit, so a recording hours long is
+    # neither decoded whole nor written as a multi-GB WAV just to be refused.
+    run_ffmpeg(["-y", "-i", audio_path, "-t", str(MAX_SEPARATION_SECONDS + 1),
+                "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", wav_path], "Audio decode")
+    _check_decoded_length(wav_path)
     return wav_path
 
 
