@@ -649,8 +649,23 @@ pub(crate) fn auto_pick_ok(query: &SongQuery, found: &Found<'_>) -> bool {
             found.has_synced
                 && delta.is_some_and(|d| d <= AUTO_PICK_LOOSE_DELTA_SECS)
                 && !named_apart_in_hangul(&query.artists, found.artist)
+                && !named_apart_from_known(&query.artists, found.artist)
         }
     }
+}
+
+/// Whether one of our artist names is a known artist's ([`KNOWN_ARTISTS`])
+/// and `theirs` (sharing nothing with ours, checked by the caller) is written
+/// in Hangul or Latin letters: the known artist's names in both are then
+/// among ours, so the result is another singer's song of the same name
+/// ("Dynamite" by "Taio Cruz" for "방탄소년단"). A name in Chinese
+/// characters ("少女时代" on NetEase) may still be the same artist.
+fn named_apart_from_known(ours: &[String], theirs: &str) -> bool {
+    ours.iter().any(|n| known_artist_names(n).next().is_some())
+        && theirs
+            .chars()
+            .filter(|c| c.is_alphabetic())
+            .all(|c| spaced_letter(c) || is_hangul(c))
 }
 
 fn is_hangul(c: char) -> bool {
@@ -1568,6 +1583,26 @@ mod tests {
         // GFRIEND (여자친구) is another group.
         let query = SongQuery::new("Love", "(여자)아이들", "", 200.0);
         assert!(!auto_pick_ok(&query, &found("Love", "여자친구", 201.0)));
+        // So is a Latin-named singer of a song of the same name and length.
+        let synced = |track, artist, duration_secs| Found {
+            has_synced: true,
+            ..found(track, artist, duration_secs)
+        };
+        let query = SongQuery::new("Dynamite", "방탄소년단", "", 199.0);
+        assert!(!auto_pick_ok(
+            &query,
+            &synced("Dynamite", "Taio Cruz", 202.0)
+        ));
+        assert!(score(&query, &synced("Dynamite", "Taio Cruz", 202.0)).is_some());
+        // A name in Chinese characters may be the group's own.
+        let query = SongQuery::new("Gee", "소녀시대", "", 200.0);
+        assert!(auto_pick_ok(&query, &synced("Gee", "少女时代", 201.0)));
+        // An artist not in the list may be romanized in any way.
+        let query = SongQuery::new("그대라는 사치", "한동근", "", 250.0);
+        assert!(auto_pick_ok(
+            &query,
+            &synced("그대라는 사치", "Han Dong Geun", 251.0)
+        ));
         assert!(!artist_variants("(G)I-DLE").iter().any(|n| n == "G"));
         // Credited with another artist, the known name stays whole.
         let names = artist_variants("TOMORROW X TOGETHER, Jonas Brothers");
