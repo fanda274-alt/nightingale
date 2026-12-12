@@ -215,6 +215,9 @@ def load_audio(path: str, sr: int = 22050, on_video_clock: bool = False) -> np.n
     cmd += ["-f", "f32le", "-"]
     proc = subprocess.run(cmd, capture_output=True)
     if proc.returncode != 0 or not proc.stdout:
+        if _access_denied((proc.stderr or b"").decode("utf-8", "replace")):
+            # As in probe_video: a file held by another program is not unreadable.
+            raise PermissionError(f"could not open {os.path.basename(path)} to read its audio")
         raise TjTimingError(f"could not read audio from {os.path.basename(path)}")
     return np.frombuffer(proc.stdout, dtype=np.float32).copy()
 

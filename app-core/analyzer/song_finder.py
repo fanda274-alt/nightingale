@@ -1419,7 +1419,8 @@ _TJ_EXTRA_WORDS = ("feat", "ft", "featuring", "prod", "with", "from", "ost", "ve
 _TJ_VARIANT_WORDS = ("live", "라이브", "mr", "멜로디", "melody", "남자키", "여자키", "key", "remix",
                      "리믹스", "acoustic", "어쿠스틱", "inst", "ver.", "version")
 _TJ_REJECT_WORDS = ("shorts", "#shorts", "미리듣기", "preview", "teaser", "티저")
-_FEAT_TAIL_RE = re.compile(r"\s*(?:\(|\[)?\s*(?:feat\.?|ft\.|featuring|prod\.?\s*by|prod\.)\s.*$", re.I)
+# 'Defeat the Night'의 'feat '처럼 낱말 속에서는 떼지 않아요 (한글에 붙은 '에잇feat.'은 떼요).
+_FEAT_TAIL_RE = re.compile(r"\s*(?:\(|\[)?\s*(?<![a-z0-9])(?:feat\.?|ft\.|featuring|prod\.?\s*by|prod\.)\s.*$", re.I)
 _ARTIST_SPLIT_RE = re.compile(r"\s*(?:,|&|/|\+|\s[x×]\s|\sand\s|\s그리고\s|·)\s*", re.I)
 
 TJ_MIN_ARTIST = 0.7
@@ -1454,8 +1455,10 @@ def _canon(text: str) -> str:
     t = re.sub(r"\s*&\s*", " and ", t)
     # 'ROSÉ' ↔ 'ROSE', 'Beyoncé' ↔ 'Beyonce': TJ는 악센트를 빼고 적어요.
     # (NFD로 나눈 한글 자모는 NFC로 다시 붙어요.)
+    # 일본어 탁점·반탁점(が의 ゛)은 악센트가 아니라 다른 글자라서 남겨요.
     t = unicodedata.normalize("NFC", "".join(
-        ch for ch in unicodedata.normalize("NFD", t) if unicodedata.category(ch) != "Mn"))
+        ch for ch in unicodedata.normalize("NFD", t)
+        if unicodedata.category(ch) != "Mn" or ch in "\u3099\u309a"))
     return normalize(t)
 
 

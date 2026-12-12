@@ -298,6 +298,9 @@ class KoreanTaggingStylesTest(unittest.TestCase):
                                               "Gone", "로제 (ROSÉ)", 206.0))
         # Accents only fold; Hangul is not broken apart.
         self.assertEqual(sf._canon("좋은 날 Café"), "좋은날cafe")
+        # Japanese voiced marks are letters, not accents: が is not か.
+        self.assertFalse(sf.title_matches("がっこう", "かっこう"))
+        self.assertTrue(sf.title_matches("ぱぴぷ", "ぱぴぷ"))
 
     def test_feat_inside_a_bracket_with_prod(self):
         # Melon tags IU's '에잇' as '에잇(Prod.&Feat. SUGA of BTS)'.
@@ -306,6 +309,16 @@ class KoreanTaggingStylesTest(unittest.TestCase):
                 cands = ranked(entry("a", tj, duration=170.0))
                 self.assertIsNotNone(sf.pick_tj_match(cands, "에잇(Prod.&Feat. SUGA of BTS)", "아이유", 168.0))
         self.assertEqual(sf.tj_variants("에잇(Prod.&Feat. SUGA of BTS)"), {"에잇"})
+
+    def test_feat_inside_a_word_is_part_of_the_title(self):
+        # 'Defeat the Night' kept only 'De', so any 'Defeat ...' TJ video matched it.
+        self.assertFalse(sf.title_matches("Defeat the Night", "Defeat Everything"))
+        self.assertEqual(sf.tj_variants("Defeat the Night"), {"defeatthenight"})
+        self.assertEqual(sf.tj_variants("Left. Right"), {"leftright"})
+        # A real feat tail still goes, also glued to Hangul.
+        self.assertEqual(sf.tj_variants("Defeat the Night feat. Someone"), {"defeatthenight"})
+        self.assertEqual(sf.tj_variants("에잇feat. SUGA"), {"에잇"})
+        self.assertEqual(sf.tj_artist_variants("아이유 Feat. 박명수"), {"아이유"})
 
     def test_ost_and_alternate_titles(self):
         for asked, artist, tj, tj_artist in (
