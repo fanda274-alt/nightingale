@@ -260,7 +260,7 @@
   "lyrics.editor.unsavedChanges": " • unsaved changes",
   "lyrics.footer.lineTimedHint": "Line-level LRC highlights whole lines — no per-word timing.",
   "lyrics.footer.originalMixWarning": "Original mix is used, so pitch scoring will likely be inaccurate.",
-  "lyrics.language.forceTranscript": "Force transcript",
+  "lyrics.language.forceTranscript": "Refetch lyrics & align",
   "lyrics.language.mode": "Mode",
   "lyrics.language.realignSavedLyrics": "Realign saved lyrics",
   "lyrics.language.select": "Select",

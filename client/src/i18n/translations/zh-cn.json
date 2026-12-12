@@ -260,7 +260,7 @@
   "lyrics.editor.unsavedChanges": " · 未保存的更改",
   "lyrics.footer.lineTimedHint": "行级 LRC 只高亮整行——没有逐字时间轴。",
   "lyrics.footer.originalMixWarning": "当前使用原版混音，音准评分可能不准确。",
-  "lyrics.language.forceTranscript": "强制转写",
+  "lyrics.language.forceTranscript": "重新获取歌词并重新对齐",
   "lyrics.language.mode": "模式",
   "lyrics.language.realignSavedLyrics": "重新对齐已保存的歌词",
   "lyrics.language.select": "选择",
