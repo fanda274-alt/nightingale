@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 
 import logoSrc from '@/assets/images/logo_square.png';
 import { exit, EXIT_SUPPORTED } from '@/bridge/exit';
@@ -375,6 +375,19 @@ const dialogButtons = (container: HTMLElement | null): HTMLButtonElement[] =>
     (button) => button.offsetWidth > 0 || button.offsetHeight > 0,
   );
 
+const arrowStep = (key: string): number | null => {
+  switch (key) {
+    case 'ArrowUp':
+    case 'ArrowLeft':
+      return -1;
+    case 'ArrowDown':
+    case 'ArrowRight':
+      return 1;
+    default:
+      return null;
+  }
+};
+
 export const Setup = () => {
   const { data: config } = useConfig();
   const { shouldRunSetup, setShouldRunSetup } = useShouldRunSetup();
@@ -530,6 +543,26 @@ export const Setup = () => {
     toDataFolderStep,
   ]);
 
+  // App-wide navigation skips keys pressed inside this dialog, so arrows on a
+  // focused button move the highlight here.
+  const onContentKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      const delta = arrowStep(event.key);
+      if (delta === null || isLoadingStep(step)) {
+        return;
+      }
+      event.preventDefault();
+      moveNavFocus(delta);
+    },
+    [moveNavFocus, step],
+  );
+
+  // Start on the main action, not Exit: Enter right away must not quit the app.
+  const focusMainAction = useCallback((event: Event) => {
+    event.preventDefault();
+    (dialogButtons(contentRef.current).at(-1) ?? contentRef.current)?.focus();
+  }, []);
+
   const leaveStep = useCallback(() => {
     if (step === 'finish') {
       setShouldRunSetup(false);
@@ -628,6 +661,8 @@ export const Setup = () => {
         data-nav-passthrough
         className="max-h-[calc(100svh-var(--titlebar-offset)-2rem)] overflow-y-auto [&_[data-setup-focused=true]]:ring-2 [&_[data-setup-focused=true]]:ring-primary"
         onEscapeKeyDown={(e) => e.preventDefault()}
+        onOpenAutoFocus={focusMainAction}
+        onKeyDown={onContentKeyDown}
       >
         <img src={logoSrc} width={80} height={80} alt="Nightingale" />
         {stepContent}
