@@ -737,7 +737,12 @@ def _settle_word_ends(segments: list[dict], audio, active=None) -> None:
         limit = words[index + 1]["start"] if index + 1 < len(words) else duration
         if limit <= start:
             continue
-        first = int(start / hop)
+        # A Korean word's syllables are timed (``_syl``): it is still being
+        # sung until its last syllable starts, so a pause before then (a
+        # breath between 사랑 and 해) must not end it -- the colour would
+        # reach the last syllable before it is sung.
+        sung_from = max([start] + [t for t, _ in word.get("_syl") or () if t < limit])
+        first = int(sung_from / hop)
         last = min(frames, int(math.ceil(limit / hop)))
         voiced = next((f for f in range(first, last) if active[f]), None)
         if voiced is None:
