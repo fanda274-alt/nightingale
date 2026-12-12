@@ -322,11 +322,12 @@ fn share_is_allowed(input: &Path) -> bool {
 /// path for any other device path, or `None` for a local or relative path.
 fn windows_share(path: &str) -> Option<String> {
     let path = path.replace('/', "\\");
-    let rest = path.strip_prefix(r"\\")?;
-    let rest = match rest
-        .strip_prefix(r"?\")
-        .or_else(|| rest.strip_prefix(r".\"))
-    {
+    // `\??\` is the NT form of `\\?\`: Windows and Rust's std hand it on
+    // unchanged, so `\??\UNC\host\share` reaches `host` over SMB too.
+    let device = [r"\\?\", r"\\.\", r"\??\"]
+        .iter()
+        .find_map(|prefix| path.strip_prefix(prefix));
+    let rest = match device {
         Some(device) => {
             let bytes = device.as_bytes();
             let is_drive = bytes.len() >= 2
@@ -341,7 +342,7 @@ fn windows_share(path: &str) -> Option<String> {
                 _ => return Some(path.to_lowercase()),
             }
         }
-        None => rest,
+        None => path.strip_prefix(r"\\")?,
     };
     let mut parts = rest.split('\\');
     let server = parts.next().unwrap_or_default();
@@ -844,6 +845,15 @@ mod tests {
             Some(r"\\.\pipe\x.jpg".to_string())
         );
         assert!(windows_share(r"\\?\GLOBALROOT\Device\Mup\nas\music\a.jpg").is_some());
+
+        // The NT prefix `\??\` reaches the same places as `\\?\`.
+        assert_eq!(windows_share(r"\??\C:\music\cover.jpg"), None);
+        assert_eq!(windows_share(r"\??\UNC\nas\music\cover.jpg"), nas);
+        assert_eq!(
+            windows_share(r"\??\UNC\evil\music\cover.jpg"),
+            Some(r"evil\music".to_string())
+        );
+        assert!(windows_share(r"\??\GLOBALROOT\Device\Mup\evil\x\a.jpg").is_some());
     }
 
     #[test]
