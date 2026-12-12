@@ -27,8 +27,21 @@ impl Default for CacheDir {
 
 impl CacheDir {
     pub fn new() -> Self {
-        let path = songs_cache_dir();
-        std::fs::create_dir_all(&path).expect("could not create cache directory");
+        Self::at(songs_cache_dir())
+    }
+
+    /// A cache folder set to a USB drive or SD card that is not plugged in
+    /// (a car PC starts with whatever is attached) cannot be created. That
+    /// used to panic: at startup it closed the app before its window opened,
+    /// later it killed the library scan or left a command unanswered. Reads
+    /// and writes in it now fail as ordinary errors until the drive is back.
+    fn at(path: PathBuf) -> Self {
+        if let Err(error) = std::fs::create_dir_all(&path) {
+            tracing::warn!(
+                "[cache] Could not create the songs cache folder {}: {error}",
+                path.display()
+            );
+        }
         Self { path }
     }
 
@@ -901,6 +914,23 @@ mod tests {
         CacheDir, format_tempo, migrate_directory_contents, normalize_tempo, overlaps_user_data,
         sweep_stale_partial_files, write_file_atomic,
     };
+
+    #[test]
+    fn a_cache_folder_that_cannot_be_created_is_no_panic() {
+        // A file where a folder of the path goes stands for a drive that is
+        // not plugged in: the folder cannot be created either way.
+        let root = std::env::temp_dir().join(format!("ng-unplugged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("dirs");
+        std::fs::write(root.join("drive"), "not a folder").expect("write");
+        let path = root.join("drive").join("cache");
+
+        let cache = CacheDir::at(path.clone());
+
+        assert_eq!(cache.path, path);
+        assert!(std::fs::read(cache.transcript_path("abc")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn moving_data_onto_existing_entries_never_deletes_them() {
