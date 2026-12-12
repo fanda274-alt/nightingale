@@ -57,6 +57,10 @@ below.
 - Opening Nightingale again while it is still starting no longer runs a second copy that analyzes and downloads the same songs twice.
 - A TJ karaoke video found for a song with mostly English lyrics is no longer thrown away as unreadable, so its timing can still be used once the song's language is known.
 - Separated vocal and instrumental tracks are written to disk before they get their final name, so a power cut right after can no longer leave a broken track that later analyses keep reusing.
+- Lyrics are found on NetEase again: its old search address had started answering with an encrypted reply, so every Korean song lost that source.
+- Another singer's song of the same name (e.g. "감기" by BEVY MACO for 이기찬's "감기") is no longer picked on its own when the singer is named in Latin letters that cannot spell the tagged Korean name; it is only listed.
+- A Korean title written with spaces is also searched with them removed, so "눈물 샤워" finds lyrics listed as "눈물샤워".
+- The sentence data word alignment needs (NLTK punkt_tab) is downloaded during setup and checked before alignment, so a song analysed while offline no longer fails at the very end with a bare "LookupError".
 
 ## [1.4.1] - 2026-11-09
 
