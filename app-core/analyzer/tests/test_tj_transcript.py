@@ -277,6 +277,16 @@ class FailureTest(Base):
             self.assertIsNone(out)
             self.assertEqual(unused, [], repr(err))
 
+    def test_video_that_could_not_be_opened_is_not_reported_unreadable(self):
+        # An antivirus holding the fresh download, or no ffmpeg: a later try may read it.
+        for err in (PermissionError("the karaoke video could not be opened"), FileNotFoundError("ffmpeg")):
+            unused = []
+            with mock.patch.object(tj_timing, "time_lyrics", side_effect=err):
+                out = tt.try_tj_transcript(self.video, self.audio, self.lyrics,
+                                           language_override="ko", unused=unused)
+            self.assertIsNone(out)
+            self.assertEqual(unused, [], repr(err))
+
     def test_missing_video_is_not_reported_unreadable(self):
         os.remove(self.video)
         unused = []

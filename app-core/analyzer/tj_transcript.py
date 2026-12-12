@@ -305,7 +305,9 @@ def try_tj_transcript(
         _log(f"not used ({type(e).__name__}: {e}); aligning the lyrics with AI instead")
         # Running out of memory says nothing about the video: noting it as
         # unreadable would keep the app from ever downloading it again.
-        if unused is not None and not resources.is_memory_error(e):
+        # Nor does a file that could not be opened (held by an antivirus
+        # scan, ffmpeg missing): a later analysis may read it fine.
+        if unused is not None and not resources.is_memory_error(e) and not isinstance(e, OSError):
             unused.append(f"{type(e).__name__}: {e}"[:200])
         progress(55, "TJ video timing not usable; aligning lyrics with AI")
         return None

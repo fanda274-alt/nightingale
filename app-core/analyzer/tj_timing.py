@@ -77,6 +77,7 @@ class VideoInfo:
     fps: float  # average frame rate
     duration: float
     tbr: float = 0.0  # ffmpeg's guess of the base frame rate (0: not given)
+    has_audio: bool = True  # the file has a soundtrack (needed to sync to the song)
 
     @property
     def variable(self) -> bool:
@@ -92,6 +93,10 @@ def probe_video(path: str) -> VideoInfo:
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     text = proc.stderr
+    if _access_denied(text):
+        # Held open by another program (an antivirus scanning the new file):
+        # says nothing about the video, which may be read on a later try.
+        raise PermissionError(f"the karaoke video could not be opened: {os.path.basename(path)}")
     size = None
     fps = 30.0
     tbr = 0.0
@@ -112,7 +117,13 @@ def probe_video(path: str) -> VideoInfo:
     m = _DURATION_RE.search(text)
     if m:
         dur = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
-    return VideoInfo(size[0], size[1], fps, dur, tbr)
+    has_audio = any("Audio:" in line and line.lstrip().startswith("Stream #") for line in text.splitlines())
+    return VideoInfo(size[0], size[1], fps, dur, tbr, has_audio)
+
+
+def _access_denied(stderr: str) -> bool:
+    """ffmpeg could not open the file at all because access to it was denied."""
+    return "Stream #" not in stderr and "Permission denied" in stderr
 
 
 VFR_TOLERANCE = 0.005  # average frame rate this far (share) below the base rate: variable frame rate
@@ -1951,6 +1962,10 @@ def time_lyrics(video_path: str, audio_path: str, lines: list[str], *,
     tj_audio_job = _Background(load_audio, video_path, SYNC_SR, True)
     orig_job = _Background(load_audio, audio_path, SYNC_SR) if sync_audio is None else None
     info = probe_video(video_path)
+    if not info.has_audio:
+        # Checked now rather than when the soundtrack is needed for the sync:
+        # reading the wipes first would take minutes on a slow CPU for nothing.
+        raise TjTimingError("the karaoke video has no soundtrack to sync with the song")
     palette = learn_palette(video_path, info)
     stats["palette_s"] = time.perf_counter() - t0
 
