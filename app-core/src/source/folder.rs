@@ -356,7 +356,7 @@ fn collect_media_paths(folder: &Path) -> (Vec<(PathBuf, MediaKind)>, Vec<PathBuf
         })
         .collect();
 
-    let claimed: HashSet<PathBuf> = paths
+    let claimed: HashSet<String> = paths
         .iter()
         .filter(|&(_p, kind)| matches!(kind, MediaKind::Usdx))
         .map(|(p, _kind)| p.clone())
@@ -366,15 +366,43 @@ fn collect_media_paths(folder: &Path) -> (Vec<(PathBuf, MediaKind)>, Vec<PathBuf
                 .into_iter()
                 .flatten()
         })
+        .map(|path| sibling_key(&path, cfg!(windows)))
         .collect();
 
-    paths.retain(|(p, kind)| matches!(kind, MediaKind::Usdx) || !claimed.contains(p));
+    paths.retain(|(p, kind)| {
+        matches!(kind, MediaKind::Usdx) || !claimed.contains(&sibling_key(p, cfg!(windows)))
+    });
     (paths, unreadable)
+}
+
+/// Windows file names ignore case and take either slash, so `#MP3:Song.MP3`
+/// or `#VIDEO:clips/Song.mp4` names the file the walk found as `song.mp3` or
+/// `clips\Song.mp4`; compared as written, that file was listed a second time
+/// as a song of its own next to the UltraStar song.
+fn sibling_key(path: &Path, windows: bool) -> String {
+    let text = path.to_string_lossy();
+    if windows {
+        text.replace('/', "\\").to_lowercase()
+    } else {
+        text.into_owned()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usdx_siblings_match_the_walk_like_windows_does() {
+        let walked = Path::new(r"D:\Songs\IU\song.mp3");
+        let named = Path::new(r"D:\Songs\IU\Song.MP3");
+        assert_eq!(sibling_key(named, true), sibling_key(walked, true));
+        let video = Path::new(r"D:\Songs\IU\clips\Song.mp4");
+        let named_video = Path::new(r"D:\Songs\IU").join("clips/Song.mp4");
+        assert_eq!(sibling_key(&named_video, true), sibling_key(video, true));
+        // Case matters elsewhere.
+        assert_ne!(sibling_key(named, false), sibling_key(walked, false));
+    }
 
     #[test]
     fn missing_root_fails_the_scan_instead_of_pruning() {
