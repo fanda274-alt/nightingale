@@ -23,6 +23,7 @@ const CHUNKED_EMISSIONS_PY: &str = include_str!("../analyzer/chunked_emissions.p
 const LRC_SYNC_PY: &str = include_str!("../analyzer/lrc_sync.py");
 const TJ_TIMING_PY: &str = include_str!("../analyzer/tj_timing.py");
 const TJ_TRANSCRIPT_PY: &str = include_str!("../analyzer/tj_transcript.py");
+const LYRICS_FALLBACK_PY: &str = include_str!("../analyzer/lyrics_fallback.py");
 
 const FILES: &[(&str, &str)] = &[
     ("analyze.py", ANALYZE_PY),
@@ -48,6 +49,7 @@ const FILES: &[(&str, &str)] = &[
     ("lrc_sync.py", LRC_SYNC_PY),
     ("tj_timing.py", TJ_TIMING_PY),
     ("tj_transcript.py", TJ_TRANSCRIPT_PY),
+    ("lyrics_fallback.py", LYRICS_FALLBACK_PY),
 ];
 
 pub(crate) fn write_scripts(dir: &Path) -> std::io::Result<()> {

@@ -85,6 +85,9 @@ def _run_with_profile(cmd, device, profile):
             skip_transcription=bool(cmd.get("skip_transcription", False)),
             skip_separation=bool(cmd.get("skip_separation", False)),
             tj_video=cmd.get("tj_video") or None,
+            internet_lyrics=not bool(cmd.get("skip_internet_lyrics", False)),
+            song_title=cmd.get("song_title") or "",
+            song_artist=cmd.get("song_artist") or "",
         )
 
 

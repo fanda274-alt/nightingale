@@ -46,6 +46,36 @@ const TAG_WORDS: [&str; 30] = [
     "live",
 ];
 
+/// Words that are only a video title's decoration even outside brackets:
+/// "꿈꾸던 어른이 되었나요? / Lyrics / 가사", "IM CHANG JUNG | K-pop",
+/// a file name "밤편지 Lyrics 가사". A part of the name made of these words
+/// alone is dropped (see [`drop_decoration`]).
+const DECORATION_WORDS: [&str; 20] = [
+    "mv",
+    "m/v",
+    "official",
+    "audio",
+    "video",
+    "lyric",
+    "lyrics",
+    "가사",
+    "뮤직비디오",
+    "4k",
+    "hd",
+    "hq",
+    "자막",
+    "visualizer",
+    "음원",
+    "공식",
+    "k-pop",
+    "kpop",
+    "가사포함",
+    "lyricvideo",
+];
+
+/// Separators a video title puts between the song's name and its tags.
+const SECTION_SEPARATORS: [&str; 4] = [" / ", "|", "｜", " ／ "];
+
 /// Trailing words that mark a featured artist; everything from them on is
 /// dropped when searching.
 const FEATURE_MARKERS: [&str; 5] = [" feat.", " feat ", " ft.", " ft ", " featuring "];
@@ -372,7 +402,52 @@ pub(crate) fn clean_name(name: &str) -> String {
     {
         text.truncate(cut);
     }
-    tidy(&text)
+    drop_decoration(&tidy(&text))
+}
+
+/// Whether `part` is made only of [`DECORATION_WORDS`] ("Lyrics", "K-pop",
+/// "Official MV").
+fn is_decoration(part: &str) -> bool {
+    let words: Vec<String> = part
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    !words.is_empty() && words.iter().all(|w| DECORATION_WORDS.contains(&w.as_str()))
+}
+
+/// The name without the decoration a video title adds outside brackets:
+/// whole sections after a separator ("… / Lyrics / 가사", "… | K-pop") and
+/// trailing tag words ("… Lyrics 가사"). Sections that are names stay, joined
+/// by " - " so a title beside its artist is still found. A name that is only
+/// decoration is left as it is.
+fn drop_decoration(text: &str) -> String {
+    let mut parts: Vec<&str> = vec![text];
+    for sep in SECTION_SEPARATORS {
+        parts = parts.iter().flat_map(|p| p.split(sep)).collect();
+    }
+    let kept: Vec<&str> = parts
+        .iter()
+        .copied()
+        .filter(|p| !is_decoration(p) && !normalize_key(p).is_empty())
+        .collect();
+    if kept.is_empty() {
+        return text.to_string();
+    }
+    let joined = if kept.len() == parts.len() {
+        text.to_string()
+    } else {
+        kept.iter().copied().map(tidy).collect::<Vec<_>>().join(" - ")
+    };
+
+    let mut words: Vec<&str> = joined.split_whitespace().collect();
+    while words.len() > 1
+        && let Some(&last) = words.last()
+        && (is_decoration(last) || normalize_key(last).is_empty())
+    {
+        words.pop();
+    }
+    tidy(&words.join(" "))
 }
 
 fn push_unique(out: &mut Vec<String>, seen: &mut HashSet<String>, name: String) {
@@ -1205,6 +1280,24 @@ mod tests {
         assert_eq!(clean_name("Hype Boy (Prod. 250)"), "Hype Boy");
         // "Lovelive" is a word of its own, not the tag "live".
         assert_eq!(clean_name("Song (Lovelive)"), "Song (Lovelive)");
+    }
+
+    #[test]
+    fn clean_name_drops_decoration_outside_brackets() {
+        assert_eq!(
+            clean_name("꿈꾸던 어른이 되었나요? / Lyrics / 가사"),
+            "꿈꾸던 어른이 되었나요?"
+        );
+        assert_eq!(clean_name("IM CHANG JUNG | K-pop"), "IM CHANG JUNG");
+        assert_eq!(
+            clean_name("꿈꾸던 어른이 되었나요 Lyrics 가사"),
+            "꿈꾸던 어른이 되었나요"
+        );
+        assert_eq!(clean_name("좋은 날 / 아이유 | Official MV"), "좋은 날 - 아이유");
+        // Names are kept: separators without tags, a one-word title.
+        assert_eq!(clean_name("AC / DC"), "AC / DC");
+        assert_eq!(clean_name("Video"), "Video");
+        assert_eq!(clean_name("Lyrics / 가사"), "Lyrics / 가사");
     }
 
     #[test]

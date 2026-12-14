@@ -4,8 +4,10 @@ import json
 import math
 import os
 import tempfile
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 
+import lyrics_fallback
 from audio import check_stem_space, run_ffmpeg_atomic, write_json_atomic
 from gpu import hard_free_gpu, log_vram
 from whisper_compat import progress
@@ -14,6 +16,7 @@ from stems import MAX_SEPARATION_SECONDS, separate_stems, separate_stems_uvr
 from transcribe import transcribe_vocals
 from align import align_lyrics
 from tj_transcript import try_tj_transcript
+from resources import is_memory_error
 
 
 STEM_DEFAULT_KEY = "C"
@@ -162,8 +165,15 @@ def transcribe_or_align(
     engine="whisper",
     lyrics_path=None, language_override=None,
     whisper_model=None, pre_align_cleanup=None,
+    internet_lyrics_path=None, song_title="", song_artist="",
 ):
-    """Choose between lyrics alignment and full transcription."""
+    """Choose between lyrics alignment and full transcription.
+
+    Without lyrics and with ``internet_lyrics_path`` (where the song's lyrics
+    file goes), LRCLIB/NetEase are searched again and the vocals are
+    transcribed; a result whose lyrics hold the sung words is saved there and
+    aligned instead (:mod:`lyrics_fallback`).
+    """
     if lyrics_path and os.path.isfile(lyrics_path):
         print(f"[nightingale:LOG] Using pre-fetched lyrics: {lyrics_path}", flush=True)
         return align_lyrics(
@@ -174,7 +184,11 @@ def transcribe_or_align(
             pre_align_cleanup=pre_align_cleanup,
         )
 
-    return transcribe_vocals(
+    candidates, duration = [], None
+    if internet_lyrics_path:
+        candidates, duration = lyrics_fallback.search(audio_path, song_title, song_artist)
+
+    transcript = transcribe_vocals(
         vocals_path, audio_path, device,
         model_name=model_name,
         beam_size=beam_size,
@@ -184,6 +198,35 @@ def transcribe_or_align(
         whisper_model=whisper_model,
         pre_align_cleanup=pre_align_cleanup,
     )
+    if not candidates:
+        if internet_lyrics_path:
+            lyrics_fallback.log("No internet lyrics found; keeping the speech-recognition transcript")
+        return transcript
+
+    pick = lyrics_fallback.save_match(candidates, transcript, duration, internet_lyrics_path)
+    if pick is None:
+        return transcript
+    try:
+        result = align_lyrics(
+            internet_lyrics_path, vocals_path, device,
+            model_name=model_name,
+            language_override=language_override or transcript.get("language"),
+            whisper_model=whisper_model,
+            pre_align_cleanup=pre_align_cleanup,
+        )
+    except Exception as e:
+        if is_memory_error(e):
+            raise
+        traceback.print_exc()
+        lyrics_fallback.log(f"aligning the internet lyrics failed ({e!r}); "
+                            "keeping the speech-recognition transcript")
+        try:
+            os.remove(internet_lyrics_path)
+        except OSError:
+            pass
+        return transcript
+    result["lyrics_fallback"] = f"{pick['source']}:{pick['id']}"
+    return result
 
 
 def _stamp_key(transcript, found_key, stem_key):
@@ -204,8 +247,13 @@ def run_pipeline(
     skip_transcription=False,
     skip_separation=False,
     tj_video=None,
+    internet_lyrics=True, song_title="", song_artist="",
 ):
     """Full analysis pipeline: stem separation -> transcription -> save.
+
+    Without ``lyrics``, ``internet_lyrics`` searches the web for them again
+    and uses a result only when it matches the sung words (see
+    :func:`transcribe_or_align`); "transcribe only" turns it off.
 
     With lyrics and a ``tj_video`` (a TJ karaoke video of the same song), the
     lyric timing is first read from the video's colour wipe; when that is not
@@ -304,6 +352,12 @@ def run_pipeline(
                 language_override=language_override,
                 whisper_model=whisper_model,
                 pre_align_cleanup=pre_align_cleanup,
+                internet_lyrics_path=(
+                    os.path.join(output_dir, f"{file_hash}_lyrics.json")
+                    if internet_lyrics and not lyrics_path else None
+                ),
+                song_title=song_title or "",
+                song_artist=song_artist or "",
             )
             if tj_unused:
                 # The app reads this to stop downloading a video it cannot read.

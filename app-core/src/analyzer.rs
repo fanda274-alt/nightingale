@@ -1467,6 +1467,16 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         cmd_json["skip_transcription"] = serde_json::json!(true);
     }
 
+    // With no lyrics found here, the analyzer searches LRCLIB/NetEase again by
+    // these names and the file's own tags, and keeps a result only when it
+    // matches the words it hears (`lyrics_fallback.py`). "Transcribe only"
+    // asks for speech recognition alone.
+    cmd_json["song_title"] = serde_json::json!(song.title);
+    cmd_json["song_artist"] = serde_json::json!(song.artist);
+    if skip_lrclib {
+        cmd_json["skip_internet_lyrics"] = serde_json::json!(true);
+    }
+
     if let Some(ref lp) = lyrics_path {
         cmd_json["lyrics"] = serde_json::json!(lp.to_string_lossy());
     }
