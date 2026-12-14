@@ -607,6 +607,13 @@ def _fit_lrc_windows(
             flush=True,
         )
         return clean_lines, line_spans, None
+    if fit.part_gain > lrc_sync.PART_GAIN_R:
+        print(
+            f"[nightingale:LOG] A part of the LRC ({fit.part_lines} lines) fits "
+            f"{fit.part_shift:+.1f}s off (r={fit.part_r:.2f}), but worse than the whole song "
+            f"(r={fit.r:.2f}): a repeated section, not another version; keeping the line timings",
+            flush=True,
+        )
     kept = [i for i, w in enumerate(fit.windows) if w is not None]
     if len(kept) < len(clean_lines):
         print(

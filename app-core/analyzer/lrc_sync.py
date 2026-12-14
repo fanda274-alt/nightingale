@@ -68,6 +68,13 @@ SECTION_GAIN_R = 0.1
 # to PART_SEARCH_SECONDS away), may beat the global one by at most
 # PART_GAIN_R * sqrt(PART_LINES / lines in the part): a short part's
 # correlation is noisier, a long part's disagreement is real.
+#
+# The part must also fit at its own shift at least as well as the whole LRC
+# fits at the global one: a part of another cut, put where it is sung, fits
+# as well as the rest. A correct LRC's repeated chorus can fit somewhat better
+# a few bars off (another chorus is sung there) but still worse than the song
+# as a whole; rejecting it threw away correct line timings, and the whole-song
+# alignment then squeezed or misplaced the repeated lines.
 PART_LINES = 8
 PART_TOLERANCE_SECONDS = 0.7
 PART_GAIN_R = 0.05
@@ -102,6 +109,8 @@ class LrcFit:
     part_gain: float = 0.0
     part_shift: float = 0.0
     part_lines: int = 0
+    # How well that part fits at its own shift.
+    part_r: float = 0.0
 
 
 _HANGUL = re.compile(r"[가-힣]")
@@ -275,11 +284,11 @@ def fit_line_windows(
     # with an extra or missing part fits at one shift early and another later.
     lo_all, hi_all = region(scale)
     part_lags = lag + np.arange(-int(PART_SEARCH_SECONDS / FIT_HOP), int(PART_SEARCH_SECONDS / FIT_HOP) + 1)
-    part_gain, part_d, part_lines = _worst_part(windows, units, a, scale, lag, part_lags, hi_all)
-    if part_gain > PART_GAIN_R:
+    part_gain, part_d, part_lines, part_r = _worst_part(windows, units, a, scale, lag, part_lags, hi_all)
+    if part_gain > PART_GAIN_R and part_r >= r_fit:
         return LrcFit(
             None, scale=scale, shift=shift, r=r_fit,
-            part_gain=part_gain, part_shift=part_d * FIT_HOP, part_lines=part_lines,
+            part_gain=part_gain, part_shift=part_d * FIT_HOP, part_lines=part_lines, part_r=part_r,
             reason=(
                 f"part of the song ({part_lines} lines) fits {part_d * FIT_HOP:+.1f}s off the rest "
                 "(another version of the song)"
@@ -305,7 +314,7 @@ def fit_line_windows(
         )
     return LrcFit(
         fitted, scale=scale, shift=round(shift, 3), r=r_fit,
-        part_gain=part_gain, part_shift=part_d * FIT_HOP, part_lines=part_lines,
+        part_gain=part_gain, part_shift=part_d * FIT_HOP, part_lines=part_lines, part_r=part_r,
     )
 
 
@@ -340,17 +349,17 @@ def _section_off(
 def _worst_part(
     windows: list[tuple[float, float]], units: list[int], a: np.ndarray, scale: float, lag: int,
     lags: np.ndarray, frames: int,
-) -> tuple[float, int, int]:
+) -> tuple[float, int, int, float]:
     """The part (lines before or after a cut) that most prefers another shift.
 
-    Returns ``(gain, d, lines)``: how much better the part fits at its own best
-    shift ``lag + d`` (``|d|`` above PART_TOLERANCE_SECONDS) than at ``lag``,
-    scaled to a PART_LINES-line part (see PART_GAIN_R); ``(0.0, 0, 0)`` when
-    the song is too short to split.
+    Returns ``(gain, d, lines, r)``: how much better the part fits at its own
+    best shift ``lag + d`` (``|d|`` above PART_TOLERANCE_SECONDS) than at
+    ``lag``, scaled to a PART_LINES-line part (see PART_GAIN_R), and its
+    correlation there; ``(0.0, 0, 0, 0.0)`` when the song is too short to split.
     """
     order = sorted(range(len(windows)), key=lambda i: windows[i][0])
     least = min(PART_LINES, len(order) // 2)
-    worst = (0.0, 0, 0)
+    worst = (0.0, 0, 0, 0.0)
     if least < 4:
         return worst
     near = np.abs(lags - lag) <= 1
@@ -369,7 +378,7 @@ def _worst_part(
             alt = int(np.argmax(np.where(far, rs, -2.0)))
             gain = (float(rs[alt]) - float(rs[near].max())) * math.sqrt(len(part) / PART_LINES)
             if gain > worst[0]:
-                worst = (gain, int(lags[alt]) - lag, len(part))
+                worst = (gain, int(lags[alt]) - lag, len(part), float(rs[alt]))
     return worst
 
 

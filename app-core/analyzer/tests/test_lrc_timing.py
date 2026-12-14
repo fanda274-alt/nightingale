@@ -125,6 +125,21 @@ class FitLineWindowsTest(unittest.TestCase):
         end = self.sung[25][0]
         self.assertIsNone(self.fit(activity(self.sung, end), end).windows)
 
+    def test_correct_lrc_with_a_repeated_section_echoed_later_is_kept(self):
+        # Real vocal stems carry backing vocals and repeated choruses: the
+        # later lines' pattern also sounds 8 s on, so that part fits somewhat
+        # better there, but still worse than the whole LRC fits as written.
+        # Rejecting it threw the correct line timings away ("Embers": lines
+        # 2-28 s off after whole-song alignment).
+        a = activity(self.sung, self.duration + 30, noise=0.2)
+        echo = activity(self.sung[14:], self.duration + 30, shift=8.0, noise=0.0, seed=5)
+        echo &= np.random.default_rng(3).random(echo.size) < 0.9
+        fit = self.fit(a | echo, self.duration + 30)
+        self.assertGreater(fit.part_gain, lrc_sync.PART_GAIN_R)
+        self.assertLess(fit.part_r, fit.r)
+        self.assertIsNotNone(fit.windows, fit.reason)
+        self.assertEqual((fit.shift, fit.scale), (0.0, 1.0))
+
     def test_silent_vocals_reject(self):
         self.assertIsNone(self.fit(np.zeros(int(self.duration / HOP), dtype=bool)).windows)
 
