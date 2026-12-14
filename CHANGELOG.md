@@ -60,6 +60,7 @@ below.
 - Lyrics are found on NetEase again: its old search address had started answering with an encrypted reply, so every Korean song lost that source.
 - Another singer's song of the same name (e.g. "감기" by BEVY MACO for 이기찬's "감기") is no longer picked on its own when the singer is named in Latin letters that cannot spell the tagged Korean name; it is only listed.
 - A Korean title written with spaces is also searched with them removed, so "눈물 샤워" finds lyrics listed as "눈물샤워".
+- Correct line timings from LRCLIB are no longer thrown away as "another version of the song" when a repeated chorus also fits a few seconds off; the whole-song alignment that followed left lines squeezed or missing (often around the first chorus) and up to tens of seconds off.
 - The sentence data word alignment needs (NLTK punkt_tab) is downloaded during setup and checked before alignment, so a song analysed while offline no longer fails at the very end with a bare "LookupError".
 
 ## [1.4.1] - 2026-11-09
