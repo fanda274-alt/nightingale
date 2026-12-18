@@ -1492,7 +1492,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         lyrics_path.as_deref(),
         song.language.as_deref(),
     );
-    if let Some(lang) = language_hint {
+    if let Some(lang) = &language_hint {
         cmd_json["language"] = serde_json::json!(lang);
     }
 
@@ -1511,6 +1511,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         cache,
         lyrics_path.is_some(),
         config.tj_timing(),
+        language_hint.is_some(),
         initial_hash,
         file_hash,
     ) {
@@ -1756,15 +1757,25 @@ fn is_cancelled(initial_hash: &str, file_hash: &str) -> bool {
 /// for lyrics to align, with TJ timing on in the settings, for a song not
 /// analyzed yet whose timing the user did not choose themselves (an `.off`
 /// marker under either of its hashes).
+///
+/// And only with a language sent along (`language_known`): the analyzer
+/// stamps the TJ transcript with that language, or else with the one its own
+/// rule reads from the script (`lyrics_language` in
+/// `analyzer/tj_transcript.py`), and leaves the video unused when neither
+/// names one. The language sent comes from the lyrics' script first
+/// ([`analysis_language`]), by a rule that finds Korean or Japanese wherever
+/// that one does, so without it the 10-30 MB video was downloaded for nothing.
 fn tj_lookup_wanted(
     cache: &CacheDir,
     has_lyrics: bool,
     tj_timing: bool,
+    language_known: bool,
     initial_hash: &str,
     file_hash: &str,
 ) -> bool {
     has_lyrics
         && tj_timing
+        && language_known
         && !cache.transcript_path(file_hash).is_file()
         && crate::song_finder::tj_allowed(&cache.path, file_hash)
         && crate::song_finder::tj_allowed(&cache.path, initial_hash)
@@ -2430,6 +2441,21 @@ mod tests {
         );
     }
 
+    /// The TJ transcript takes the language sent with the analysis, else its
+    /// own reading of the script: Korean from 30% Hangul, Japanese from 10%
+    /// kana (`lyrics_language` in `analyzer/tj_transcript.py`). The language
+    /// sent comes from the script first, so it must name Korean and Japanese
+    /// at least from those shares, or a TJ video it could use is skipped.
+    #[test]
+    fn the_lyrics_script_names_every_language_the_tj_transcript_would() {
+        let korean = ["사랑해 love you"]; // 3 of 10 letters Hangul
+        let japanese = ["あ abcdefghi"]; // 1 of 10 letters kana
+        let english = ["Hold me closer tonight"];
+        assert_eq!(crate::lyrics_search::script_language(&korean), Some("ko"));
+        assert_eq!(crate::lyrics_search::script_language(&japanese), Some("ja"));
+        assert_eq!(crate::lyrics_search::script_language(&english), None);
+    }
+
     #[test]
     fn lyrics_saved_under_the_placeholder_follow_the_rekey() {
         let dir = std::env::temp_dir().join(format!(
@@ -2629,11 +2655,16 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let cache = CacheDir { path: dir.clone() };
-        let wanted = |lyrics, tj_timing| tj_lookup_wanted(&cache, lyrics, tj_timing, "remote", "h");
+        let wanted =
+            |lyrics, tj_timing| tj_lookup_wanted(&cache, lyrics, tj_timing, true, "remote", "h");
 
         assert!(wanted(true, true));
         assert!(!wanted(false, true), "transcription needs no lyric timing");
         assert!(!wanted(true, false), "TJ timing off in the settings");
+        assert!(
+            !tj_lookup_wanted(&cache, true, true, false, "remote", "h"),
+            "no language for the lyrics: the analyzer would leave the video unused"
+        );
         let files = |dir: &Path| std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0);
         assert_eq!(
             files(&dir),
