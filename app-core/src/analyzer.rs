@@ -78,37 +78,37 @@ impl AnalysisQueue {
         let _ = library_db::analysis_queue_save_rows(&rows);
     }
 
-    pub fn clear() {
-        let _ = library_db::analysis_queue_clear();
-    }
-
-    /// Empties the persisted queue the last run left and returns the songs it
-    /// was still going to analyze (queued, or cut off mid-analysis by a power
-    /// cut or an update), for [`resume_interrupted_analysis`].
+    /// Returns the songs the persisted queue the last run left was still
+    /// going to analyze (queued, or cut off mid-analysis by a power cut or an
+    /// update), for [`resume_interrupted_analysis`]. Their rows stay, marked
+    /// queued, until they are queued again; only the others are removed. The
+    /// queue used to be emptied here, so a power cut before the songs were
+    /// queued again (the car PC starts with the engine) lost every one.
     pub(crate) fn take_interrupted() -> Vec<String> {
-        let queue = Self::load();
-        Self::clear();
-        queue.interrupted_hashes(|hash| {
+        let pending = Self::load().interrupted(|hash| {
             library_db::load_song_by_hash(hash)
                 .ok()
                 .flatten()
                 .map(|song| song.is_analyzed)
-        })
+        });
+        pending.save();
+        let mut hashes: Vec<String> = pending.entries.into_keys().collect();
+        hashes.sort();
+        hashes
     }
 
     /// Queued and analyzing entries whose song is still in the library and not
-    /// analyzed (`is_analyzed` gives `None` for a song that is gone), sorted.
-    /// Failed entries are dropped, as a restart always did.
-    fn interrupted_hashes(&self, is_analyzed: impl Fn(&str) -> Option<bool>) -> Vec<String> {
-        let mut hashes: Vec<String> = self
+    /// analyzed (`is_analyzed` gives `None` for a song that is gone), all
+    /// queued. Failed entries are dropped, as a restart always did.
+    fn interrupted(&self, is_analyzed: impl Fn(&str) -> Option<bool>) -> Self {
+        let entries = self
             .entries
             .iter()
             .filter(|(_, status)| !matches!(status, QueuedStatus::Failed(_)))
             .filter(|(hash, _)| is_analyzed(hash) == Some(false))
-            .map(|(hash, _)| hash.clone())
+            .map(|(hash, _)| (hash.clone(), QueuedStatus::Queued))
             .collect();
-        hashes.sort();
-        hashes
+        Self { entries }
     }
 }
 
@@ -122,8 +122,15 @@ impl AnalysisQueue {
 /// queues the song), which an in-memory mark said; a full analysis would
 /// overwrite the provided timing, so the mark is set again.
 pub(crate) fn resume_interrupted_analysis(hashes: Vec<String>) -> usize {
-    // Without a finished setup every song would only fail to start.
-    if hashes.is_empty() || !crate::vendor::is_ready() {
+    // Without a finished setup every song would only fail to start; a row
+    // left queued would make "analyze all" skip its song.
+    if !crate::vendor::is_ready() {
+        for hash in &hashes {
+            remove_from_queue(hash);
+        }
+        return 0;
+    }
+    if hashes.is_empty() {
         return 0;
     }
     let cache = CacheDir::new();
@@ -2250,7 +2257,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_restart_resumes_the_songs_left_in_the_queue() {
+    fn a_restart_keeps_the_songs_left_in_the_queue() {
         // What the last run left behind when the power was cut.
         let queue = AnalysisQueue {
             entries: [
@@ -2269,9 +2276,12 @@ mod tests {
             "done_since" => Some(true),
             _ => Some(false),
         };
+        let kept = queue.interrupted(is_analyzed).entries;
         assert_eq!(
-            queue.interrupted_hashes(is_analyzed),
-            ["cut_off", "queued"],
+            kept,
+            HashMap::from(
+                ["cut_off", "queued"].map(|hash| (hash.to_string(), QueuedStatus::Queued))
+            ),
             "failed, removed and analyzed songs are not queued again"
         );
     }
