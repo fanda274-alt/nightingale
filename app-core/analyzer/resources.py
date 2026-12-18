@@ -521,7 +521,7 @@ def ensure_punkt_tab() -> None:
     print("[nightingale:LOG] Downloading NLTK punkt_tab for word alignment", flush=True)
     try:
         nltk.download("punkt_tab", download_dir=target, quiet=True, raise_on_error=True)
-    except Exception as e:  # noqa: BLE001 - any failure means "not installed"
+    except Exception as e:  # any failure means "not installed"
         print(f"[nightingale:LOG] punkt_tab download failed: {e}", flush=True)
     if not installed():
         raise RuntimeError(PUNKT_TAB_MISSING)
