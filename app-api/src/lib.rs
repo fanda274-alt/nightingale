@@ -340,6 +340,12 @@ impl std::fmt::Display for CommandError {
 
 impl std::error::Error for CommandError {}
 
+impl From<app_core::ConfigNotSaved> for CommandError {
+    fn from(error: app_core::ConfigNotSaved) -> Self {
+        Self::internal(error)
+    }
+}
+
 type ApiError = CommandError;
 type CmdResult = Result<Value, CommandError>;
 
@@ -383,7 +389,7 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
             let config = blocking(move || {
                 app_core::answer_light_analysis_settings(args.apply, args.fast_separator)
             })
-            .await?;
+            .await??;
             Ok(serde_json::to_value(config).map_err(serde_err)?)
         }
         "analysis_defaults" => {
@@ -430,19 +436,19 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
         "create_profile" => {
             let args: NameArgs = deserialize(payload)?;
             let mut store = ProfileStore::load();
-            store.create_profile(args.name);
+            store.create_profile(args.name).map_err(profiles_err)?;
             Ok(Value::Null)
         }
         "switch_profile" => {
             let args: NameArgs = deserialize(payload)?;
             let mut store = ProfileStore::load();
-            store.switch_profile(&args.name);
+            store.switch_profile(&args.name).map_err(profiles_err)?;
             Ok(Value::Null)
         }
         "delete_profile" => {
             let args: NameArgs = deserialize(payload)?;
             let mut store = ProfileStore::load();
-            store.delete_profile(&args.name);
+            store.delete_profile(&args.name).map_err(profiles_err)?;
             Ok(Value::Null)
         }
         "add_score" => {
@@ -455,7 +461,9 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
             }
             let args: Args = deserialize(payload)?;
             let mut store = ProfileStore::load();
-            store.add_score(&args.song_hash, args.score, args.profile.as_deref());
+            store
+                .add_score(&args.song_hash, args.score, args.profile.as_deref())
+                .map_err(profiles_err)?;
             Ok(Value::Null)
         }
 
@@ -1228,6 +1236,10 @@ fn read_log_tail() -> String {
 
 fn serde_err(e: serde_json::Error) -> ApiError {
     ApiError::internal(format!("serialise: {e}"))
+}
+
+fn profiles_err(error: std::io::Error) -> ApiError {
+    ApiError::internal(format!("profiles.json could not be saved: {error}"))
 }
 
 fn blocking_task_err(error: tokio::task::JoinError) -> ApiError {

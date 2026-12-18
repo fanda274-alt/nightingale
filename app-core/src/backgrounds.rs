@@ -214,14 +214,15 @@ pub fn import_custom_background_file(
     std::fs::copy(&source_path, &destination)
         .map_err(|error| format!("failed importing background: {error}"))?;
 
-    let (config, ()) = AppConfig::update(|config| {
+    let (config, ()) = AppConfig::try_update(|config| {
         config.custom_backgrounds.push(CustomBackground {
             id,
             name,
             background_type,
             source: CustomBackgroundSource::Managed { file_name },
         });
-    });
+        Ok::<_, String>(())
+    })?;
     Ok(config)
 }
 
@@ -229,14 +230,15 @@ pub fn add_custom_background_url(name: String, url: String) -> Result<AppConfig,
     let url = validate_remote_url(&url)?;
     let background_type = custom_background_kind_for_name(url.path())?;
     let name = normalized_name(&name)?;
-    let (config, ()) = AppConfig::update(|config| {
+    let (config, ()) = AppConfig::try_update(|config| {
         config.custom_backgrounds.push(CustomBackground {
             id: format!("{:032x}", rand::random::<u128>()),
             name,
             background_type,
             source: CustomBackgroundSource::Url { url: url.into() },
         });
-    });
+        Ok::<_, String>(())
+    })?;
     Ok(config)
 }
 

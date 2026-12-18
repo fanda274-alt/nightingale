@@ -315,7 +315,10 @@ pub fn run_vendor_setup(
         crate::library_db::rebase_song_album_art_cache_paths(&old_songs_cache, new_songs_cache)?;
     }
 
-    crate::config::AppConfig::update(|cfg| cfg.cache_paths = separate_targets);
+    crate::config::AppConfig::try_update(|cfg| {
+        cfg.cache_paths = separate_targets;
+        Ok::<_, String>(())
+    })?;
 
     if !cleared_vendor {
         emit(

@@ -67,46 +67,44 @@ impl ProfileStore {
     }
 
     pub fn save(&self) {
-        self.save_to(&profiles_path());
+        if let Err(error) = self.save_to(&profiles_path()) {
+            tracing::warn!("failed writing profiles: {error}");
+        }
     }
 
-    fn save_to(&self, path: &Path) {
+    fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
 
-        if let Ok(json) = serde_json::to_string_pretty(self)
-            && let Err(error) = crate::config::write_atomic(path, json.as_bytes())
-        {
-            tracing::warn!("failed writing profiles: {error}");
-        }
+        let json = serde_json::to_string_pretty(self)?;
+        crate::config::write_atomic(path, json.as_bytes())
     }
 
     /// Applies `change` to the stored profiles under [`PROFILES_LOCK`], saves
     /// them when it reports a change, and leaves `self` equal to what is on
     /// disk. The change is applied to a fresh read, not to `self`, so a
-    /// concurrent command's save is never overwritten with a stale copy.
-    fn update_at(&mut self, path: &Path, change: impl FnOnce(&mut Self) -> bool) {
+    /// concurrent command's save is never overwritten with a stale copy. An
+    /// error when the stored profiles could not be read or saved; `self` is
+    /// then left as it was.
+    fn update_at(
+        &mut self,
+        path: &Path,
+        change: impl FnOnce(&mut Self) -> bool,
+    ) -> std::io::Result<()> {
         let _guard = PROFILES_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut fresh = match Self::read_from(path) {
-            Ok(store) => store,
-            Err(error) => {
-                tracing::warn!(
-                    "profiles.json could not be read ({error}); the change was not saved"
-                );
-                return;
-            }
-        };
+        let mut fresh = Self::read_from(path)?;
         if change(&mut fresh) {
-            fresh.save_to(path);
+            fresh.save_to(path)?;
         }
         *self = fresh;
+        Ok(())
     }
 
-    pub fn create_profile(&mut self, name: String) {
-        self.update_at(&profiles_path(), |store| store.apply_create_profile(name));
+    pub fn create_profile(&mut self, name: String) -> std::io::Result<()> {
+        self.update_at(&profiles_path(), |store| store.apply_create_profile(name))
     }
 
     fn apply_create_profile(&mut self, name: String) -> bool {
@@ -118,7 +116,7 @@ impl ProfileStore {
         true
     }
 
-    pub fn switch_profile(&mut self, name: &str) {
+    pub fn switch_profile(&mut self, name: &str) -> std::io::Result<()> {
         self.update_at(&profiles_path(), |store| {
             if store.profiles.contains(&name.to_string()) {
                 store.active = Some(name.to_string());
@@ -126,10 +124,10 @@ impl ProfileStore {
             } else {
                 false
             }
-        });
+        })
     }
 
-    pub fn delete_profile(&mut self, name: &str) {
+    pub fn delete_profile(&mut self, name: &str) -> std::io::Result<()> {
         self.update_at(&profiles_path(), |store| {
             store.profiles.retain(|n| n != name);
 
@@ -139,13 +137,18 @@ impl ProfileStore {
                 store.active = store.profiles.first().cloned();
             }
             true
-        });
+        })
     }
 
-    pub fn add_score(&mut self, song_hash: &str, score: u32, profile: Option<&str>) {
+    pub fn add_score(
+        &mut self,
+        song_hash: &str,
+        score: u32,
+        profile: Option<&str>,
+    ) -> std::io::Result<()> {
         self.update_at(&profiles_path(), |store| {
             store.apply_add_score(song_hash, score, profile)
-        });
+        })
     }
 
     fn apply_add_score(&mut self, song_hash: &str, score: u32, profile: Option<&str>) -> bool {
@@ -220,10 +223,36 @@ mod tests {
             scores: Vec::new(),
         };
 
-        store.update_at(&path, |store| store.apply_create_profile("kid".to_string()));
+        let changed = store.update_at(&path, |store| store.apply_create_profile("kid".to_string()));
 
+        assert!(changed.is_err(), "a change that was not stored is an error");
         assert!(path.symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(store.profiles, ["mom", "dad"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_change_that_could_not_be_written_is_an_error() {
+        // The folder `profiles.json` goes in is a link to one that is gone:
+        // the profiles read as none, and no save can be written there.
+        let dir = std::env::temp_dir().join(format!(
+            "nightingale-profiles-unwritable-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = dir.join("settings");
+        std::os::unix::fs::symlink("gone", &folder).unwrap();
+        let mut store = ProfileStore::default();
+
+        let changed = store.update_at(&folder.join("profiles.json"), |store| {
+            store.apply_create_profile("kid".to_string())
+        });
+
+        assert!(changed.is_err(), "a change that was not stored is an error");
+        assert!(store.profiles.is_empty());
+        assert!(!dir.join("gone").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -235,7 +264,8 @@ mod tests {
         let singers: Vec<String> = (0..8).map(|i| format!("singer{i}")).collect();
         let mut seed = ProfileStore::default();
         for singer in &singers {
-            seed.update_at(&path, |store| store.apply_create_profile(singer.clone()));
+            seed.update_at(&path, |store| store.apply_create_profile(singer.clone()))
+                .unwrap();
         }
 
         std::thread::scope(|scope| {
@@ -243,9 +273,11 @@ mod tests {
                 let path = &path;
                 scope.spawn(move || {
                     let mut store = ProfileStore::load_from(path);
-                    store.update_at(path, |store| {
-                        store.apply_add_score("song", 90, Some(singer.as_str()))
-                    });
+                    store
+                        .update_at(path, |store| {
+                            store.apply_add_score("song", 90, Some(singer.as_str()))
+                        })
+                        .unwrap();
                 });
             }
         });
@@ -264,7 +296,9 @@ mod tests {
         let cut = br#"{"active":"a","profiles":["a"],"scores":[{"profile":"a","so"#;
         std::fs::write(&path, cut).unwrap();
 
-        ProfileStore::default().update_at(&path, |store| store.apply_create_profile("b".into()));
+        ProfileStore::default()
+            .update_at(&path, |store| store.apply_create_profile("b".into()))
+            .unwrap();
 
         assert_eq!(
             std::fs::read(dir.join("profiles.json.unreadable")).unwrap(),

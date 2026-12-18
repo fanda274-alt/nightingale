@@ -678,7 +678,9 @@ impl AppConfig {
 
         if should_save {
             // Not `save`: `update` holds the lock while it loads.
-            config.write_to_disk_at(path);
+            if let Err(error) = config.write_to_disk_at(path) {
+                tracing::warn!("failed writing config: {error}");
+            }
         }
 
         (config, true)
@@ -696,44 +698,65 @@ impl AppConfig {
     /// returned. Commands used to load, change and save their own copy, so
     /// two at once (a window move saving its size while the settings page
     /// saves, a language override during a library change) lost one change.
+    /// A change that could not be saved is only logged.
     pub fn update<R>(change: impl FnOnce(&mut Self) -> R) -> (Self, R) {
-        let result: Result<_, std::convert::Infallible> =
-            Self::try_update(|config| Ok(change(config)));
-        match result {
-            Ok(saved) => saved,
+        let changed: Result<_, std::convert::Infallible> =
+            Self::change_at(&config_path(), |config| Ok(change(config)));
+        let (config, result, saved) = match changed {
+            Ok(changed) => changed,
             Err(never) => match never {},
+        };
+        if let Err(error) = saved {
+            tracing::warn!("{error}");
         }
+        (config, result)
     }
 
-    /// Like [`AppConfig::update`], but nothing is saved when `change` fails.
-    pub fn try_update<R, E>(
+    /// Like [`AppConfig::update`], but nothing is saved when `change` fails,
+    /// and a change that could not be saved is an error.
+    pub fn try_update<R, E: From<ConfigNotSaved>>(
         change: impl FnOnce(&mut Self) -> Result<R, E>,
     ) -> Result<(Self, R), E> {
         Self::try_update_at(&config_path(), change)
     }
 
-    fn try_update_at<R, E>(
+    fn try_update_at<R, E: From<ConfigNotSaved>>(
         path: &Path,
         change: impl FnOnce(&mut Self) -> Result<R, E>,
     ) -> Result<(Self, R), E> {
-        let ((config, _), result) = locked_update(
+        let (config, result, saved) = Self::change_at(path, change)?;
+        saved?;
+        Ok((config, result))
+    }
+
+    /// Loads, changes and saves the config at `path` under [`CONFIG_LOCK`];
+    /// the last value says whether the changed config was stored.
+    fn change_at<R, E>(
+        path: &Path,
+        change: impl FnOnce(&mut Self) -> Result<R, E>,
+    ) -> Result<(Self, R, Result<(), ConfigNotSaved>), E> {
+        let ((config, _), result, saved) = locked_update(
             &CONFIG_LOCK,
             || Self::load_at(path),
             |(config, writable): &(Self, bool)| {
                 if *writable {
-                    config.write_to_disk_at(path);
+                    config.write_to_disk_at(path).map_err(ConfigNotSaved::Write)
+                } else {
+                    Err(ConfigNotSaved::Unreadable)
                 }
             },
             |(config, _)| change(config),
         )?;
-        Ok((config, result))
+        Ok((config, result, saved))
     }
 
     fn write_to_disk(&self) {
-        self.write_to_disk_at(&config_path());
+        if let Err(error) = self.write_to_disk_at(&config_path()) {
+            tracing::warn!("failed writing config: {error}");
+        }
     }
 
-    fn write_to_disk_at(&self, path: &Path) {
+    fn write_to_disk_at(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -753,11 +776,8 @@ impl AppConfig {
             .library_sources
             .first()
             .map(|entry| entry.source.clone());
-        if let Ok(json) = serde_json::to_string_pretty(&for_disk)
-            && let Err(error) = write_atomic(path, json.as_bytes())
-        {
-            tracing::warn!("failed writing config: {error}");
-        }
+        let json = serde_json::to_string_pretty(&for_disk)?;
+        write_atomic(path, json.as_bytes())
     }
 
     /// True while the user has not chosen any of the analysis model settings.
@@ -956,6 +976,31 @@ fn has_plaintext_secret(src: &LibrarySource) -> bool {
 /// `PROFILES_LOCK` for `profiles.json`).
 static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
+/// Why a change to `config.json` was not stored.
+#[derive(Debug)]
+pub enum ConfigNotSaved {
+    /// The file is there but could not be read, so it is not saved over.
+    Unreadable,
+    Write(std::io::Error),
+}
+
+impl std::fmt::Display for ConfigNotSaved {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreadable => formatter.write_str("config.json could not be read"),
+            Self::Write(error) => write!(formatter, "config.json could not be saved: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigNotSaved {}
+
+impl From<ConfigNotSaved> for String {
+    fn from(error: ConfigNotSaved) -> Self {
+        error.to_string()
+    }
+}
+
 /// Loads, changes and saves under `lock`, saving only when `change` succeeds.
 /// [`AppConfig::load`] starts from defaults and saves them when `config.json`
 /// does not parse (say a field whose type another build changed). Keep the
@@ -1051,17 +1096,17 @@ fn read_config_text(path: &Path) -> std::io::Result<Option<String>> {
     })
 }
 
-fn locked_update<T, R, E>(
+fn locked_update<T, R, S, E>(
     lock: &Mutex<()>,
     load: impl FnOnce() -> T,
-    save: impl FnOnce(&T),
+    save: impl FnOnce(&T) -> S,
     change: impl FnOnce(&mut T) -> Result<R, E>,
-) -> Result<(T, R), E> {
+) -> Result<(T, R, S), E> {
     let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let mut fresh = load();
     let result = change(&mut fresh)?;
-    save(&fresh);
-    Ok((fresh, result))
+    let saved = save(&fresh);
+    Ok((fresh, result, saved))
 }
 
 /// Replaces `path` with `contents` so that a power cut leaves either the old
@@ -1156,13 +1201,38 @@ mod write_atomic_tests {
         let path = dir.join("config.json");
         std::os::unix::fs::symlink("config.json", &path).unwrap();
 
-        let (_, ()) = super::AppConfig::try_update_at(&path, |config| {
+        let changed = super::AppConfig::try_update_at(&path, |config| {
             config.tj_timing = Some(false);
-            Ok::<(), std::convert::Infallible>(())
-        })
-        .unwrap();
+            Ok::<(), String>(())
+        });
 
-        assert!(path.symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(changed.is_err(), "a change that was not stored is an error");
+        assert_eq!(
+            std::fs::read_link(&path).unwrap(),
+            std::path::Path::new("config.json")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_change_that_could_not_be_written_is_an_error() {
+        // The folder `config.json` goes in is a link to one that is gone:
+        // the config reads as missing, and no save can be written there.
+        let dir =
+            std::env::temp_dir().join(format!("nightingale-unwritable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = dir.join("settings");
+        std::os::unix::fs::symlink("gone", &folder).unwrap();
+
+        let changed = super::AppConfig::try_update_at(&folder.join("config.json"), |config| {
+            config.tj_timing = Some(false);
+            Ok::<(), String>(())
+        });
+
+        assert!(changed.is_err(), "a change that was not stored is an error");
+        assert!(!dir.join("gone").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

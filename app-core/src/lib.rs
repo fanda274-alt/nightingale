@@ -46,8 +46,8 @@ pub use cache::{
     set_default_data_path,
 };
 pub use config::{
-    AnalysisDefaults, AppConfig, LibrarySource, LibrarySourceEntry, LightAnalysisSuggestion,
-    WindowState,
+    AnalysisDefaults, AppConfig, ConfigNotSaved, LibrarySource, LibrarySourceEntry,
+    LightAnalysisSuggestion, WindowState,
 };
 pub use library_db::{init_library, library_db_path};
 pub use library_menu::{LibraryMenuItem, LibraryMenuItems, load_library_menu_items};
@@ -127,7 +127,7 @@ fn sync_library_meta(config: &AppConfig) -> Result<(), String> {
 
 pub fn replace_library_sources(sources: Vec<LibrarySource>) -> Result<AppConfig, String> {
     library_db::bump_scan_generation();
-    let (config, previous) = AppConfig::update(|config| {
+    let (config, previous) = AppConfig::try_update(|config| {
         let previous: Vec<String> = config
             .library_sources
             .iter()
@@ -135,8 +135,8 @@ pub fn replace_library_sources(sources: Vec<LibrarySource>) -> Result<AppConfig,
             .collect();
         config.replace_sources(sources);
         config.last_folder = None;
-        previous
-    });
+        Ok::<_, String>(previous)
+    })?;
 
     for id in previous {
         if config.source_by_id(&id).is_none() {
@@ -152,7 +152,7 @@ pub fn replace_library_sources(sources: Vec<LibrarySource>) -> Result<AppConfig,
 }
 
 pub fn set_library_source(source: LibrarySource) -> Result<AppConfig, String> {
-    let (config, (previous, entry)) = AppConfig::update(|config| {
+    let (config, (previous, entry)) = AppConfig::try_update(|config| {
         let previous = config
             .library_sources
             .iter()
@@ -160,8 +160,8 @@ pub fn set_library_source(source: LibrarySource) -> Result<AppConfig, String> {
             .map(|entry| entry.id.clone());
         let entry = config.upsert_source(source);
         config.last_folder = None;
-        (previous, entry)
-    });
+        Ok::<_, String>((previous, entry))
+    })?;
 
     if let Some(previous) = previous
         && previous != entry.id
@@ -195,11 +195,12 @@ pub fn remove_library_source(id: &str) -> Result<AppConfig, String> {
 
 pub fn clear_library_sources() -> Result<AppConfig, String> {
     library_db::bump_scan_generation();
-    let (config, ()) = AppConfig::update(|config| {
+    let (config, ()) = AppConfig::try_update(|config| {
         config.library_sources.clear();
         config.library_source = None;
         config.last_folder = None;
-    });
+        Ok::<_, String>(())
+    })?;
     library_db::replace_all_songs_sorted(&[]).map_err(|error| error.to_string())?;
     library_db::analysis_queue_clear().map_err(|error| error.to_string())?;
     library_db::clear_playlists().map_err(|error| error.to_string())?;
@@ -221,8 +222,11 @@ pub fn light_analysis_settings_suggested() -> Option<LightAnalysisSuggestion> {
 /// settings to the light ones; with `fast_separator`, which the user has to
 /// pick on its own, the vocal separator to Demucs. Either way the notice is
 /// not shown again.
-pub fn answer_light_analysis_settings(apply: bool, fast_separator: bool) -> AppConfig {
-    let (config, ()) = AppConfig::update(|config| {
+pub fn answer_light_analysis_settings(
+    apply: bool,
+    fast_separator: bool,
+) -> Result<AppConfig, ConfigNotSaved> {
+    let (config, ()) = AppConfig::try_update(|config| {
         if apply {
             config.apply_light_transcription_settings();
         }
@@ -230,8 +234,9 @@ pub fn answer_light_analysis_settings(apply: bool, fast_separator: bool) -> AppC
             config.apply_fast_separator();
         }
         config.light_settings_notice_dismissed = Some(true);
-    });
-    config
+        Ok::<_, ConfigNotSaved>(())
+    })?;
+    Ok(config)
 }
 
 /// The analysis settings a fresh install picks on this PC (light ones without

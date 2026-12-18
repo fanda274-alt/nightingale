@@ -891,7 +891,10 @@ pub fn change_app_data_path(new_path: PathBuf) -> Result<PathBuf, String> {
         if !same_path(&new_root, &default_root) {
             crate::library_db::rebase_song_album_art_paths(&default_root, &new_root)?;
         }
-        crate::config::AppConfig::update(|cfg| cfg.data_path = Some(new_root.clone()));
+        crate::config::AppConfig::try_update(|cfg| {
+            cfg.data_path = Some(new_root.clone());
+            Ok::<_, String>(())
+        })?;
         crate::library_db::reconnect_library_at_root(&new_root)?;
         return Ok(new_root);
     }
@@ -907,7 +910,10 @@ pub fn change_app_data_path(new_path: PathBuf) -> Result<PathBuf, String> {
     crate::library_db::rebase_song_album_art_paths(&old_root, &new_root)?;
     crate::library_db::reconnect_library_at_root(&new_root)?;
 
-    crate::config::AppConfig::update(|cfg| cfg.data_path = Some(new_root.clone()));
+    crate::config::AppConfig::try_update(|cfg| {
+        cfg.data_path = Some(new_root.clone());
+        Ok::<_, String>(())
+    })?;
     cleanup_migrated_source_entries(&old_root, &migrated);
 
     Ok(new_root)
