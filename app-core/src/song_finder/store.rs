@@ -47,7 +47,8 @@ fn new_job(
 }
 
 impl SongFinderStore {
-    /// Reads the store; a missing or unreadable file gives an empty store.
+    /// Reads the store; a missing or unreadable file gives an empty store,
+    /// which is not saved over a file that is there but could not be read.
     /// Jobs that were mid-flight when the app closed go back to pending.
     pub(crate) fn load_from(path: &Path) -> Self {
         let mut store = match crate::config::read_settings_file(path) {
@@ -65,8 +66,14 @@ impl SongFinderStore {
             }),
             Ok(None) => Self::default(),
             Err(error) => {
-                warn!("[song-finder] could not read {}: {error}", path.display());
-                Self::default()
+                warn!(
+                    "[song-finder] could not read {} ({error}); not saving over it",
+                    path.display()
+                );
+                Self {
+                    read_failed: true,
+                    ..Self::default()
+                }
             }
         };
         store.reset_interrupted();
@@ -78,17 +85,16 @@ impl SongFinderStore {
     }
 
     pub(crate) fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        if self.read_failed {
+            return Err(std::io::Error::other(
+                "the job list could not be read at start; not saving over it",
+            ));
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        let mut file = std::fs::File::create(&tmp)?;
-        std::io::Write::write_all(&mut file, json.as_bytes())?;
-        // A power cut on the car PC must not leave a truncated store behind.
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, path)
+        crate::config::write_atomic(path, json.as_bytes())
     }
 
     pub(crate) fn reset_interrupted(&mut self) {
@@ -300,5 +306,39 @@ mod tests {
         // A pick whose job failed is free again.
         store.job_mut(&single).expect("job").status = JobStatus::Failed;
         assert_eq!(store.taken_ids(&batch, DownloadMode::Video), ["downloaded1"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_job_list_that_cannot_be_read_is_not_saved_over() {
+        let dir = std::env::temp_dir().join(format!(
+            "nightingale-song-finder-{}-{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        // A link to itself is there but never reads, as a file a virus
+        // scanner holds open does on Windows.
+        let path = dir.join("song_finder.json");
+        std::os::unix::fs::symlink("song_finder.json", &path).expect("link");
+
+        let mut store = SongFinderStore::load_from(&path);
+        store.add_batch("좋은 날", DownloadMode::Video, 1);
+        let saved = store.save_to(&path);
+
+        let kept = path
+            .symlink_metadata()
+            .expect("meta")
+            .file_type()
+            .is_symlink();
+        assert!(kept, "the job history was saved over");
+        assert!(saved.is_err());
+
+        let fresh = dir.join("fresh.json");
+        let mut store = SongFinderStore::load_from(&fresh);
+        store.add_batch("좋은 날", DownloadMode::Video, 1);
+        store.save_to(&fresh).expect("a missing file is saved");
+        assert_eq!(SongFinderStore::load_from(&fresh).jobs, store.jobs);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

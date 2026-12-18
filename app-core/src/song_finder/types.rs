@@ -160,4 +160,8 @@ pub(crate) struct SongFinderStore {
     pub(crate) settings: SongFinderSettings,
     pub(crate) jobs: Vec<SongFinderJob>,
     pub(crate) downloaded_ids: Vec<String>,
+    /// Set when the file was there but could not be read: this store holds
+    /// none of its jobs, so it is not saved over it.
+    #[serde(skip)]
+    pub(super) read_failed: bool,
 }
