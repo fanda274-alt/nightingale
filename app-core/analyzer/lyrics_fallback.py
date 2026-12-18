@@ -524,7 +524,7 @@ def save_match(cands: list[dict], transcript: dict, duration: float | None, out_
         if not _create(out_path, content):
             log(f"Lyrics were saved to {out_path} meanwhile; keeping them")
             return None
-        pick["written"] = content
+        pick["lines"], pick["written"] = lines, content
         log(f"Using {pick['source']} lyrics '{pick['artist']} - {pick['title']}' ({len(lines)} lines, "
             f"{'synced' if windows else 'plain'}, coverage {pick['coverage']:.2f}); saved to {out_path}")
         return pick

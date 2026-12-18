@@ -136,7 +136,7 @@ class SaveMatchTest(Base):
         self.assertEqual(os.listdir(self.dir), ["abc_lyrics.json"])
 
 
-class FailedAlignmentTest(Base):
+class AlignmentTest(Base):
     def setUp(self):
         super().setUp()
         self.out = os.path.join(self.cache_dir(), "abc_lyrics.json")
@@ -144,15 +144,32 @@ class FailedAlignmentTest(Base):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def transcribe_or_align(self, align):
+    def transcribe_or_align(self, align, heard=HEARD, language_override=None):
         cand = candidate(THIS_KOREAN, name_score=1.5, delta=1.0)
         with mock.patch.object(lf, "search", return_value=([cand], 250.0)), \
-                mock.patch.object(pipeline, "transcribe_vocals", return_value=HEARD), \
+                mock.patch.object(pipeline, "transcribe_vocals", return_value=heard), \
                 mock.patch.object(pipeline, "align_lyrics", side_effect=align):
             return pipeline.transcribe_or_align(
-                "vocals.mp3", "song.mp3", "cpu", model_name="small",
+                "vocals.mp3", "song.mp3", "cpu", model_name="small", language_override=language_override,
                 internet_lyrics_path=self.out, song_title="첫눈", song_artist="누군가",
             )
+
+    def aligned_language(self, **kwargs):
+        languages = []
+
+        def align(path, *args, language_override=None, **rest):
+            languages.append(language_override)
+            return {"segments": []}
+
+        self.transcribe_or_align(align, **kwargs)
+        return languages
+
+    def test_korean_lyrics_are_aligned_as_korean_after_an_english_intro(self):
+        heard = dict(HEARD, language="en")
+        self.assertEqual(self.aligned_language(heard=heard), ["ko"])
+
+    def test_the_language_chosen_for_the_song_comes_first(self):
+        self.assertEqual(self.aligned_language(language_override="ja"), ["ja"])
 
     def test_the_internet_lyrics_go_when_their_alignment_fails(self):
         def align(path, *args, **kwargs):

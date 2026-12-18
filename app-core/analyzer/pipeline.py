@@ -15,7 +15,7 @@ from key_detect import detect_key_or_none
 from stems import separate_stems, separate_stems_uvr, separation_limit
 from transcribe import transcribe_vocals
 from align import align_lyrics
-from tj_transcript import try_tj_transcript
+from tj_transcript import lyrics_language, try_tj_transcript
 from resources import is_memory_error
 
 
@@ -210,7 +210,7 @@ def transcribe_or_align(
         result = align_lyrics(
             internet_lyrics_path, vocals_path, device,
             model_name=model_name,
-            language_override=language_override or transcript.get("language"),
+            language_override=lyrics_language(pick["lines"], language_override) or transcript.get("language"),
             whisper_model=whisper_model,
             pre_align_cleanup=pre_align_cleanup,
         )
