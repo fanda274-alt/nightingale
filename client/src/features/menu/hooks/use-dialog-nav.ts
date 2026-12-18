@@ -23,6 +23,12 @@ export const DIALOG_FOCUSABLE_SELECTOR = [
 /** Ignore confirm on the first frames after open (avoids acting on the same press that opened the dialog). */
 const CONFIRM_DEBOUNCE_MS = 150;
 
+const SINGLE_LINE_TEXT_TYPES = new Set(['text', 'search', 'url', 'email', 'tel', 'password']);
+
+/** Text fields where up/down have no editing role, so they can move between rows. */
+export const isSingleLineTextField = (el: EventTarget | null | undefined): el is HTMLInputElement =>
+  el instanceof HTMLInputElement && SINGLE_LINE_TEXT_TYPES.has(el.type);
+
 function getVisibleFocusables(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE_SELECTOR)).filter(
     (el) => el.offsetWidth > 0 || el.offsetHeight > 0,
@@ -44,6 +50,28 @@ function flatIndexFromSegmentLayout(
   }
   return flat + slotWithinSegment;
 }
+
+/** Inverse of {@link flatIndexFromSegmentLayout}; `null` when the index is outside the layout. */
+function segmentPositionFromFlatIndex(
+  segmentSizes: readonly number[],
+  flatIndex: number,
+): { segment: number; slot: number } | null {
+  let start = 0;
+  for (const [segment, size] of segmentSizes.entries()) {
+    if (flatIndex >= start && flatIndex < start + size) {
+      return { segment, slot: flatIndex - start };
+    }
+    start += size;
+  }
+  return null;
+}
+
+const stepSegment = (segment: number, segmentCount: number, up: boolean): number => {
+  if (up) {
+    return segment <= 0 ? segmentCount - 1 : segment - 1;
+  }
+  return segment >= segmentCount - 1 ? 0 : segment + 1;
+};
 
 export type UseDialogNavOptions = {
   open: boolean;
@@ -205,9 +233,61 @@ export function useDialogNav({
     if (!open || !containerRef?.current) {
       return;
     }
-    const focusables = getVisibleFocusables(containerRef.current);
-    focusables[flatFocusedIndex]?.scrollIntoView({ block: 'nearest' });
+    const target = getVisibleFocusables(containerRef.current).at(flatFocusedIndex);
+    target?.scrollIntoView({ block: 'nearest' });
+    if (isSingleLineTextField(target)) {
+      target.focus();
+    }
   }, [open, flatFocusedIndex, containerRef]);
+
+  const segmentSizesRef = useLatestRef(segmentSizes);
+
+  useEffect(() => {
+    if (!open) {
+      return undefined;
+    }
+
+    const fieldPosition = (target: EventTarget | null) => {
+      const container = containerRef?.current;
+      if (!container || !isSingleLineTextField(target) || !container.contains(target)) {
+        return null;
+      }
+      const index = getVisibleFocusables(container).indexOf(target);
+      const position = segmentPositionFromFlatIndex(segmentSizesRef.current, index);
+      return position === null ? null : { field: target, ...position };
+    };
+
+    const onFocusIn = (event: FocusEvent) => {
+      const position = fieldPosition(event.target);
+      if (position !== null) {
+        setSegmentIndex(position.segment);
+        setSlotInSegment(position.slot);
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') {
+        return;
+      }
+      const position = fieldPosition(event.target);
+      if (position === null) {
+        return;
+      }
+      event.preventDefault();
+      position.field.blur();
+      setSegmentIndex(
+        stepSegment(position.segment, segmentSizesRef.current.length, event.key === 'ArrowUp'),
+      );
+      setSlotInSegment(0);
+    };
+
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, containerRef, segmentSizesRef]);
 
   const handleNav = useCallback(
     (action: NavAction) => {
@@ -260,11 +340,8 @@ export function useDialogNav({
       };
 
       const handleVertical = (): void => {
-        if (action.up) {
-          setSegmentIndex((prev) => (prev <= 0 ? segmentCount - 1 : prev - 1));
-          setSlotInSegment(0);
-        } else if (action.down) {
-          setSegmentIndex((prev) => (prev >= segmentCount - 1 ? 0 : prev + 1));
+        if (action.up || action.down) {
+          setSegmentIndex((prev) => stepSegment(prev, segmentCount, action.up));
           setSlotInSegment(0);
         }
       };

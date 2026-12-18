@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 
 import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useDialogNav } from '@/features/menu/hooks/use-dialog-nav';
@@ -19,8 +19,10 @@ import { Input } from '@/shared/components/ui/input';
 import { Label } from '@/shared/components/ui/label';
 import { cn } from '@/shared/utils/cn';
 
+const NAV_STOPS = [1, 2];
+
 export const CreateProfileDialog = () => {
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLFormElement>(null);
 
   const [name, setName] = useState<string | null>(null);
 
@@ -29,9 +31,10 @@ export const CreateProfileDialog = () => {
 
   const open = mode === 'create-profile';
 
-  const { focusedIndex } = useDialogNav({
+  const { focusedIndex, focusSegment } = useDialogNav({
     open,
-    itemCount: 2,
+    itemCount: 3,
+    stops: NAV_STOPS,
     onBack: close,
     containerRef,
   });
@@ -46,10 +49,15 @@ export const CreateProfileDialog = () => {
     close();
   };
 
+  const submit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    void createProfile();
+  };
+
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogContent className="sm:max-w-sm">
-        <div className="contents">
+        <form ref={containerRef} className="contents" onSubmit={submit}>
           <DialogHeader>
             <DialogTitle>{t('profiles.create.createProfile')}</DialogTitle>
             <DialogDescription>
@@ -70,17 +78,15 @@ export const CreateProfileDialog = () => {
             </Field>
           </FieldGroup>
           <DialogFooter>
-            <div
-              ref={containerRef}
-              className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"
-            >
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <DialogClose asChild>
                 <Button
                   variant="outline"
                   onClick={close}
+                  onFocus={() => focusSegment(1, 0)}
                   className={cn(
                     'focus-visible:ring-0 focus-visible:border-transparent',
-                    focusedIndex === 0 && 'ring-2 ring-primary',
+                    focusedIndex === 1 && 'ring-2 ring-primary',
                   )}
                 >
                   {t('common.actions.cancel')}
@@ -89,17 +95,17 @@ export const CreateProfileDialog = () => {
               <Button
                 disabled={typeof name !== 'string' || name === ''}
                 type="submit"
-                onClick={() => void createProfile()}
+                onFocus={() => focusSegment(1, 1)}
                 className={cn(
                   'focus-visible:ring-0 focus-visible:border-transparent',
-                  focusedIndex === 1 && 'ring-2 ring-primary',
+                  focusedIndex === 2 && 'ring-2 ring-primary',
                 )}
               >
                 {t('profiles.create.create')}
               </Button>
             </div>
           </DialogFooter>
-        </div>
+        </form>
       </DialogContent>
     </Dialog>
   );
