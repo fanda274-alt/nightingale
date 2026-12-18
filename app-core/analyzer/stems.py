@@ -20,7 +20,14 @@ MAX_SEPARATION_SECONDS = 30 * 60
 in memory several times over (input, scaled copies, every separated source),
 about 4 MB per second of audio on CPU: a 2-hour recording needs ~30 GB and on
 an 8 GB PC paged Windows to a standstill for hours instead of failing, since
-paging raises no out-of-memory error."""
+paging raises no out-of-memory error. Low-memory PCs take on less (see
+:func:`separation_limit`)."""
+
+
+def separation_limit() -> float:
+    """Longest song (seconds) separation takes on with the active resource profile."""
+    cap = resources.max_separation_secs()
+    return MAX_SEPARATION_SECONDS if cap is None else min(cap, MAX_SEPARATION_SECONDS)
 
 
 def _check_decoded_length(wav_path: str, max_seconds: float | None = None) -> None:
@@ -30,7 +37,7 @@ def _check_decoded_length(wav_path: str, max_seconds: float | None = None) -> No
     otherwise failed deep inside the separator with an unrelated tensor error.
     """
     if max_seconds is None:
-        max_seconds = MAX_SEPARATION_SECONDS
+        max_seconds = separation_limit()
     with wave.open(wav_path, "rb") as w:
         frames, rate = w.getnframes(), w.getframerate()
     if frames == 0:
@@ -56,9 +63,10 @@ def _ensure_wav(audio_path: str, work_dir: str) -> str:
     wav_path = os.path.join(work_dir, "input.wav")
     # Decoding stops a second past the limit, so a recording hours long is
     # neither decoded whole nor written as a multi-GB WAV just to be refused.
-    run_ffmpeg(["-y", "-i", audio_path, "-t", str(MAX_SEPARATION_SECONDS + 1),
+    limit = separation_limit()
+    run_ffmpeg(["-y", "-i", audio_path, "-t", str(limit + 1),
                 "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", wav_path], "Audio decode")
-    _check_decoded_length(wav_path)
+    _check_decoded_length(wav_path, limit)
     return wav_path
 
 

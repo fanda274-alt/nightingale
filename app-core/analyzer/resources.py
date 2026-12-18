@@ -69,6 +69,15 @@ PEAK_MARGIN_GB = 0.5
 # raises no out-of-memory error, so the OOM retry would not catch it: on an
 # 8 GB PC playing a song, Windows just pages the player and the UI.
 ROFORMER_MIN_AVAILABLE_GB = ROFORMER_PEAK_GB + PEAK_MARGIN_GB
+# Longest song (seconds) the low and minimal tiers separate. Separation peaks
+# at about one model window (1.4 GB for htdemucs) plus 3-4 MB per second of
+# song (2.1 GB for a 4-minute song): about 3.5-4.3 GB at 12 minutes, what an
+# 8 GB PC has free, but 5-8.5 GB for a 20-30 minute recording, which pages
+# Windows to a standstill without an out-of-memory error. A fixed length, not
+# one worked out from the RAM free at the start of each song: that moves by
+# a GB or more between songs, so the same song would be refused one time and
+# separated the next.
+LOW_MEMORY_MAX_SEPARATION_SECS = 12 * 60
 
 # Demucs ``apply_model`` default overlap between its 7.8 s windows.
 DEMUCS_OVERLAP = 0.25
@@ -121,6 +130,9 @@ class ResourceProfile:
     # Demucs ``apply_model(overlap=...)``: fraction of each 7.8 s window
     # shared with the next; CPU time scales with 1 / (1 - overlap).
     demucs_overlap: float = DEMUCS_OVERLAP
+    # Longest song (seconds) stem separation takes on. None keeps the
+    # separator's own limit (stems.MAX_SEPARATION_SECONDS).
+    max_separation_secs: float | None = None
 
     def describe(self) -> str:
         return (
@@ -380,6 +392,7 @@ def select_profile(
             mdxc_overlap=2,
             align_chunk_secs=30.0,
             qwen_batch=2,
+            max_separation_secs=LOW_MEMORY_MAX_SEPARATION_SECS,
         )
 
     return ResourceProfile(
@@ -394,6 +407,7 @@ def select_profile(
         mdxc_overlap=2,
         align_chunk_secs=20.0,
         qwen_batch=1,
+        max_separation_secs=LOW_MEMORY_MAX_SEPARATION_SECS,
     )
 
 
@@ -429,6 +443,10 @@ def demucs_shifts() -> int:
 
 def demucs_overlap() -> float:
     return _active.demucs_overlap if _active else DEMUCS_OVERLAP
+
+
+def max_separation_secs() -> float | None:
+    return _active.max_separation_secs if _active else None
 
 
 def mdxc_params(defaults: dict | None = None) -> dict | None:

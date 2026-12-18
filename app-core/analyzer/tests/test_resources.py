@@ -133,6 +133,17 @@ class SelectProfileTest(unittest.TestCase):
         self.assertEqual(p.align_chunk_secs, 20.0)
         self.assertEqual(p.qwen_batch, 1)
 
+    def test_low_memory_tiers_cap_the_song_length_for_separation(self):
+        # A 20-30 minute recording needs 5-8.5 GB to separate: on an 8 GB PC
+        # Windows pages to a standstill instead of running out of memory.
+        low = resources.select_profile("cpu", machine=I3_8GB)
+        minimal = resources.select_profile("cpu", memory_retry=True, machine=I3_8GB)
+        self.assertEqual((low.tier, low.max_separation_secs), ("low", 12 * 60))
+        self.assertEqual((minimal.tier, minimal.max_separation_secs), ("minimal", 12 * 60))
+        big = MachineInfo(total_gb=31.8, available_gb=20.0, physical_cores=8, logical_cores=16)
+        self.assertIsNone(resources.select_profile("cpu", machine=big).max_separation_secs)
+        self.assertIsNone(resources.select_profile("cuda", machine=I3_8GB).max_separation_secs)
+
     def test_little_free_memory_steps_down(self):
         busy = MachineInfo(total_gb=7.7, available_gb=1.8, physical_cores=4, logical_cores=8)
         self.assertEqual(resources.choose_tier(busy, "cpu"), "minimal")
@@ -189,8 +200,10 @@ class SelectProfileTest(unittest.TestCase):
         self.assertIsNone(resources.mdxc_params())
         self.assertIsNone(resources.align_chunk_secs())
         self.assertEqual(resources.qwen_batch(8), 8)
+        self.assertIsNone(resources.max_separation_secs())
         p = resources.select_profile("cpu", machine=I3_8GB)
         with resources.using_profile(p):
+            self.assertEqual(resources.max_separation_secs(), 12 * 60)
             self.assertEqual(resources.demucs_shifts(), 0)
             self.assertEqual(resources.demucs_overlap(), 0.1)
             params = resources.mdxc_params()

@@ -1,6 +1,7 @@
 """Odd audio files reach stem separation with a plain error, not a crash
 deep inside the separator or hours of paging on an 8 GB PC."""
 
+import dataclasses
 import os
 import shutil
 import subprocess
@@ -44,6 +45,22 @@ class DecodeForSeparationTest(unittest.TestCase):
         src = os.path.join(self.dir, "long.flac")
         _make(src, "sine=f=440", 6)
         with mock.patch.object(self.stems, "MAX_SEPARATION_SECONDS", 2):
+            with self.assertRaisesRegex(RuntimeError, "too long"):
+                self.stems._ensure_wav(src, self.work)
+        with wave.open(os.path.join(self.work, "input.wav"), "rb") as w:
+            self.assertLessEqual(w.getnframes(), 3 * 44100 + 4096)
+
+    def test_low_memory_settings_refuse_a_shorter_song(self):
+        resources = self.stems.resources
+        self.addCleanup(resources.set_active_profile, None)
+        src = os.path.join(self.dir, "long.flac")
+        _make(src, "sine=f=440", 6)
+        with mock.patch.dict(os.environ, {"NIGHTINGALE_RESOURCE_TIER": "low"}):
+            low = resources.select_profile("cpu", machine=resources.MachineInfo(7.7, 4.0, 4, 8))
+        self.assertEqual(self.stems.separation_limit(), self.stems.MAX_SEPARATION_SECONDS)
+        with resources.using_profile(low):
+            self.assertEqual(self.stems.separation_limit(), 12 * 60)
+        with resources.using_profile(dataclasses.replace(low, max_separation_secs=2)):
             with self.assertRaisesRegex(RuntimeError, "too long"):
                 self.stems._ensure_wav(src, self.work)
         with wave.open(os.path.join(self.work, "input.wav"), "rb") as w:

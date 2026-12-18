@@ -26,7 +26,7 @@ FFMPEG = os.environ.get("FFMPEG_PATH", "ffmpeg")
 # pipeline imports the speech/GPU stages at module level: give it fakes.
 pipeline = load("pipeline", fakes={
     **{name: {} for name in ("gpu", "language", "whisper_compat", "key_detect", "transcribe", "align")},
-    "stems": {"MAX_SEPARATION_SECONDS": 30 * 60},
+    "stems": {"separation_limit": lambda: 30 * 60},
 })
 
 
