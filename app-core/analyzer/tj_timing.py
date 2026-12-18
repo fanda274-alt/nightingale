@@ -43,6 +43,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from lrc_sync import SECONDS_PER_UNIT, sung_units
+
 # ---------------------------------------------------------------------------
 # Errors and logging
 # ---------------------------------------------------------------------------
@@ -2084,6 +2086,24 @@ MIN_EST_UNITS = 4.0  # estimated words wider than this (in syllables)...
 MIN_EST_S_PER_UNIT = 0.08  # ...need at least this much time per syllable in their gap
 
 
+def _edge_words(words: list[LyricWord], anchor: float, before: bool) -> list[dict]:
+    """Estimated entries for untimed ``words`` right before (or after) ``anchor``.
+
+    They take about as long as they are sung, shared by syllable count, and
+    do not start before the song.
+    """
+    syllables = [sung_units(w.text) for w in words]
+    length = SECONDS_PER_UNIT * sum(syllables)
+    start, end = (max(min(0.0, anchor), anchor - length), anchor) if before else (anchor, anchor + length)
+    out: list[dict] = []
+    t = start
+    for w, n in zip(words, syllables):
+        e = t + (end - start) * n / sum(syllables)
+        out.append({"word": w.text, "start": round(t, 3), "end": round(e, 3), "estimated": True})
+        t = e
+    return out
+
+
 def _segments(lines: list[str], lyric_words: list[LyricWord], timings: list[dict | None]) -> list[dict]:
     # Words the screen did not show get times between their timed neighbours.
     timed = [i for i, t in enumerate(timings) if t is not None]
@@ -2118,6 +2138,18 @@ def _segments(lines: list[str], lyric_words: list[LyricWord], timings: list[dict
         step = max(0.0, b - a) / max(1, span_words)
         s = a + step * pos
         entries.append({"word": w.text, "start": round(s, 3), "end": round(s + step, 3), "estimated": True})
+
+    # Words before the first timed word or after the last one, on the same
+    # line (an opening "Yeah", a closing ad-lib), take about their sung length
+    # just before or after it. Lines with no timed word stay out here: the
+    # transcript spreads those over their gap.
+    first, last = timed[0], timed[-1]
+    lead = [i for i in range(first) if lyric_words[i].line == lyric_words[first].line]
+    tail = [i for i in range(last + 1, len(lyric_words)) if lyric_words[i].line == lyric_words[last].line]
+    for run, anchor, before in ((lead, timings[first]["start"], True),  # type: ignore[index]
+                                (tail, timings[last]["end"], False)):  # type: ignore[index]
+        for i, e in zip(run, _edge_words([lyric_words[i] for i in run], anchor, before)):
+            entries[i] = e
 
     segments: list[dict] = []
     by_line: dict[int, list[dict]] = {}

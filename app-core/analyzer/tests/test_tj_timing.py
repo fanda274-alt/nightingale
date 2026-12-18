@@ -707,6 +707,39 @@ class HelperTest(unittest.TestCase):
         self.assertTrue(all(w["estimated"] for w in segs[1]["words"]))
         with self.assertRaises(T.TjTimingError):
             T._segments(["하나 둘", "셋 넷 다섯 여섯", "일곱 여덟"], words, timings(0.2))
+
+    def test_words_before_the_first_and_after_the_last_timed_word_are_kept(self):
+        # The screen shows "오늘" first and "걸어가" last: "Yeah" and the
+        # ad-lib "oh oh" are on the same lines and must still be drawn.
+        lines = ["음", "Yeah 오늘 밤 너와 나", "함께 걸어가 oh oh"]
+        words = T.split_lyric_words(lines)
+        timings = [None] * len(words)
+        for i in range(2, len(words) - 2):
+            timings[i] = {"start": 10.0 + i, "end": 10.8 + i, "_syl": []}
+        segs = T._segments(lines, words, timings)
+        # A line with no timed word stays out (the transcript spreads it over its gap).
+        self.assertEqual([s["_line"] for s in segs], [1, 2])
+        first, last = segs[0]["words"], segs[1]["words"]
+        self.assertEqual([w["word"] for w in first], ["Yeah", "오늘", "밤", "너와", "나"])
+        self.assertEqual([w["word"] for w in last], ["함께", "걸어가", "oh", "oh"])
+        self.assertTrue(first[0]["estimated"] and last[2]["estimated"] and last[3]["estimated"])
+        self.assertNotIn("estimated", first[1])
+        # About as long as they are sung, right before / after their timed neighbour.
+        self.assertAlmostEqual(first[0]["start"], 12.0 - 0.3)
+        self.assertAlmostEqual(first[0]["end"], 12.0)
+        self.assertEqual(segs[0]["start"], first[0]["start"])
+        self.assertAlmostEqual(last[2]["start"], 17.8)
+        self.assertAlmostEqual(last[3]["end"], 17.8 + 0.6)
+        self.assertEqual(segs[1]["end"], last[3]["end"])
+
+    def test_words_before_the_first_timed_word_do_not_start_before_the_song(self):
+        lines = ["Yeah yeah yeah 오늘 밤 너와 나", "함께 걸어가", "멀리 멀리"]
+        words = T.split_lyric_words(lines)
+        timings = [None] * 3 + [{"start": 0.4 + i, "end": 1.2 + i, "_syl": []} for i in range(len(words) - 3)]
+        first = T._segments(lines, words, timings)[0]["words"]
+        self.assertEqual(first[0]["start"], 0.0)
+        self.assertEqual(first[2]["end"], 0.4)
+        self.assertTrue(all(w["start"] <= w["end"] for w in first))
     def test_packed_classes_match_rgb(self):
         rng = np.random.default_rng(0)
         rgb = rng.integers(0, 32, (40, 50, 3)).astype(np.uint8) * 8
