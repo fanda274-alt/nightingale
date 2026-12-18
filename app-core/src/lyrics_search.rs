@@ -744,7 +744,7 @@ fn named_apart_from_known(ours: &[String], theirs: &str) -> bool {
             .all(|c| spaced_letter(c) || is_hangul(c))
 }
 
-pub(crate) fn is_hangul(c: char) -> bool {
+fn is_hangul(c: char) -> bool {
     matches!(
         c,
         '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}'
@@ -1162,7 +1162,7 @@ pub(crate) fn script_language<S: AsRef<str>>(lines: &[S]) -> Option<&'static str
     }
 }
 
-pub(crate) fn is_kana(c: char) -> bool {
+fn is_kana(c: char) -> bool {
     matches!(c, '\u{3040}'..='\u{30FF}')
 }
 
@@ -1183,6 +1183,14 @@ pub(crate) fn script_fits_language<S: AsRef<str>>(lines: &[S], language: &str) -
         "zh" | "yue" => has(is_han),
         _ => true,
     }
+}
+
+/// Whether the lyrics hold any Hangul or kana.
+pub(crate) fn script_has_korean_or_japanese<S: AsRef<str>>(lines: &[S]) -> bool {
+    lines
+        .iter()
+        .flat_map(|l| l.as_ref().chars())
+        .any(|c| is_hangul(c) || is_kana(c))
 }
 
 /// Whether `latin` reads as a romanization of the Korean line `korean`

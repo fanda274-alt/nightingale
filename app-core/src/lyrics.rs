@@ -1209,12 +1209,7 @@ pub(crate) fn lyrics_file_has_korean_or_japanese(path: &Path) -> bool {
     std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<LyricsFile>(&bytes).ok())
-        .is_none_or(|file| {
-            file.lines
-                .iter()
-                .flat_map(|line| line.chars())
-                .any(|c| lyrics_search::is_hangul(c) || lyrics_search::is_kana(c))
-        })
+        .is_none_or(|file| lyrics_search::script_has_korean_or_japanese(&file.lines))
 }
 
 /// Whether a lyrics file's script allows `language` (see
