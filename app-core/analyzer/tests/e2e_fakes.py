@@ -339,7 +339,7 @@ def fake_separate_stems(audio_path, work_dir, device):
     return vocals, inst
 
 
-def fake_http(url, data=None, headers=None):
+def fake_http(url, data=None, headers=None, timeout=None):
     """Stand-in for ``lyrics_fallback._http``: the e2e tests stay offline."""
     record("lyrics_fallback.http", url=url.split("?")[0])
     raise OSError("no network in the e2e fakes")

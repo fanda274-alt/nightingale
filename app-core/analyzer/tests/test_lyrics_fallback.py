@@ -1,11 +1,14 @@
 """lyrics_fallback.py: which internet lyrics are taken for a song the app
 found none for. Offline: the sites are never asked."""
 
+import gzip
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -165,6 +168,124 @@ class FailedAlignmentTest(Base):
 
         self.assertIs(self.transcribe_or_align(align), HEARD)
         self.assertEqual(read_lines(self.out), USER_LINES)
+
+
+SONG_FILE = "/cache/0123456789abcdef0123.mp3"
+LRCLIB_HIT = {"id": 1, "trackName": "첫눈", "artistName": "누군가", "duration": 250.0,
+              "plainLyrics": THIS_KOREAN, "syncedLyrics": None}
+NETEASE_HIT = {"result": {"songs": [{"id": 7, "name": "첫눈", "artists": [{"name": "누군가"}],
+                                     "duration": 250000}]}}
+ENCRYPTED = "35b1748964af8a7c1d883e3a6f3c773bc1ab67b1"
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class SearchTest(Base):
+    """One song's search, with the sites faked by ``answer(url)``."""
+
+    seconds_per_request = 0.5
+
+    def setUp(self):
+        super().setUp()
+        self.clock = Clock()
+        self.calls = []
+        for name, value in (("read_tags", lambda path: ({}, 250.0)), ("_http", self.fake_http),
+                            ("_clock", self.clock)):
+            patch = mock.patch.object(lf, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def fake_http(self, url, data=None, headers=None, timeout=None):
+        self.calls.append((url.split("?")[0], timeout))
+        self.clock.now += self.seconds_per_request
+        reply = self.answer(url)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    def answer(self, url):
+        return []
+
+    def search(self):
+        cands, _ = lf.search(SONG_FILE, "첫눈", "누군가")
+        return cands
+
+    def test_offline_the_first_failed_connection_ends_the_search(self):
+        for error in (urllib.error.URLError(OSError(101, "Network is unreachable")),
+                      TimeoutError("timed out"), ConnectionResetError(104, "Connection reset by peer")):
+            with self.subTest(error=error):
+                self.calls.clear()
+                self.answer = lambda url, error=error: error
+                self.assertEqual(self.search(), [])
+                self.assertEqual(len(self.calls), 1, self.calls)
+
+    def test_a_site_answering_with_an_error_does_not_end_the_search(self):
+        def answer(url):
+            if not self.calls[1:]:
+                return urllib.error.HTTPError(url, 503, "Service Unavailable", {}, None)
+            return [LRCLIB_HIT] if "lrclib" in url else {}
+
+        self.answer = answer
+        self.assertEqual([c["id"] for c in self.search()], [1])
+        self.assertGreater(len(self.calls), 2)
+
+    def test_the_whole_search_takes_at_most_30_seconds(self):
+        self.seconds_per_request = 8.0
+        self.search()
+        self.assertEqual([timeout for _, timeout in self.calls], [8.0, 8.0, 8.0, 6.0])
+
+    def test_an_encrypted_netease_search_reply_keeps_the_other_results(self):
+        self.answer = lambda url: [LRCLIB_HIT] if "lrclib" in url else {"result": ENCRYPTED}
+        self.assertEqual([c["id"] for c in self.search()], [1])
+
+    def test_encrypted_netease_lyrics_keep_the_other_results(self):
+        def answer(url):
+            if "lrclib" in url:
+                return [LRCLIB_HIT]
+            return NETEASE_HIT if "search" in url else {"lrc": ENCRYPTED}
+
+        self.answer = answer
+        self.assertEqual([c["id"] for c in self.search()], [1])
+
+
+class Reply(io.BytesIO):
+    def __init__(self, body, headers=None):
+        super().__init__(body)
+        self.headers = headers or {}
+
+
+class HttpTest(Base):
+    def fetch(self, reply):
+        sent = []
+
+        def urlopen(req, timeout=None):
+            sent.append(req)
+            return reply
+
+        with mock.patch.object(lf.urllib.request, "urlopen", urlopen):
+            result = lf._http("https://lrclib.net/api/search?q=x")
+        return result, sent[0]
+
+    def test_replies_are_asked_for_and_read_gzipped(self):
+        body = gzip.compress(json.dumps([LRCLIB_HIT], ensure_ascii=False).encode())
+        result, req = self.fetch(Reply(body, {"Content-Encoding": "gzip"}))
+        self.assertEqual(result, [LRCLIB_HIT])
+        self.assertEqual(req.get_header("Accept-encoding"), "gzip")
+
+    def test_a_reply_over_1_mb_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "reply over"):
+            self.fetch(Reply(b"[" + b" " * 2_000_000 + b"]"))
+
+    def test_a_gzipped_reply_over_1_mb_is_refused(self):
+        body = gzip.compress(b"[" + b" " * 2_000_000 + b"]")
+        with self.assertRaisesRegex(ValueError, "reply over"):
+            self.fetch(Reply(body, {"Content-Encoding": "gzip"}))
 
 
 if __name__ == "__main__":

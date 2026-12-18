@@ -432,9 +432,8 @@ class AnalyzeTest(E2EBase):
         messages = server.run(self.analyze_cmd("web1", song_title="Morning Light", song_artist="Someone"))
         self.assert_done(messages, "web1")
         self.check_cache("web1", source="generated", words_within=self.timeline)
-        searched = {c["url"] for c in server.calls("lyrics_fallback.http")}
-        self.assertIn("https://lrclib.net/api/search", searched)
-        self.assertIn("https://music.163.com/api/search/get", searched)
+        searched = [c["url"] for c in server.calls("lyrics_fallback.http")]
+        self.assertEqual(searched, ["https://lrclib.net/api/search"], "offline, one failed request ends the search")
 
         server.clear_calls()
         messages = server.run(self.analyze_cmd("web2", song_title="Morning Light", skip_internet_lyrics=True))

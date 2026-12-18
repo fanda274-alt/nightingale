@@ -23,13 +23,21 @@ import json
 import os
 import re
 import subprocess
+import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 LOG_PREFIX = "[nightingale:LOG] [lyrics-fallback]"
 USER_AGENT = "Nightingale/1.0 (lyrics fallback)"
 HTTP_TIMEOUT = 8.0
+# The internet may be a phone hotspot that drops out: one song's requests take
+# SEARCH_BUDGET seconds at most in all, and a reply over MAX_REPLY_BYTES is
+# refused.
+SEARCH_BUDGET = 30.0
+MAX_REPLY_BYTES = 1_000_000
 MAX_QUERIES = 14
 # A result this much longer or shorter than the file is another cut of the
 # song at best; one up to MAX_OTHER_CUT_DELTA off is kept only on a strong
@@ -202,20 +210,53 @@ def search_terms(audio_path: str, tags: dict, title: str = "", artist: str = "")
 # Online sources
 # ---------------------------------------------------------------------------
 
-def _http(url: str, data: bytes | None = None, headers: dict | None = None):
-    h = {"User-Agent": USER_AGENT}
+_clock = time.monotonic
+
+
+def _http(url: str, data: bytes | None = None, headers: dict | None = None, timeout: float = HTTP_TIMEOUT):
+    """The JSON reply; ValueError when it is over MAX_REPLY_BYTES, sent or unzipped."""
+    h = {"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"}
     h.update(headers or {})
     req = urllib.request.Request(url, data=data, headers=h)
-    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        body = r.read(MAX_REPLY_BYTES + 1)
+        if (r.headers.get("Content-Encoding") or "").lower() == "gzip" and len(body) <= MAX_REPLY_BYTES:
+            body = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(body, MAX_REPLY_BYTES + 1)
+    if len(body) > MAX_REPLY_BYTES:
+        raise ValueError(f"reply over {MAX_REPLY_BYTES} bytes")
+    return json.loads(body.decode("utf-8", "replace"))
 
 
-def _lrclib(params: dict) -> list[dict]:
-    try:
-        res = _http("https://lrclib.net/api/search?" + urllib.parse.urlencode(params))
-    except Exception as e:
-        log(f"LRCLIB {params} failed: {e}")
-        return []
+class _Sites:
+    """One song's requests: SEARCH_BUDGET seconds in all, and none after the
+    first one that got no answer (offline, or the hotspot dropped)."""
+
+    def __init__(self) -> None:
+        self.deadline = _clock() + SEARCH_BUDGET
+        self.stopped = False
+
+    def ask(self, what: str, parse, url: str, data: bytes | None = None, headers: dict | None = None):
+        """``parse`` of the JSON reply, or None when there is none."""
+        if self.stopped:
+            return None
+        left = self.deadline - _clock()
+        if left <= 0:
+            self.stopped = True
+            log(f"{SEARCH_BUDGET:.0f} s spent; no more requests for this song")
+            return None
+        try:
+            return parse(_http(url, data, headers, timeout=min(HTTP_TIMEOUT, left)))
+        except urllib.error.HTTPError as e:
+            log(f"{what} failed: {e}")
+        except OSError as e:
+            self.stopped = True
+            log(f"{what} failed: {e}; no more requests for this song")
+        except Exception as e:
+            log(f"{what} failed: {e!r}")
+        return None
+
+
+def _lrclib_results(res) -> list[dict]:
     out = []
     for r in res if isinstance(res, list) else []:
         if r.get("instrumental"):
@@ -229,15 +270,17 @@ def _lrclib(params: dict) -> list[dict]:
     return out
 
 
-def _netease_search(query: str) -> list[dict]:
-    body = urllib.parse.urlencode({"s": query, "type": 1, "limit": 10, "offset": 0}).encode()
-    try:
-        res = _http("https://music.163.com/api/search/get", body, {"Referer": "https://music.163.com"})
-    except Exception as e:
-        log(f"NetEase search '{query}' failed: {e}")
-        return []
+def _lrclib(sites: _Sites, params: dict) -> list[dict]:
+    return sites.ask(f"LRCLIB {params}", _lrclib_results,
+                     "https://lrclib.net/api/search?" + urllib.parse.urlencode(params)) or []
+
+
+def _netease_songs(res) -> list[dict]:
+    # An encrypted reply holds a string here: no results.
+    result = res.get("result") if isinstance(res, dict) else None
+    songs = result.get("songs") if isinstance(result, dict) else None
     out = []
-    for s in ((res or {}).get("result") or {}).get("songs") or []:
+    for s in songs if isinstance(songs, list) else []:
         dur = s.get("duration")
         out.append({
             "source": "NetEase", "id": s.get("id"),
@@ -249,17 +292,24 @@ def _netease_search(query: str) -> list[dict]:
     return out
 
 
-def _netease_lyrics(cand: dict) -> None:
+def _netease_search(sites: _Sites, query: str) -> list[dict]:
+    body = urllib.parse.urlencode({"s": query, "type": 1, "limit": 10, "offset": 0}).encode()
+    return sites.ask(f"NetEase search '{query}'", _netease_songs, "https://music.163.com/api/search/get",
+                     body, {"Referer": "https://music.163.com"}) or []
+
+
+def _netease_lyric(res) -> str:
+    lrc = res.get("lrc") if isinstance(res, dict) else None
+    lyric = lrc.get("lyric") if isinstance(lrc, dict) else None
+    return lyric if isinstance(lyric, str) else ""
+
+
+def _netease_lyrics(sites: _Sites, cand: dict) -> None:
     if cand.get("synced") is not None:
         return
-    cand["synced"] = ""
-    try:
-        res = _http(f"https://music.163.com/api/song/lyric?id={cand['id']}&lv=1&kv=1&tv=-1",
-                    headers={"Referer": "https://music.163.com"})
-    except Exception as e:
-        log(f"NetEase lyrics {cand['id']} failed: {e}")
-        return
-    cand["synced"] = ((res or {}).get("lrc") or {}).get("lyric") or ""
+    cand["synced"] = sites.ask(f"NetEase lyrics {cand['id']}", _netease_lyric,
+                               f"https://music.163.com/api/song/lyric?id={cand['id']}&lv=1&kv=1&tv=-1",
+                               headers={"Referer": "https://music.163.com"}) or ""
 
 
 def find_candidates(titles: list[str], artists: list[str], duration: float | None) -> list[dict]:
@@ -280,6 +330,7 @@ def find_candidates(titles: list[str], artists: list[str], duration: float | Non
         for t in titles[:1]:
             queries.append(("netease", f"{t} {a}"))
 
+    sites = _Sites()
     seen_q: set = set()
     seen_c: set = set()
     cands: list[dict] = []
@@ -290,7 +341,7 @@ def find_candidates(titles: list[str], artists: list[str], duration: float | Non
         seen_q.add(key)
         if len(seen_q) > MAX_QUERIES:
             break
-        found = _lrclib(q) if kind == "lrclib" else _netease_search(q)
+        found = _lrclib(sites, q) if kind == "lrclib" else _netease_search(sites, q)
         for c in found:
             ck = (c["source"], c["id"])
             if ck not in seen_c:
@@ -313,7 +364,7 @@ def find_candidates(titles: list[str], artists: list[str], duration: float | Non
     kept = kept[:8]
     for c in kept:
         if c["source"] == "NetEase":
-            _netease_lyrics(c)
+            _netease_lyrics(sites, c)
     log(f"{len(cands)} results, {len(kept)} kept: " + "; ".join(
         f"{c['source']} '{c['artist']} - {c['title']}' ({c['duration']}s)" for c in kept))
     return [c for c in kept if (c.get("synced") or c.get("plain"))]
