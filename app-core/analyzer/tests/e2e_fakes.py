@@ -22,6 +22,9 @@ every call, so a test can change it between commands sent to one server:
   fake aligner / stem separators run out of memory; ``align_oom_devices``:
   devices on which the aligner does.
 
+The internet lyrics search (LRCLIB/NetEase) never reaches the network: every
+request fails as if offline, so a song without lyrics keeps its transcript.
+
 Every fake call is appended as one JSON line to ``NIGHTINGALE_E2E_CALLS``.
 Needs numpy and ffmpeg. Keep this file Python 3.10-compatible.
 """
@@ -336,6 +339,12 @@ def fake_separate_stems(audio_path, work_dir, device):
     return vocals, inst
 
 
+def fake_http(url, data=None, headers=None):
+    """Stand-in for ``lyrics_fallback._http``: the e2e tests stay offline."""
+    record("lyrics_fallback.http", url=url.split("?")[0])
+    raise OSError("no network in the e2e fakes")
+
+
 def _make_separator():
     pkg = types.ModuleType("audio_separator")
     sep = types.ModuleType("audio_separator.separator")
@@ -437,8 +446,10 @@ def main() -> None:
     install()
     import server
     import pipeline
+    import lyrics_fallback
 
     pipeline.separate_stems = fake_separate_stems
+    lyrics_fallback._http = fake_http
     server.HEARTBEAT_SECS = float(os.environ.get("NIGHTINGALE_E2E_HEARTBEAT", server.HEARTBEAT_SECS))
     server.main()
 

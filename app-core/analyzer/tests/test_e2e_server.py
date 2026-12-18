@@ -427,6 +427,20 @@ class AnalyzeTest(E2EBase):
         self.assertEqual(len(server.calls("onnx_asr.recognize")), 1)
         self.assertEqual(server.calls("whisperx.align"), [], "Parakeet words need no alignment")
 
+    def test_internet_lyrics_are_searched_only_when_allowed(self):
+        server = self.start(transcribe_lines=LINES, detect_language="en")
+        messages = server.run(self.analyze_cmd("web1", song_title="Morning Light", song_artist="Someone"))
+        self.assert_done(messages, "web1")
+        self.check_cache("web1", source="generated", words_within=self.timeline)
+        searched = {c["url"] for c in server.calls("lyrics_fallback.http")}
+        self.assertIn("https://lrclib.net/api/search", searched)
+        self.assertIn("https://music.163.com/api/search/get", searched)
+
+        server.clear_calls()
+        messages = server.run(self.analyze_cmd("web2", song_title="Morning Light", skip_internet_lyrics=True))
+        self.assert_done(messages, "web2")
+        self.assertEqual(server.calls("lyrics_fallback.http"), [], "transcribe only stays offline")
+
     def test_lyrics_without_timing(self):
         lyrics = write_lyrics(os.path.join(self.work, "plain_lyrics.json"),
                               ["[Verse 1]", "Lyrics by Somebody: Someone"] + LINES)
