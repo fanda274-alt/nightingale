@@ -3,9 +3,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import type { AnalysisDefaults } from '@/types/AnalysisDefaults';
 import type { AppConfig } from '@/types/AppConfig';
+import type { LightAnalysisSuggestion } from '@/types/LightAnalysisSuggestion';
+import type { LrclibCandidate } from '@/types/LrclibCandidate';
 
-import { appConfigSchema } from './schemas';
+import {
+  analysisDefaultsSchema,
+  appConfigSchema,
+  lightAnalysisSuggestionSchema,
+  lrclibCandidatesSchema,
+} from './schemas';
 
 /** `config.json` as the backend sends it after a few settings were changed. */
 const storedConfig = (overrides: Partial<AppConfig>): AppConfig => ({
@@ -65,4 +73,47 @@ void test('a config whose library is sorted by every column parses', () => {
     const config = storedConfig({ song_list_sort: [{ column, direction: 'ascending' }] });
     assert.deepEqual(appConfigSchema.parse(config), config, column);
   }
+});
+
+void test('the light-settings notice and the analysis defaults parse as the backend sends them', () => {
+  const suggestion: LightAnalysisSuggestion = { heavy_transcription: true, slow_separator: false };
+  assert.deepEqual(lightAnalysisSuggestionSchema.nullable().parse(suggestion), suggestion);
+  assert.equal(lightAnalysisSuggestionSchema.nullable().parse(null), null, 'once answered');
+  assert.throws(() => lightAnalysisSuggestionSchema.parse({ heavy_transcription: true }));
+
+  const defaults: AnalysisDefaults = {
+    cpu_only: true,
+    separator: 'demucs',
+    whisper_model: 'large-v3-turbo',
+    beam_size: 2,
+    batch_size: 1,
+  };
+  assert.deepEqual(analysisDefaultsSchema.parse(defaults), defaults);
+  assert.throws(() => analysisDefaultsSchema.parse({ ...defaults, beam_size: '2' }));
+});
+
+void test('internet lyrics candidates parse with and without synced lyrics', () => {
+  const candidates: LrclibCandidate[] = [
+    {
+      track_name: '좋은 날',
+      artist_name: '아이유',
+      album_name: 'Real',
+      duration_secs: 233.5,
+      lines: ['어쩜 이렇게 하늘은', '더 파란 건지'],
+      synced_lyrics: '[00:12.30] 어쩜 이렇게 하늘은',
+      source: 'LRCLIB',
+    },
+    {
+      track_name: 'Song',
+      artist_name: 'Artist',
+      album_name: '',
+      duration_secs: 0,
+      lines: [],
+      synced_lyrics: null,
+      source: 'NetEase',
+    },
+  ];
+  assert.deepEqual(lrclibCandidatesSchema.parse(candidates), candidates);
+  assert.throws(() => lrclibCandidatesSchema.parse([{ ...candidates[0], lines: null }]));
+  assert.throws(() => lrclibCandidatesSchema.parse({ candidates }));
 });

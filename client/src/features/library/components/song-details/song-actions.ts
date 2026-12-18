@@ -55,7 +55,8 @@ type BuildActionGroupsParams = {
   analysis: AnalysisHandlers;
   onEditLyrics: () => void;
   onChangeLanguage: () => void;
-  onExport: () => void;
+  /** Resolves once the export is over, so a second press meanwhile is ignored. */
+  onExport: () => Promise<void>;
   onViewLyrics: () => void;
   run: (
     message: string,

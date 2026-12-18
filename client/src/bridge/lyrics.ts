@@ -5,6 +5,7 @@ import type { LyricsFile } from '@/types/LyricsFile';
 import type { SidecarLrc } from '@/types/SidecarLrc';
 
 import { invoke } from './runtime';
+import { lrclibCandidatesSchema } from './schemas';
 
 const sidecarLrcSchema = z.object({
   text: z.string(),
@@ -31,7 +32,7 @@ export const loadLyricsTiming = async (fileHash: string): Promise<LyricsTiming |
 };
 
 export const searchLrclibLyrics = async (fileHash: string): Promise<LrclibCandidate[]> => {
-  return await invoke<LrclibCandidate[]>('search_lrclib_lyrics', { fileHash });
+  return lrclibCandidatesSchema.parse(await invoke('search_lrclib_lyrics', { fileHash }));
 };
 
 export const saveLyrics = async (fileHash: string, lines: string[]): Promise<void> => {

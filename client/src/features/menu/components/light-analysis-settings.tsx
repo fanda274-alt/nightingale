@@ -70,25 +70,15 @@ const acceptAnswer = (heavyTranscription: boolean, fastSeparatorTicked: boolean)
     ? { apply: true, fastSeparator: fastSeparatorTicked }
     : { apply: false, fastSeparator: true };
 
-type FocusState = { keep: boolean; accept: boolean; checkbox: boolean };
+type Control = 'checkbox' | 'keep' | 'accept';
 
 /**
- * Focus order: Keep and Apply in one row, the checkbox row (when shown) as a
- * second row reached with up/down, so the first press still lands on Keep.
+ * The controls in the order they are drawn, which the remote and gamepad
+ * follow too: the checkbox row (when shown) above the Keep / Apply row.
  */
-const focusState = (
-  open: boolean,
-  withCheckbox: boolean,
-  isFocused: (segment: number, slot?: number) => boolean,
-): FocusState => {
-  if (!open) {
-    return { keep: false, accept: false, checkbox: false };
-  }
-  if (!withCheckbox) {
-    return { keep: isFocused(0), accept: isFocused(1), checkbox: false };
-  }
-  return { keep: isFocused(0, 0), accept: isFocused(0, 1), checkbox: isFocused(1) };
-};
+const WITH_CHECKBOX: readonly Control[] = ['checkbox', 'keep', 'accept'];
+const BUTTONS_ONLY: readonly Control[] = ['keep', 'accept'];
+const WITH_CHECKBOX_ROWS = [1, 2];
 
 const ring = (focused: boolean): string => cn(NO_FOCUS_RING, focused && RING);
 
@@ -206,25 +196,28 @@ export const LightAnalysisSettingsDialog = () => {
     [fastSeparator, view.heavyTranscription, view.withCheckbox],
   );
 
+  const controls = view.withCheckbox ? WITH_CHECKBOX : BUTTONS_ONLY;
+
   const onConfirm = useCallback(
     (index: number) => {
-      if (index === 2) {
+      const control = controls.at(index);
+      if (control === 'checkbox') {
         setFastSeparator((checked) => !checked);
-      } else {
-        answer(index === 1 ? accept : KEEP);
+      } else if (control !== undefined) {
+        answer(control === 'accept' ? accept : KEEP);
       }
     },
-    [accept, answer],
+    [accept, answer, controls],
   );
 
-  const { isFocused } = useDialogNav({
+  const { focusedIndex } = useDialogNav({
     open,
-    itemCount: 2,
-    stops: view.withCheckbox ? [2, 1] : undefined,
+    itemCount: controls.length,
+    stops: view.withCheckbox ? WITH_CHECKBOX_ROWS : undefined,
     onConfirm,
     onBack: close,
   });
-  const focus = focusState(open, view.withCheckbox, isFocused);
+  const focused = (control: Control): boolean => open && controls.at(focusedIndex) === control;
 
   return (
     <AlertDialog open={open} onOpenChange={(next) => !next && close()}>
@@ -236,7 +229,7 @@ export const LightAnalysisSettingsDialog = () => {
         {view.withCheckbox && (
           <FastSeparatorOption
             checked={fastSeparator}
-            focused={focus.checkbox}
+            focused={focused('checkbox')}
             disabled={answering}
             onCheckedChange={setFastSeparator}
           />
@@ -248,7 +241,7 @@ export const LightAnalysisSettingsDialog = () => {
               event.preventDefault();
               answer(KEEP);
             }}
-            className={ring(focus.keep)}
+            className={ring(focused('keep'))}
           >
             {t('menu.lightAnalysisSettings.keep')}
           </AlertDialogCancel>
@@ -258,7 +251,7 @@ export const LightAnalysisSettingsDialog = () => {
               event.preventDefault();
               answer(accept);
             }}
-            className={ring(focus.accept)}
+            className={ring(focused('accept'))}
           >
             {t(view.acceptLabel)}
           </AlertDialogAction>

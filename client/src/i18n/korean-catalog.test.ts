@@ -66,3 +66,20 @@ void test('the Korean badge for online lyrics does not claim the timing is AI-ma
     assert.doesNotMatch(ko[key] ?? '', /AI/, key);
   }
 });
+
+void test('the light-settings text does not promise to keep the separator its checkbox can switch', () => {
+  // Shown above the "also switch to Demucs" checkbox: ticked, the separator
+  // does change, so only the recommended Whisper settings leave it alone.
+  const keepsSeparator: Record<(typeof LOCALES)[number], RegExp> = {
+    en: /separator stays/,
+    de: /Gesangstrennung bleibt/,
+    fr: /séparation vocale reste/,
+    ko: /보컬 분리 방식은 그대로/,
+    'zh-cn': /人声分离方式保持不变/,
+  };
+  for (const locale of LOCALES) {
+    const text = load(locale)['menu.lightAnalysisSettings.description'] ?? '';
+    assert.doesNotMatch(text, keepsSeparator[locale], locale);
+    assert.match(text, /Demucs/, `${locale}: still names the out-of-memory retry`);
+  }
+});

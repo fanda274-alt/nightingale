@@ -331,7 +331,7 @@
   "menu.info.licenseGpl30OrLater": "许可证：GPL-3.0-or-later",
   "menu.info.versionValue1": "版本 {{value1}}",
   "menu.lightAnalysisSettings.apply": "应用推荐设置",
-  "menu.lightAnalysisSettings.description": "这台电脑没有 NVIDIA 显卡且内存较少，当前保存的转写设置（大模型、较大的束大小和批大小）可能会耗尽内存，导致分析失败。推荐设置使用 large-v3-turbo 模型、束大小 2、批大小 1。人声分离方式保持不变；内存不足的歌曲会改用 Demucs 重新分析。之后可以在 设置 > 分析 中更改。",
+  "menu.lightAnalysisSettings.description": "这台电脑没有 NVIDIA 显卡且内存较少，当前保存的转写设置（大模型、较大的束大小和批大小）可能会耗尽内存，导致分析失败。推荐设置使用 large-v3-turbo 模型、束大小 2、批大小 1，不会更改人声分离方式。内存不足的歌曲会改用 Demucs 重新分析。之后可以在 设置 > 分析 中更改。",
   "menu.lightAnalysisSettings.keep": "保留当前设置",
   "menu.lightAnalysisSettings.title": "为这台电脑使用更轻量的分析设置？",
   "menu.lightAnalysisSettings.separatorNote": "当前的人声分离方式（UVR Karaoke）在这台电脑（无显卡）上每首歌预计约需 20~30 分钟。Demucs 约需 1~2 分钟，但伴奏听起来会略有不同。",

@@ -1,10 +1,13 @@
 import { z } from 'zod';
 
 import { PLAYER_COLOR_VALUES } from '@/shared/player-colors';
+import type { AnalysisDefaults } from '@/types/AnalysisDefaults';
 import type { AppConfig } from '@/types/AppConfig';
 import type { CachePaths } from '@/types/CachePaths';
 import type { LibrarySource } from '@/types/LibrarySource';
 import type { LibrarySourceEntry } from '@/types/LibrarySourceEntry';
+import type { LightAnalysisSuggestion } from '@/types/LightAnalysisSuggestion';
+import type { LrclibCandidate } from '@/types/LrclibCandidate';
 import type { Song } from '@/types/Song';
 import type { SongOrigin } from '@/types/SongOrigin';
 import type { SongsMeta } from '@/types/SongsMeta';
@@ -189,6 +192,31 @@ export const appConfigSchema: z.ZodType<AppConfig> = z.object({
   analyzer_setup_version: nullableNumber,
   light_settings_notice_dismissed: nullableBoolean,
 });
+
+export const lightAnalysisSuggestionSchema: z.ZodType<LightAnalysisSuggestion> = z.object({
+  heavy_transcription: z.boolean(),
+  slow_separator: z.boolean(),
+});
+
+export const analysisDefaultsSchema: z.ZodType<AnalysisDefaults> = z.object({
+  cpu_only: z.boolean(),
+  separator: z.string(),
+  whisper_model: z.string(),
+  beam_size: z.number(),
+  batch_size: z.number(),
+});
+
+const lrclibCandidateSchema: z.ZodType<LrclibCandidate> = z.object({
+  track_name: z.string(),
+  artist_name: z.string(),
+  album_name: z.string(),
+  duration_secs: z.number(),
+  lines: z.array(z.string()),
+  synced_lyrics: nullableString,
+  source: z.string(),
+});
+
+export const lrclibCandidatesSchema = z.array(lrclibCandidateSchema);
 
 export const songsMetaSchema: z.ZodType<SongsMeta> = z.object({
   count: z.number(),

@@ -6,9 +6,10 @@ import {
   renderPitchGraph,
 } from '@/features/playback/components/pitch-graph-canvas';
 import { clampPlaybackScale } from '@/features/playback/lib/display-scale';
+import type { PitchPlayer } from '@/features/playback/lib/pitch-players';
 import type { PitchSeriesSource } from '@/features/playback/lib/pitch/series-store';
 import type { PitchSeries } from '@/features/playback/lib/pitch/state';
-import { usePlaybackMicState } from '@/features/playback/providers';
+import { usePlaybackMicPitch } from '@/features/playback/providers/playback-mic-pitch-context';
 import { playerColorOption } from '@/shared/player-colors';
 
 type StableNoteState = {
@@ -93,11 +94,9 @@ function useWindowSize(): { height: number; width: number } {
   return size;
 }
 
-type PlaybackMicPlayers = ReturnType<typeof usePlaybackMicState>['players'];
-
 function currentNotes(
   multiplayer: boolean,
-  players: PlaybackMicPlayers,
+  players: readonly PitchPlayer[],
   series: PitchSeries,
   states: Map<string, StableNoteState>,
 ): PitchGraphNotes {
@@ -133,7 +132,7 @@ type PitchGraphProps = {
 type PitchGraphCanvasProps = {
   scale: number | null | undefined;
   multiplayer: boolean;
-  players: PlaybackMicPlayers;
+  players: readonly PitchPlayer[];
   series: PitchSeriesSource;
 };
 
@@ -196,7 +195,7 @@ function PitchGraphCanvas({ scale, multiplayer, players, series }: PitchGraphCan
 }
 
 export function PitchGraph({ position = 'top', scale = 1 }: PitchGraphProps) {
-  const { micReady, multiplayer, players, pitchSeries } = usePlaybackMicState();
+  const { micReady, multiplayer, players, pitchSeries } = usePlaybackMicPitch();
   const visible = multiplayer ? players.some((player) => player.micReady) : micReady;
 
   if (!visible) {

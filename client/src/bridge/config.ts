@@ -5,6 +5,7 @@ import type { LightAnalysisSuggestion } from '@/types/LightAnalysisSuggestion';
 import { createConfigSaveQueue } from './config-save-queue';
 import { updateMicMonitorGain } from './microphone';
 import { invoke } from './runtime';
+import { analysisDefaultsSchema, appConfigSchema, lightAnalysisSuggestionSchema } from './schemas';
 
 export function getPreloadedConfig(): AppConfig | undefined {
   if (typeof window === 'undefined') {
@@ -51,7 +52,9 @@ export const analyzerSetupRefreshNeeded = async (): Promise<boolean> => {
  * settings and/or the faster vocal separator. `null` when nothing (or once answered).
  */
 export const lightAnalysisSettingsSuggested = async (): Promise<LightAnalysisSuggestion | null> => {
-  return await invoke<LightAnalysisSuggestion | null>('light_analysis_settings_suggested');
+  return lightAnalysisSuggestionSchema
+    .nullable()
+    .parse(await invoke('light_analysis_settings_suggested'));
 };
 
 /**
@@ -62,10 +65,12 @@ export const answerLightAnalysisSettings = async (
   apply: boolean,
   fastSeparator = false,
 ): Promise<AppConfig> => {
-  return await invoke<AppConfig>('answer_light_analysis_settings', { apply, fastSeparator });
+  return appConfigSchema.parse(
+    await invoke('answer_light_analysis_settings', { apply, fastSeparator }),
+  );
 };
 
 /** The analysis settings a fresh install picks on this PC (light ones without a GPU). */
 export const analysisDefaults = async (): Promise<AnalysisDefaults> => {
-  return await invoke<AnalysisDefaults>('analysis_defaults');
+  return analysisDefaultsSchema.parse(await invoke('analysis_defaults'));
 };

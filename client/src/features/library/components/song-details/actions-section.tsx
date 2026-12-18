@@ -75,9 +75,7 @@ export const ActionsSection = ({
     analysis,
     onEditLyrics: () => setMode({ mode: 'edit-lyrics', song }),
     onChangeLanguage: () => setMode({ mode: 'language', song }),
-    onExport: () => {
-      void onExport();
-    },
+    onExport,
     onViewLyrics: () => setMode({ mode: 'view-lyrics', song }),
     run,
   });

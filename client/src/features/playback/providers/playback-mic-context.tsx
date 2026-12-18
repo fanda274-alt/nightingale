@@ -19,6 +19,7 @@ import {
   type PitchScoringSource,
 } from '@/features/playback/hooks/use-pitch-scoring';
 import { usePlaybackConfigPersist } from '@/features/playback/hooks/use-playback-config-persist';
+import { pitchPlayers, samePitchPlayers } from '@/features/playback/lib/pitch-players';
 import { DEFAULT_MIC_LATENCY_COMPENSATION_SEC } from '@/features/playback/lib/pitch/constants';
 import type { ScoreBreakdown } from '@/features/playback/lib/pitch/rhythm';
 import type { PitchSeriesSource } from '@/features/playback/lib/pitch/series-store';
@@ -26,6 +27,7 @@ import { t } from '@/i18n';
 import { defaultPlayerColor, type PlayerColor } from '@/shared/player-colors';
 import type { AppConfig } from '@/types/AppConfig';
 
+import { PlaybackMicPitchContext, type PlaybackMicPitchState } from './playback-mic-pitch-context';
 import {
   usePlaybackTransportActions,
   usePlaybackTransportState,
@@ -271,16 +273,16 @@ function samePlayers(a: PlaybackPlayerMicState[], b: PlaybackPlayerMicState[]): 
 }
 
 /**
- * Keeps the previous players array while every field is unchanged, so the
- * state context value (and every HUD consumer) only changes with real state.
+ * Keeps the previous value while `same` finds nothing changed, so a context
+ * value built from it (and every consumer) only changes with real state.
  */
-function useStablePlayers(players: PlaybackPlayerMicState[]): PlaybackPlayerMicState[] {
-  const [stable, setStable] = useState(players);
-  if (samePlayers(stable, players)) {
+function useStable<T>(value: T, same: (previous: T, next: T) => boolean): T {
+  const [stable, setStable] = useState(value);
+  if (same(stable, value)) {
     return stable;
   }
-  setStable(players);
-  return players;
+  setStable(value);
+  return value;
 }
 
 function errorPrefix(multiplayer: boolean, index: number): string {
@@ -381,12 +383,14 @@ export function PlaybackMicProvider({
   const slotTwo = usePlayerMic(playerInput(1));
   const slotThree = usePlayerMic(playerInput(2));
   const slotFour = usePlayerMic(playerInput(3));
-  const namedPlayers = useStablePlayers(
+  const namedPlayers = useStable(
     [slotOne, slotTwo, slotThree, slotFour]
       .filter((player) => player.present)
       .map((player) => namePlayer(player, micDevices)),
+    samePlayers,
   );
   const primary = namedPlayers[0];
+  const drawnPlayers = useStable(pitchPlayers(namedPlayers), samePitchPlayers);
   const reactiveRef = useMicReactive([
     { captureId: slotOne.id, enabled: slotOne.micReady },
     { captureId: slotTwo.id, enabled: slotTwo.micReady },
@@ -473,6 +477,15 @@ export function PlaybackMicProvider({
       }),
     [micDevices, micMonitorUserEnabled, micUserEnabled, multiplayer, namedPlayers, primary],
   );
+  const pitchValue = useMemo<PlaybackMicPitchState>(
+    () => ({
+      multiplayer,
+      micReady: primary.micReady,
+      pitchSeries: primary.pitchSeries,
+      players: drawnPlayers,
+    }),
+    [drawnPlayers, multiplayer, primary.micReady, primary.pitchSeries],
+  );
   const actionsValue = useMemo<PlaybackMicActions>(
     () => ({ reactiveRef, handleToggleMic, handleCycleMic, handleToggleMicMonitor, selectMic }),
     [handleCycleMic, handleToggleMic, handleToggleMicMonitor, reactiveRef, selectMic],
@@ -480,7 +493,9 @@ export function PlaybackMicProvider({
 
   return (
     <MicStateContext.Provider value={stateValue}>
-      <MicActionsContext.Provider value={actionsValue}>{children}</MicActionsContext.Provider>
+      <PlaybackMicPitchContext.Provider value={pitchValue}>
+        <MicActionsContext.Provider value={actionsValue}>{children}</MicActionsContext.Provider>
+      </PlaybackMicPitchContext.Provider>
     </MicStateContext.Provider>
   );
 }

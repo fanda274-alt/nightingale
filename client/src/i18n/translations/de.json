@@ -331,7 +331,7 @@
   "menu.info.licenseGpl30OrLater": "Lizenz: GPL-3.0-or-later",
   "menu.info.versionValue1": "Version {{value1}}",
   "menu.lightAnalysisSettings.apply": "Empfohlene Einstellungen übernehmen",
-  "menu.lightAnalysisSettings.description": "Dieser PC hat keine NVIDIA-Grafikkarte und wenig Arbeitsspeicher. Mit den gespeicherten Transkriptionseinstellungen (großes Modell, hohe Beam- und Batch-Größe) kann der Speicher ausgehen und die Analyse fehlschlagen. Die empfohlenen Einstellungen nutzen das Modell large-v3-turbo, Beam-Größe 2 und Batch-Größe 1. Die Gesangstrennung bleibt unverändert; ein Song, dem der Speicher ausgeht, wird mit Demucs erneut analysiert. Du kannst das später unter Einstellungen > Analyse ändern.",
+  "menu.lightAnalysisSettings.description": "Dieser PC hat keine NVIDIA-Grafikkarte und wenig Arbeitsspeicher. Mit den gespeicherten Transkriptionseinstellungen (großes Modell, hohe Beam- und Batch-Größe) kann der Speicher ausgehen und die Analyse fehlschlagen. Die empfohlenen Einstellungen nutzen das Modell large-v3-turbo, Beam-Größe 2 und Batch-Größe 1 und ändern die Gesangstrennung nicht. Ein Song, dem der Speicher ausgeht, wird mit Demucs erneut analysiert. Du kannst das später unter Einstellungen > Analyse ändern.",
   "menu.lightAnalysisSettings.keep": "Aktuelle Einstellungen behalten",
   "menu.lightAnalysisSettings.title": "Leichtere Analyse-Einstellungen für diesen PC?",
   "menu.lightAnalysisSettings.separatorNote": "Die aktuelle Gesangstrennung (UVR Karaoke) braucht auf diesem PC (ohne Grafikkarte) schätzungsweise 20–30 Minuten pro Song. Demucs braucht etwa 1–2 Minuten, die Begleitung klingt aber etwas anders.",

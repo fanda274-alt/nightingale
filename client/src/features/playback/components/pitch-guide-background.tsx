@@ -10,7 +10,7 @@ import {
   type PitchGuideTrack,
 } from '@/features/playback/components/pitch-guide-canvas';
 import type { PitchSeries } from '@/features/playback/lib/pitch/state';
-import { usePlaybackMicState } from '@/features/playback/providers/playback-mic-context';
+import { usePlaybackMicPitch } from '@/features/playback/providers/playback-mic-pitch-context';
 import { playerColorOption } from '@/shared/player-colors';
 
 import { ShaderVisualizer } from './shader-visualizer';
@@ -60,7 +60,7 @@ export function PitchGuideBackground({
   reactiveRef,
 }: PitchGuideBackgroundProps) {
   const { ready } = useBackgroundLifecycle();
-  const { multiplayer, players, pitchSeries } = usePlaybackMicState();
+  const { multiplayer, players, pitchSeries } = usePlaybackMicPitch();
   const lanesCanvasRef = useRef<HTMLCanvasElement>(null);
   const guideCanvasRef = useRef<HTMLCanvasElement>(null);
   const frameRef = useRef<PitchGuideFrame | null>(null);
