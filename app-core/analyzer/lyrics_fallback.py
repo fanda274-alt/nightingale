@@ -38,7 +38,8 @@ MAX_OTHER_CUT_DELTA = 150.0
 # Share of the sung text's character bigrams that must appear in a result's
 # lyrics for it to count as this song. Measured on Korean songs: the song's
 # own lyrics 0.54-1.00 (even with a hallucinated chorus), another song of the
-# same title or artist 0.02-0.25.
+# same title or artist 0.02-0.25. Only Hangul, kana and Han bigrams count:
+# unrelated English lyrics share 0.57-0.79 of their letter pairs.
 MIN_COVERAGE = 0.40
 MIN_COVERAGE_OTHER_CUT = 0.60
 # With too little heard to compare, an exact name and length match is trusted.
@@ -75,6 +76,17 @@ def normalize(text: str) -> str:
 
 def _bigrams(text: str) -> set[str]:
     return {text[i:i + 2] for i in range(len(text) - 1)}
+
+
+_CJK_RUN_RE = re.compile(
+    "[\u1100-\u11ff\u3005-\u3007\u3040-\u30ff\u3130-\u318f"
+    "\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]+"
+)
+
+
+def _cjk_bigrams(text: str) -> set[str]:
+    """Bigrams inside runs of Hangul, kana or Han characters of ``text``."""
+    return {b for run in _CJK_RUN_RE.findall(normalize(text)) for b in _bigrams(run)}
 
 
 def _tidy(text: str) -> str:
@@ -350,8 +362,8 @@ def parse_lyrics(cand: dict, duration: float | None) -> tuple[list[str], list[di
 
 
 def coverage(sung: str, lyrics: str) -> float:
-    """Share of the sung text's character bigrams found in the lyrics."""
-    bs, bl = _bigrams(normalize(sung)), _bigrams(normalize(lyrics))
+    """Share of the sung text's Hangul/kana/Han bigrams found in the lyrics."""
+    bs, bl = _cjk_bigrams(sung), _cjk_bigrams(lyrics)
     if not bs:
         return 0.0
     return len(bs & bl) / len(bs)
