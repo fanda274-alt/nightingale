@@ -2093,12 +2093,13 @@ def _edge_words(words: list[LyricWord], anchor: float, before: bool) -> list[dic
     do not start before the song.
     """
     syllables = [sung_units(w.text) for w in words]
-    length = SECONDS_PER_UNIT * sum(syllables)
+    total = sum(syllables)
+    length = SECONDS_PER_UNIT * total
     start, end = (max(min(0.0, anchor), anchor - length), anchor) if before else (anchor, anchor + length)
     out: list[dict] = []
     t = start
     for w, n in zip(words, syllables):
-        e = t + (end - start) * n / sum(syllables)
+        e = t + (end - start) * n / total
         out.append({"word": w.text, "start": round(t, 3), "end": round(e, 3), "estimated": True})
         t = e
     return out
