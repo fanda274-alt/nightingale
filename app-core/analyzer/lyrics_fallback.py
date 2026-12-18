@@ -42,7 +42,10 @@ MAX_OTHER_CUT_DELTA = 150.0
 # unrelated English lyrics share 0.57-0.79 of their letter pairs.
 MIN_COVERAGE = 0.40
 MIN_COVERAGE_OTHER_CUT = 0.60
-# With too little heard to compare, an exact name and length match is trusted.
+# Coverage of fewer distinct sung bigrams than this is no evidence: "사랑해
+# 사랑해" is in many songs. With too little heard to compare, an exact name
+# and length match is trusted.
+MIN_HEARD_BIGRAMS = 20
 TRUSTED_DURATION_DELTA = 4.0
 
 
@@ -375,18 +378,24 @@ def _needed_coverage(cand: dict) -> float:
 
 def choose(cands: list[dict], sung: str, duration: float | None) -> dict | None:
     """The result whose lyrics hold the sung words, or None."""
+    heard = len(_cjk_bigrams(sung))
+    compared = heard >= MIN_HEARD_BIGRAMS
+    if not compared:
+        log(f"only {heard} sung-word pairs heard, too few to compare; "
+            "only an exact name and length match is used")
     best, best_score = None, -1e9
     for c in cands:
         lines, _ = parse_lyrics(c, duration)
         cov = coverage(sung, " ".join(lines))
         c["coverage"] = cov
         needed = _needed_coverage(c)
-        # Coverage decides; among near-equal ones prefer the right name, line
-        # timings and the closest length.
-        score = (cov + 0.15 * min(c["name_score"], 1.5)
+        # Coverage decides; among near-equal ones (all, when too little was
+        # heard) prefer the right name, line timings and the closest length.
+        score = (0.15 * min(c["name_score"], 1.5)
                  + (0.03 if (c.get("synced") and not c["other_cut"]) else 0.0)
-                 - 0.002 * min(c["delta"] if c["delta"] is not None else 15.0, MAX_OTHER_CUT_DELTA)
-                 - (1.0 if cov < needed else 0.0))
+                 - 0.002 * min(c["delta"] if c["delta"] is not None else 15.0, MAX_OTHER_CUT_DELTA))
+        if compared:
+            score += cov - (1.0 if cov < needed else 0.0)
         delta_txt = f"{c['delta']:.1f}" if c["delta"] is not None else "?"
         log(f"대조 {c['source']} '{c['artist']} - {c['title']}': sung-word coverage "
             f"{cov:.2f} (needs {needed:.2f}), name {c['name_score']:.2f}, length delta {delta_txt}s")
@@ -394,7 +403,7 @@ def choose(cands: list[dict], sung: str, duration: float | None) -> dict | None:
             best, best_score = c, score
     if best is None:
         return None
-    if best["coverage"] >= _needed_coverage(best):
+    if compared and best["coverage"] >= _needed_coverage(best):
         return best
     if (len(normalize(sung)) < 40 and best["name_score"] >= 1.4
             and best["delta"] is not None and best["delta"] <= TRUSTED_DURATION_DELTA):
