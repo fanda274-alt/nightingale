@@ -1202,6 +1202,21 @@ pub(crate) fn lyrics_file_language(path: &Path) -> Option<&'static str> {
     lyrics_search::script_language(&file.lines)
 }
 
+/// Whether a lyrics file holds any Hangul or kana: without either, the TJ
+/// transcript reads no language from it (`lyrics_language` in
+/// `analyzer/tj_transcript.py`). An unreadable file rules nothing out.
+pub(crate) fn lyrics_file_has_korean_or_japanese(path: &Path) -> bool {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<LyricsFile>(&bytes).ok())
+        .is_none_or(|file| {
+            file.lines
+                .iter()
+                .flat_map(|line| line.chars())
+                .any(|c| lyrics_search::is_hangul(c) || lyrics_search::is_kana(c))
+        })
+}
+
 /// Whether a lyrics file's script allows `language` (see
 /// [`lyrics_search::script_fits_language`]); an unreadable file rules
 /// nothing out.
