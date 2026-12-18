@@ -1,14 +1,20 @@
 import { useEffect, type RefObject } from 'react';
 
-import { DIALOG_FOCUSABLE_SELECTOR } from '@/features/menu/hooks/use-dialog-nav';
+import {
+  DIALOG_FOCUSABLE_SELECTOR,
+  isSingleLineTextField,
+} from '@/features/menu/hooks/use-dialog-nav';
 import { useNavInput, type NavAction } from '@/features/menu/hooks/use-nav-input';
 import { useLatestRef } from '@/shared/hooks/use-latest-ref';
 
 const TEXT_FIELDS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 
+const isInactiveTab = (el: HTMLElement): boolean =>
+  el.getAttribute('role') === 'tab' && el.getAttribute('aria-selected') !== 'true';
+
 function visibleFocusables(scope: HTMLElement): HTMLElement[] {
   return Array.from(scope.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE_SELECTOR)).filter(
-    (el) => el.offsetWidth > 0 || el.offsetHeight > 0,
+    (el) => (el.offsetWidth > 0 || el.offsetHeight > 0) && !isInactiveTab(el),
   );
 }
 
@@ -54,6 +60,32 @@ function handleMove(action: NavAction, scope: HTMLElement, active: Element | nul
   } else if (action.down || action.right) {
     moveFocus(scope, active, 1);
   }
+}
+
+function arrowAction(key: string): NavAction | null {
+  const up = key === 'ArrowUp';
+  const down = key === 'ArrowDown';
+  const left = key === 'ArrowLeft';
+  const right = key === 'ArrowRight';
+  return up || down || left || right
+    ? { up, down, left, right, confirm: false, back: false }
+    : null;
+}
+
+function keepsArrowKey(target: HTMLElement, action: NavAction): boolean {
+  if (isSingleLineTextField(target)) {
+    return action.left || action.right;
+  }
+  if (target instanceof HTMLTextAreaElement) {
+    if (action.up) {
+      return target.value.slice(0, target.selectionStart).includes('\n');
+    }
+    if (action.down) {
+      return target.value.slice(target.selectionEnd).includes('\n');
+    }
+    return true;
+  }
+  return TEXT_FIELDS.has(target.tagName);
 }
 
 function handleNav(action: NavAction, root: HTMLElement, onBack: () => void) {
@@ -103,4 +135,23 @@ export function useSongFinderNav(rootRef: RefObject<HTMLElement | null>, onBack:
     root.addEventListener('keydown', onKeyDown);
     return () => root.removeEventListener('keydown', onKeyDown);
   }, [rootRef, onBackRef]);
+
+  useEffect(() => {
+    const onArrowKey = (event: KeyboardEvent) => {
+      const root = rootRef.current;
+      const action = arrowAction(event.key);
+      const target = event.target;
+      if (!root || action === null || event.defaultPrevented || !(target instanceof HTMLElement)) {
+        return;
+      }
+      const scope = openDialog() ?? root;
+      if (!scope.contains(target) || keepsArrowKey(target, action)) {
+        return;
+      }
+      event.preventDefault();
+      handleMove(action, scope, target);
+    };
+    document.addEventListener('keydown', onArrowKey);
+    return () => document.removeEventListener('keydown', onArrowKey);
+  }, [rootRef]);
 }
