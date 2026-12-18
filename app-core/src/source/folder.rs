@@ -55,6 +55,10 @@ impl MediaSource for FolderSource {
 
     fn scan(&self, ctx: &ScanContext<'_>) -> Result<(), NightingaleError> {
         ensure_root_available(&self.root)?;
+        // Only rows listed before the walk may be pruned: a song added while
+        // it runs (a song finder download, a song pack import) to a folder
+        // it had already passed was not found and used to be deleted again.
+        let listed_before_walk = library_db::load_song_path_strings(&self.id).unwrap_or_default();
         let (media_files, unreadable_dirs) = collect_media_paths(&self.root);
         // Checked again after the walk: a USB drive pulled mid-scan yields a
         // partial (or empty) list that must not be used to prune the library.
@@ -67,13 +71,12 @@ impl MediaSource for FolderSource {
         // Source-switch wipes are handled centrally in `scanner::start_scan`;
         // here we only need to prune rows whose paths disappeared between
         // scans of the same folder.
-        let paths = paths_to_keep(&media_files, &already_processed, &unreadable_dirs);
-        let removed: HashMap<String, Song> =
-            library_db::delete_songs_not_in_paths(&self.id, &paths)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|song| (song.file_hash.clone(), song))
-                .collect();
+        let stale = paths_to_prune(&media_files, &listed_before_walk, &unreadable_dirs);
+        let removed: HashMap<String, Song> = library_db::delete_songs_at_paths(&self.id, &stale)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|song| (song.file_hash.clone(), song))
+            .collect();
         let _ = library_db::update_source_scan_meta(&self.id, &folder_label, media_files.len());
 
         let pending: Vec<_> = media_files
@@ -323,31 +326,30 @@ fn resolve_playlist_entry(base: &Path, entry: &str) -> Option<PathBuf> {
     std::fs::canonicalize(candidate).ok()
 }
 
-/// Paths the prune step keeps: every file the walk found, plus the library
-/// rows under a directory the walk could not read. A folder that fails to
-/// list (a flaky USB stick, a share that drops for a moment, a folder locked
-/// by another program) walks as if it were empty, and its songs, with their
-/// playlists, used to be deleted from the library.
-fn paths_to_keep(
+/// Library rows the prune step deletes: those of `listed` the walk did not
+/// find, except under a directory the walk could not read. A folder that
+/// fails to list (a flaky USB stick, a share that drops for a moment, a
+/// folder locked by another program) walks as if it were empty, and its
+/// songs, with their playlists, used to be deleted from the library.
+fn paths_to_prune(
     media_files: &[(PathBuf, MediaKind)],
-    existing: &HashSet<String>,
+    listed: &HashSet<String>,
     unreadable_dirs: &[PathBuf],
 ) -> Vec<String> {
-    let mut paths: Vec<String> = media_files
+    let found: HashSet<String> = media_files
         .iter()
         .map(|(p, _)| p.to_string_lossy().into_owned())
         .collect();
-    paths.extend(
-        existing
-            .iter()
-            .filter(|stored| {
-                unreadable_dirs
-                    .iter()
-                    .any(|dir| Path::new(stored.as_str()).starts_with(dir))
-            })
-            .cloned(),
-    );
-    paths
+    listed
+        .iter()
+        .filter(|stored| !found.contains(*stored))
+        .filter(|stored| {
+            !unreadable_dirs
+                .iter()
+                .any(|dir| Path::new(stored.as_str()).starts_with(dir))
+        })
+        .cloned()
+        .collect()
 }
 
 /// Media files under `folder`, and the paths the walk failed to read.
@@ -449,18 +451,14 @@ mod tests {
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
 
-        let mut keep = paths_to_keep(&found, &existing, &[root.join("Ballad")]);
-        keep.sort();
+        let mut pruned = paths_to_prune(&found, &existing, &[root.join("Ballad")]);
+        pruned.sort();
 
-        let expected: Vec<String> = [
-            root.join("Ballad/b.mp3"),
-            root.join("Ballad/sub/c.mp3"),
-            root.join("a.mp3"),
-        ]
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-        assert_eq!(keep, expected);
+        let expected: Vec<String> = [root.join("Ballads/deleted.mp3"), root.join("deleted.mp3")]
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(pruned, expected);
     }
 
     #[test]

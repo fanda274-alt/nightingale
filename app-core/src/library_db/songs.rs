@@ -276,35 +276,35 @@ pub(crate) fn replace_all_songs_sorted(input: &[Song]) -> Result<(), Nightingale
     })
 }
 
-/// Deletes the source's rows whose path is not in `paths` and returns them,
-/// so a file that was only renamed or moved can keep its settings.
-pub(crate) fn delete_songs_not_in_paths(
+/// Deletes the source's rows at `paths` and returns them, so a file that was
+/// only renamed or moved can keep its settings.
+pub(crate) fn delete_songs_at_paths(
     source_id: &str,
     paths: &[String],
 ) -> Result<Vec<Song>, NightingaleError> {
-    with_conn_mut(|conn| delete_songs_not_in_paths_on(conn, source_id, paths))
+    with_conn_mut(|conn| delete_songs_at_paths_on(conn, source_id, paths))
 }
 
 /// Rows deleted per statement; far below SQLite's bound-parameter limit.
 const DELETE_CHUNK: usize = 500;
 
-/// The set difference is computed here rather than as `path NOT IN (...)`:
-/// binding one parameter per scanned file exceeded SQLite's 32766-variable
-/// limit on large karaoke folders, the delete failed (silently, at the call
-/// site) and songs removed from disk were never pruned.
-fn delete_songs_not_in_paths_on(
+/// The rows are matched here rather than with `path IN (...)`: binding one
+/// parameter per path exceeded SQLite's 32766-variable limit on large karaoke
+/// folders, the delete failed (silently, at the call site) and songs removed
+/// from disk were never pruned.
+fn delete_songs_at_paths_on(
     conn: &mut SqliteConnection,
     source_id: &str,
     paths: &[String],
 ) -> Result<Vec<Song>, NightingaleError> {
-    let keep: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let doomed: HashSet<&str> = paths.iter().map(String::as_str).collect();
     conn.transaction::<_, NightingaleError, _>(|conn| {
         let stale: Vec<i64> = songs::table
             .filter(songs::source_id.eq(source_id))
             .select((songs::id, songs::path))
             .load::<(i64, String)>(conn)?
             .into_iter()
-            .filter(|(_, path)| !keep.contains(path.as_str()))
+            .filter(|(_, path)| doomed.contains(path.as_str()))
             .map(|(id, _)| id)
             .collect();
         let mut removed = Vec::new();
@@ -685,12 +685,33 @@ mod tests {
         insert_song_row(&mut conn, &NewSongRow::from_song(&song).unwrap()).unwrap();
 
         let removed =
-            delete_songs_not_in_paths_on(&mut conn, "usb", &["/usb/new name.mp3".into()]).unwrap();
+            delete_songs_at_paths_on(&mut conn, "usb", &["/usb/old name.mp3".into()]).unwrap();
 
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0].file_hash, song.file_hash);
         assert_eq!(removed[0].key_offset, -2);
         assert!(paths(&mut conn).is_empty());
+        drop_library(conn, &path);
+    }
+
+    #[test]
+    fn a_song_added_while_the_folder_is_walked_is_not_pruned() {
+        let (mut conn, path) = temp_library("added-mid-scan");
+        let add = |conn: &mut SqliteConnection, path: &str| {
+            let mut song = legacy_song(path);
+            song.source_id = Some("usb".into());
+            insert_song_row(conn, &NewSongRow::from_song(&song).unwrap()).unwrap();
+        };
+        add(&mut conn, "/usb/kept.mp3");
+        add(&mut conn, "/usb/deleted.mp3");
+        // The walk finds kept.mp3 only; meanwhile the song finder adds a
+        // download to a folder the walk has already passed. Of the rows
+        // listed before the walk, the one not found goes.
+        add(&mut conn, "/usb/A/downloaded.mp4");
+
+        delete_songs_at_paths_on(&mut conn, "usb", &["/usb/deleted.mp3".into()]).unwrap();
+
+        assert_eq!(paths(&mut conn), ["/usb/A/downloaded.mp4", "/usb/kept.mp3"]);
         drop_library(conn, &path);
     }
 
@@ -713,11 +734,11 @@ mod tests {
              ('/other/gone.mp3', 'd', 'other', 'd', '', '', 1.0, 0, 0, '{}');",
         )
         .unwrap();
-        let mut keep: Vec<String> = (0..40_000).map(|i| format!("/usb/{i}.mp3")).collect();
-        keep.push("/usb/a.mp3".into());
-        keep.push("/usb/b.mp3".into());
+        let mut stale: Vec<String> = (0..40_000).map(|i| format!("/usb/{i}.mp3")).collect();
+        stale.push("/usb/gone.mp3".into());
+        stale.push("/other/gone.mp3".into());
 
-        let removed = delete_songs_not_in_paths_on(&mut conn, "usb", &keep).unwrap();
+        let removed = delete_songs_at_paths_on(&mut conn, "usb", &stale).unwrap();
         assert_eq!(removed.len(), 0, "rows with an unreadable payload are not returned");
 
         let mut remaining: Vec<String> = songs::table
