@@ -37,6 +37,7 @@ below.
 - A small blue hint now appears on the profile picture and next to “Re-run Setup” for existing installs that should re-run setup to pick up the new analysis optimizations. It disappears for good once setup is run again.
 - On computers without a dedicated graphics card, Nightingale now starts with lighter analysis settings, so songs are analyzed faster and are less likely to fail on modest PCs. Settings you already changed are kept.
 - Playback now requests a screen wake lock while a song is actively playing, so mobile and desktop browsers stop dimming or locking the screen mid-song. The lock releases on pause, on song end, and when the tab is backgrounded, and is re-requested automatically once the tab is visible again while still playing. No effect where the browser doesn't support the Wake Lock API. Check [caniuse](https://caniuse.com/wake-lock) for capabilities.
+- Songs downloaded from YouTube with decorated titles, such as "… / Lyrics / 가사" or "… | K-pop", find their lyrics more often. When no lyrics were found before analysis, Nightingale searches LRCLIB and NetEase again with more spellings of the title and singer, and uses a result only when its words match what is sung. "Transcribe only" skips this search.
 
 ### Fixes
 
@@ -62,6 +63,17 @@ below.
 - A Korean title written with spaces is also searched with them removed, so "눈물 샤워" finds lyrics listed as "눈물샤워".
 - Correct line timings from LRCLIB are no longer thrown away as "another version of the song" when a repeated chorus also fits a few seconds off; the whole-song alignment that followed left lines squeezed or missing (often around the first chorus) and up to tens of seconds off.
 - The sentence data word alignment needs (NLTK punkt_tab) is downloaded during setup and checked before alignment, so a song analysed while offline no longer fails at the very end with a bare "LookupError".
+- Songs waiting to be analyzed are no longer dropped from the queue when the power goes off just as Nightingale starts.
+- A full disk or a briefly locked file at startup can no longer leave a broken analyzer file behind that makes every analysis fail.
+- A song downloaded or imported while the library folder is being scanned is no longer removed by that scan, and no longer keeps the other new songs of that scan out of the library.
+- The Find Songs download list is no longer wiped when a virus scanner or backup tool briefly locks its file at startup.
+- Nightingale no longer downloads a TJ karaoke video it can't use for lyrics with no Korean or Japanese in them, saving mobile data.
+- Lyrics timed from a TJ karaoke video no longer drop a word at the very start or end of a line, like an opening "Yeah" or a closing ad-lib.
+- On PCs with limited memory, songs longer than 12 minutes now get a clear "too long" message right away instead of slowing the PC to a crawl for hours.
+- Singing with the pitch graph or pitch-guide background no longer redraws them on every score change, so playback stays smoother on low-power PCs.
+- The light analysis settings prompt now describes the vocal separator correctly, and remote and gamepad focus moves through it from top to bottom.
+- A playback setting that can't be saved now shows an error and goes back to the saved value instead of being lost silently.
+- Pressing Export twice no longer starts two exports of the same song.
 
 ## [1.4.1] - 2026-11-09
 
