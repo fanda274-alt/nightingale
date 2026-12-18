@@ -220,10 +220,7 @@ def transcribe_or_align(
         traceback.print_exc()
         lyrics_fallback.log(f"aligning the internet lyrics failed ({e!r}); "
                             "keeping the speech-recognition transcript")
-        try:
-            os.remove(internet_lyrics_path)
-        except OSError:
-            pass
+        lyrics_fallback.discard(internet_lyrics_path, pick)
         return transcript
     result["lyrics_fallback"] = f"{pick['source']}:{pick['id']}"
     return result

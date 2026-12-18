@@ -18,6 +18,7 @@ Nothing here raises: every failure ends in that transcript.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -429,8 +430,30 @@ def search(audio_path: str, title: str = "", artist: str = "") -> tuple[list[dic
         return [], None
 
 
+def _create(path: str, content: bytes) -> bool:
+    """Write ``path`` whole unless it exists; False when it does."""
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(content)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.link(tmp, path)
+        created = True
+    except FileExistsError:
+        created = False
+    except OSError:  # no hard links on this file system
+        created = not os.path.exists(path)
+        if created:
+            os.replace(tmp, path)
+    with contextlib.suppress(OSError):
+        os.remove(tmp)
+    return created
+
+
 def save_match(cands: list[dict], transcript: dict, duration: float | None, out_path: str) -> dict | None:
-    """Compare the candidates with ``transcript``; write the match to ``out_path``.
+    """Compare the candidates with ``transcript``; write the match to ``out_path``
+    unless lyrics are there already (saved by the user meanwhile).
 
     Returns the chosen candidate, or None when none matches. Never raises.
     """
@@ -446,13 +469,29 @@ def save_match(cands: list[dict], transcript: dict, duration: float | None, out_
         data: dict = {"lines": lines}
         if windows:
             data["windows"] = windows
-        tmp = out_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, out_path)
+        content = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+        if not _create(out_path, content):
+            log(f"Lyrics were saved to {out_path} meanwhile; keeping them")
+            return None
+        pick["written"] = content
         log(f"Using {pick['source']} lyrics '{pick['artist']} - {pick['title']}' ({len(lines)} lines, "
             f"{'synced' if windows else 'plain'}, coverage {pick['coverage']:.2f}); saved to {out_path}")
         return pick
     except Exception as e:
         log(f"could not use the internet lyrics: {e!r}")
         return None
+
+
+def discard(out_path: str, pick: dict) -> None:
+    """Remove the lyrics :func:`save_match` wrote for ``pick``, unless the
+    file changed since (lyrics the user saved meanwhile). Never raises."""
+    written = pick.get("written") or b""
+    try:
+        with open(out_path, "rb") as f:
+            unchanged = f.read(len(written) + 1) == written
+        if unchanged:
+            os.remove(out_path)
+        else:
+            log(f"Lyrics were saved to {out_path} meanwhile; keeping them")
+    except OSError:
+        pass

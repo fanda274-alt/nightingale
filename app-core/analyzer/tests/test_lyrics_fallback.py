@@ -1,8 +1,10 @@
 """lyrics_fallback.py: which internet lyrics are taken for a song the app
 found none for. Offline: the sites are never asked."""
 
+import json
 import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -48,11 +50,30 @@ def candidate(plain, name_score=1.0, delta=3.0, title="Other Song", artist="Some
             "synced": "", "plain": plain, "delta": delta, "other_cut": False, "name_score": name_score}
 
 
+HEARD = {"language": "ko", "segments": [{"text": THIS_KOREAN.replace("녹이고", "녹이구")}]}
+USER_LINES = ["내가 고친 첫 줄", "내가 고친 둘째 줄"]
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         patch = mock.patch.object(lf, "log")
         patch.start()
         self.addCleanup(patch.stop)
+
+    def cache_dir(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return tmp.name
+
+
+def write_lines(path, lines):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"lines": lines}, f, ensure_ascii=False)
+
+
+def read_lines(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)["lines"]
 
 
 class LatinScriptTest(Base):
@@ -78,6 +99,72 @@ class LittleHeardTest(Base):
         heard = THIS_KOREAN.replace("녹이고", "녹이구")
         cand = candidate(THIS_KOREAN, name_score=0.0, delta=10.0)
         self.assertIs(lf.choose([cand], heard, 250.0), cand)
+
+
+class SaveMatchTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.dir = self.cache_dir()
+        self.out = os.path.join(self.dir, "abc_lyrics.json")
+        self.cand = candidate(THIS_KOREAN, name_score=1.5, delta=1.0)
+
+    def test_the_match_is_saved_when_the_song_has_no_lyrics(self):
+        self.assertIs(lf.save_match([self.cand], HEARD, 250.0, self.out), self.cand)
+        self.assertEqual(read_lines(self.out), THIS_KOREAN.splitlines())
+        self.assertEqual(os.listdir(self.dir), ["abc_lyrics.json"])
+
+    def test_lyrics_the_user_saved_meanwhile_are_kept(self):
+        write_lines(self.out, USER_LINES)
+        self.assertIsNone(lf.save_match([self.cand], HEARD, 250.0, self.out))
+        self.assertEqual(read_lines(self.out), USER_LINES)
+        self.assertEqual(os.listdir(self.dir), ["abc_lyrics.json"])
+
+    def test_without_hard_links_the_match_is_saved(self):
+        with mock.patch.object(lf.os, "link", side_effect=PermissionError(1, "Operation not permitted")):
+            self.assertIs(lf.save_match([self.cand], HEARD, 250.0, self.out), self.cand)
+        self.assertEqual(read_lines(self.out), THIS_KOREAN.splitlines())
+        self.assertEqual(os.listdir(self.dir), ["abc_lyrics.json"])
+
+    def test_without_hard_links_the_user_lyrics_are_kept(self):
+        write_lines(self.out, USER_LINES)
+        with mock.patch.object(lf.os, "link", side_effect=PermissionError(1, "Operation not permitted")):
+            self.assertIsNone(lf.save_match([self.cand], HEARD, 250.0, self.out))
+        self.assertEqual(read_lines(self.out), USER_LINES)
+        self.assertEqual(os.listdir(self.dir), ["abc_lyrics.json"])
+
+
+class FailedAlignmentTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.out = os.path.join(self.cache_dir(), "abc_lyrics.json")
+        patch = mock.patch.object(pipeline, "traceback")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def transcribe_or_align(self, align):
+        cand = candidate(THIS_KOREAN, name_score=1.5, delta=1.0)
+        with mock.patch.object(lf, "search", return_value=([cand], 250.0)), \
+                mock.patch.object(pipeline, "transcribe_vocals", return_value=HEARD), \
+                mock.patch.object(pipeline, "align_lyrics", side_effect=align):
+            return pipeline.transcribe_or_align(
+                "vocals.mp3", "song.mp3", "cpu", model_name="small",
+                internet_lyrics_path=self.out, song_title="첫눈", song_artist="누군가",
+            )
+
+    def test_the_internet_lyrics_go_when_their_alignment_fails(self):
+        def align(path, *args, **kwargs):
+            raise RuntimeError("alignment failed")
+
+        self.assertIs(self.transcribe_or_align(align), HEARD)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_lyrics_the_user_saved_during_the_alignment_are_kept(self):
+        def align(path, *args, **kwargs):
+            write_lines(path, USER_LINES)
+            raise RuntimeError("alignment failed")
+
+        self.assertIs(self.transcribe_or_align(align), HEARD)
+        self.assertEqual(read_lines(self.out), USER_LINES)
 
 
 if __name__ == "__main__":
