@@ -305,5 +305,23 @@ class HttpTest(Base):
             self.fetch(Reply(body, {"Content-Encoding": "gzip"}))
 
 
+class NameTest(unittest.TestCase):
+    def test_words_that_only_contain_a_junk_word_are_kept(self):
+        for name in ("가사리", "노래방에서", "Lyrical Lemonade", "Daft Punk", "Official髭男dism"):
+            with self.subTest(name=name):
+                self.assertEqual(lf.name_variants(name)[0], name)
+
+    def test_junk_words_on_their_own_go(self):
+        self.assertEqual(lf.name_variants("꿈꾸던 어른이 되었나요 (가사) Lyrics")[0], "꿈꾸던 어른이 되었나요")
+        self.assertEqual(lf.name_variants("눈물샤워 (feat. 에일리)")[0], "눈물샤워")
+
+    def test_a_cleaned_name_is_also_searched_as_written(self):
+        self.assertEqual(lf.name_variants("Mr. Chu"), ["Chu", "Mr. Chu"])
+        self.assertEqual(lf.name_variants("Live and Let Die"), ["and Let Die", "Live and Let Die"])
+
+    def test_a_name_that_is_all_junk_is_searched_as_written(self):
+        self.assertEqual(lf.search_terms(SONG_FILE, {}, "Topic", "누군가"), (["Topic"], ["누군가"]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -66,17 +66,23 @@ def log(msg: str) -> None:
 # Names
 # ---------------------------------------------------------------------------
 
-_JUNK_WORDS = [
+# Words that name the upload, not the song. Latin ones count as whole words
+# only, Hangul ones when not part of a longer word ("가사리" holds no "가사").
+_JUNK_LATIN = [
     r"official\s*(?:music\s*)?(?:video|audio|mv|m/v|lyric\s*video|visualizer)?",
-    r"lyrics?\s*video", r"lyrics?", r"가사\s*포함", r"가사", r"자막",
-    r"m\s*/\s*v", r"\bmv\b", r"music\s*video", r"\bvideo\b", r"\baudio\b",
-    r"\bhd\b", r"\bhq\b", r"\b4k\b", r"\b1080p\b", r"\blive\b", r"라이브",
-    r"\bk-?pop\b", r"노래방", r"반주", r"\bmr\b", r"\binst\.?(?=\W|$)", r"instrumental",
-    r"full\s*ver(?:sion)?\.?", r"풀버전", r"고음질", r"음원", r"듣기",
-    r"\bcover\b", r"커버", r"- topic", r"\btopic\b", r"\bvevo\b",
+    r"lyrics?\s*video", r"lyrics?", r"m\s*/\s*v", r"mv", r"music\s*video", r"video", r"audio",
+    r"hd", r"hq", r"4k", r"1080p", r"live", r"k-?pop", r"mr", r"inst\.?", r"instrumental",
+    r"full\s*ver(?:sion)?\.?", r"cover", r"topic", r"vevo",
 ]
-_JUNK_RE = re.compile("|".join(_JUNK_WORDS), re.IGNORECASE)
-_FEAT_RE = re.compile(r"[\(\[]?\s*(?:feat\.?|ft\.?|featuring)\s+[^\)\]]*[\)\]]?", re.IGNORECASE)
+_JUNK_HANGUL = [
+    r"가사\s*포함", r"가사", r"자막", r"라이브", r"노래방", r"반주", r"풀버전", r"고음질", r"음원", r"듣기", r"커버",
+]
+_JUNK_RE = re.compile(
+    r"\b(?:" + "|".join(_JUNK_LATIN) + r")(?!\w)"
+    + r"|(?<![가-힣])(?:" + "|".join(_JUNK_HANGUL) + r")(?![가-힣])",
+    re.IGNORECASE,
+)
+_FEAT_RE = re.compile(r"[\(\[]?\s*\b(?:feat\.?|ft\.?|featuring)\s+[^\)\]]*[\)\]]?", re.IGNORECASE)
 _SPLIT_RE = re.compile(r"\s*(?:[|/｜／·•]|\s-\s|\s–\s|\s—\s)\s*")
 _BRACKET_RE = re.compile(r"[\(\[\{（【「『<]([^\)\]\}）】」』>]*)[\)\]\}）】」』>]")
 
@@ -115,21 +121,25 @@ def _strip_junk(text: str) -> str:
 
 
 def name_variants(raw: str) -> list[str]:
-    """Plausible names in a messy title/artist tag, best first.
+    """Plausible names in a messy title/artist tag, best first; the name as
+    written comes second, or alone when it is all junk ("Topic").
 
-    "꿈꾸던 어른이 되었나요? / Lyrics / 가사" -> ["꿈꾸던 어른이 되었나요"];
-    "Good Day (좋은 날)" -> ["Good Day 좋은 날", "Good Day", "좋은 날"].
+    "꿈꾸던 어른이 되었나요? / Lyrics / 가사" -> ["꿈꾸던 어른이 되었나요",
+    "꿈꾸던 어른이 되었나요 / Lyrics / 가사"]; "Mr. Chu" -> ["Chu", "Mr. Chu"];
+    "Good Day (좋은 날)" -> ["Good Day (좋은 날)", "Good Day", "좋은 날"].
     """
     out: list[str] = []
 
-    def add(s: str) -> None:
-        s = _strip_junk(s)
+    def add(s: str, clean: bool = True) -> None:
+        if clean:
+            s = _strip_junk(s)
         if s and normalize(s) and s.lower() not in (o.lower() for o in out):
             out.append(s)
 
     raw = unicodedata.normalize("NFKC", raw or "")
     pieces = [p for p in _SPLIT_RE.split(raw) if _strip_junk(p)]
     add(" ".join(_strip_junk(p) for p in pieces))
+    add(_tidy(raw), clean=False)
     for piece in pieces:
         add(piece)
         add(_BRACKET_RE.sub(" ", piece))
