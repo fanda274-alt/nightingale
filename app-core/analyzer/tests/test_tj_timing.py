@@ -740,6 +740,7 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(first[0]["start"], 0.0)
         self.assertEqual(first[2]["end"], 0.4)
         self.assertTrue(all(w["start"] <= w["end"] for w in first))
+
     def test_packed_classes_match_rgb(self):
         rng = np.random.default_rng(0)
         rgb = rng.integers(0, 32, (40, 50, 3)).astype(np.uint8) * 8
