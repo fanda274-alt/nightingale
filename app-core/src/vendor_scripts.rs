@@ -52,11 +52,20 @@ const FILES: &[(&str, &str)] = &[
     ("lyrics_fallback.py", LYRICS_FALLBACK_PY),
 ];
 
+/// Writes the analyzer scripts into `dir`, at setup and on every start. A
+/// script that already holds this version's text is left alone; a changed
+/// one is replaced whole, so a full disk or a file held by a virus scanner
+/// keeps the old script instead of leaving an empty or cut-off module that
+/// failed every analysis until the next start.
 pub(crate) fn write_scripts(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
 
     for (name, content) in FILES {
-        std::fs::write(dir.join(name), content)?;
+        let path = dir.join(name);
+        if std::fs::read(&path).is_ok_and(|current| current == content.as_bytes()) {
+            continue;
+        }
+        crate::config::write_atomic(&path, content.as_bytes())?;
     }
 
     Ok(())
@@ -154,6 +163,55 @@ mod tests {
         let source = "import json\nimport cjk, os.path as p\n    from tj_timing import x\nfrom align import (a,\n";
         let modules: Vec<String> = imported_modules(source).into_iter().collect();
         assert_eq!(modules, ["align", "cjk", "json", "os", "tj_timing"]);
+    }
+
+    #[test]
+    fn only_scripts_that_changed_are_written_again() {
+        let dir = std::env::temp_dir().join(format!(
+            "nightingale-scripts-{}-{:08x}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        super::write_scripts(&dir).expect("first write");
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
+        for (name, _) in FILES {
+            std::fs::File::options()
+                .write(true)
+                .open(dir.join(name))
+                .and_then(|file| file.set_modified(long_ago))
+                .expect("set mtime");
+        }
+        // Left cut short by an older version's plain write.
+        std::fs::write(dir.join("server.py"), "").expect("truncate");
+
+        super::write_scripts(&dir).expect("second write");
+
+        let modified = |name: &str| {
+            std::fs::metadata(dir.join(name))
+                .and_then(|meta| meta.modified())
+                .expect("mtime")
+        };
+        assert_eq!(
+            modified("analyze.py"),
+            long_ago,
+            "unchanged script rewritten"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("server.py")).expect("server.py"),
+            super::SERVER_PY
+        );
+        let names: BTreeSet<String> = std::fs::read_dir(&dir)
+            .expect("dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, shipped(), "no temporary file is left behind");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
