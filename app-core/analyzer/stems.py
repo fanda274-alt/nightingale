@@ -30,14 +30,12 @@ def separation_limit() -> float:
     return MAX_SEPARATION_SECONDS if cap is None else min(cap, MAX_SEPARATION_SECONDS)
 
 
-def _check_decoded_length(wav_path: str, max_seconds: float | None = None) -> None:
+def _check_decoded_length(wav_path: str, max_seconds: float) -> None:
     """Raise a plain error when the decoded song is empty or too long to separate.
 
     A WAV whose data is empty (or a corrupt file ffmpeg decoded to nothing)
     otherwise failed deep inside the separator with an unrelated tensor error.
     """
-    if max_seconds is None:
-        max_seconds = separation_limit()
     with wave.open(wav_path, "rb") as w:
         frames, rate = w.getnframes(), w.getframerate()
     if frames == 0:
