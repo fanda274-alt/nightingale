@@ -18,8 +18,8 @@ use crate::error::NightingaleError;
 use crate::library_db;
 use crate::library_model::{LibraryMenuFilters, SongTarget};
 use crate::lyrics::{
-    fetch_lrclib_lyrics, lyrics_file_fits_language, lyrics_file_has_korean_or_japanese,
-    lyrics_file_language, write_lyrics_file,
+    fetch_lrclib_lyrics, lyrics_file_fits_language, lyrics_file_language,
+    lyrics_file_may_read_as_korean_or_japanese, write_lyrics_file,
 };
 use crate::process_tree::ChildTree;
 use crate::song::{
@@ -1755,12 +1755,12 @@ fn is_cancelled(initial_hash: &str, file_hash: &str) -> bool {
 }
 
 /// Whether the TJ transcript could name the lyrics' language: the one sent
-/// along, or else one it reads from the lyrics, which needs Hangul or kana.
-/// The script rule behind the language sent counts romanization and
-/// translation lines the transcript drops first, so it misses Korean the
-/// transcript still finds: any Hangul or kana keeps the lookup.
+/// along, or else one it reads from the lyrics. The script rule behind the
+/// language sent counts romanization and translation lines that the
+/// transcript drops first where they start with the line they go with, so it
+/// misses Korean the transcript still finds in such timed lyrics.
 fn tj_language_possible(language_hint: Option<&str>, lyrics_path: Option<&Path>) -> bool {
-    language_hint.is_some() || lyrics_path.is_some_and(lyrics_file_has_korean_or_japanese)
+    language_hint.is_some() || lyrics_path.is_some_and(lyrics_file_may_read_as_korean_or_japanese)
 }
 
 /// Whether `process_song` looks for a TJ video to time the lyrics with: only
@@ -1769,19 +1769,19 @@ fn tj_language_possible(language_hint: Option<&str>, lyrics_path: Option<&Path>)
 /// marker under either of its hashes).
 ///
 /// And only when the TJ transcript could name the lyrics' language
-/// (`language_known`, see [`tj_language_possible`]): it leaves the video
+/// (`language_possible`, see [`tj_language_possible`]): it leaves the video
 /// unused without one, so the 10-30 MB video was downloaded for nothing.
 fn tj_lookup_wanted(
     cache: &CacheDir,
     has_lyrics: bool,
     tj_timing: bool,
-    language_known: bool,
+    language_possible: bool,
     initial_hash: &str,
     file_hash: &str,
 ) -> bool {
     has_lyrics
         && tj_timing
-        && language_known
+        && language_possible
         && !cache.transcript_path(file_hash).is_file()
         && crate::song_finder::tj_allowed(&cache.path, file_hash)
         && crate::song_finder::tj_allowed(&cache.path, initial_hash)
@@ -2658,27 +2658,36 @@ mod tests {
             rand::random::<u32>()
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let write = |name: &str, lines: &[&str]| {
+        let write = |name: &str, lines: &[&str], starts: Option<&[f64]>| {
             let path = dir.join(name);
-            let json = serde_json::json!({ "lines": lines });
+            let mut json = serde_json::json!({ "lines": lines });
+            if let Some(starts) = starts {
+                json["windows"] = starts
+                    .iter()
+                    .map(|start| serde_json::json!({ "start": start, "end": start + 3.0 }))
+                    .collect();
+            }
             std::fs::write(&path, json.to_string()).expect("lyrics");
             path
         };
         // Romanization and translation lines dilute the Hangul below what
-        // the script rule calls Korean; the TJ transcript drops such lines
-        // and still reads Korean from what is left.
-        let romanized = write(
-            "romanized.json",
-            &[
-                "오늘 밤 너와 나",
-                "oneul bam neowa na",
-                "Tonight it is you and me",
-            ],
-        );
-        let english = write("english.json", &["Hold me closer tonight"]);
+        // the script rule calls Korean. The TJ transcript drops such lines
+        // only where they start with the Korean line they go with, and then
+        // reads Korean from what is left.
+        let lines = [
+            "오늘 밤 너와 나",
+            "oneul bam neowa na",
+            "Tonight it is you and me",
+        ];
+        let plain = write("plain.json", &lines, None);
+        let synced = write("synced.json", &lines, Some(&[12.0, 12.0, 15.0]));
+        let one_line_each = write("one_line_each.json", &lines, Some(&[12.0, 15.0, 18.0]));
+        let english = write("english.json", &["Hold me closer tonight"], None);
 
-        assert_eq!(analysis_language(None, Some(&romanized), None), None);
-        assert!(tj_language_possible(None, Some(&romanized)));
+        assert_eq!(analysis_language(None, Some(&plain), None), None);
+        assert!(!tj_language_possible(None, Some(&plain)));
+        assert!(tj_language_possible(None, Some(&synced)));
+        assert!(!tj_language_possible(None, Some(&one_line_each)));
         assert!(!tj_language_possible(None, Some(&english)));
         assert!(tj_language_possible(Some("en"), Some(&english)));
         let _ = std::fs::remove_dir_all(&dir);

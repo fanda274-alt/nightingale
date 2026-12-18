@@ -1202,14 +1202,28 @@ pub(crate) fn lyrics_file_language(path: &Path) -> Option<&'static str> {
     lyrics_search::script_language(&file.lines)
 }
 
-/// Whether a lyrics file holds any Hangul or kana: without either, the TJ
-/// transcript reads no language from it (`lyrics_language` in
-/// `analyzer/tj_transcript.py`). An unreadable file rules nothing out.
-pub(crate) fn lyrics_file_has_korean_or_japanese(path: &Path) -> bool {
+/// Lines whose windows start within this many seconds of each other start
+/// together (`_SAME_START_SECONDS` in `analyzer/align.py`).
+const SAME_START_SECONDS: f64 = 0.05;
+
+/// Whether the TJ transcript could read Korean or Japanese from a lyrics file
+/// that holds Hangul or kana, but maybe too little of it to name a language
+/// (see `lyrics_language` in `analyzer/tj_transcript.py`): only when its line
+/// windows start lines together, since only there are the translation or
+/// romanization lines dropped before the language is read
+/// (`clean_lyric_lines` in `analyzer/align.py`). Plain lyrics keep every line.
+pub(crate) fn lyrics_file_may_read_as_korean_or_japanese(path: &Path) -> bool {
     std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<LyricsFile>(&bytes).ok())
-        .is_none_or(|file| lyrics_search::script_has_korean_or_japanese(&file.lines))
+        .is_some_and(|file| {
+            file.windows.as_ref().is_some_and(|windows| {
+                windows.len() == file.lines.len()
+                    && windows
+                        .windows(2)
+                        .any(|pair| (pair[1].start - pair[0].start).abs() <= SAME_START_SECONDS)
+            }) && lyrics_search::script_has_korean_or_japanese(&file.lines)
+        })
 }
 
 /// Whether a lyrics file's script allows `language` (see
