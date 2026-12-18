@@ -241,23 +241,35 @@ pub(crate) fn append_songs_for_scan(
         .map(NewSongRow::from_song)
         .collect::<Result<Vec<_>, _>>()?;
     with_conn_mut(|conn| {
-        let result = conn.transaction::<_, diesel::result::Error, _>(|conn| {
-            for row in &rows {
-                if !scan_generation_is_current(generation) {
-                    return Err(diesel::result::Error::RollbackTransaction);
-                }
-                insert_song_row(conn, row)?;
-            }
-            if !scan_generation_is_current(generation) {
+        append_rows_for_scan_on(conn, &rows, || scan_generation_is_current(generation))
+    })
+}
+
+fn append_rows_for_scan_on(
+    conn: &mut SqliteConnection,
+    rows: &[NewSongRow],
+    scan_is_current: impl Fn() -> bool,
+) -> Result<(), NightingaleError> {
+    let result = conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        for row in rows {
+            if !scan_is_current() {
                 return Err(diesel::result::Error::RollbackTransaction);
             }
-            Ok(())
-        });
-        match result {
-            Ok(()) | Err(diesel::result::Error::RollbackTransaction) => Ok(()),
-            Err(error) => Err(error.into()),
+            // A song added meanwhile (a Find Songs download, a pack import)
+            // keeps its row; the rest of the batch still goes in.
+            diesel::insert_or_ignore_into(songs::table)
+                .values(row)
+                .execute(conn)?;
         }
-    })
+        if !scan_is_current() {
+            return Err(diesel::result::Error::RollbackTransaction);
+        }
+        Ok(())
+    });
+    match result {
+        Ok(()) | Err(diesel::result::Error::RollbackTransaction) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub(crate) fn replace_all_songs_sorted(input: &[Song]) -> Result<(), NightingaleError> {
@@ -611,6 +623,23 @@ mod tests {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
+    }
+
+    #[test]
+    fn a_song_already_added_does_not_keep_the_rest_of_a_scan_batch_out() {
+        let (mut conn, path) = temp_library("scan-batch");
+        // A Find Songs download lands while the scan walks the folder.
+        let download = NewSongRow::from_song(&legacy_song("/m/b.mp3")).unwrap();
+        insert_song_row(&mut conn, &download).unwrap();
+        let batch: Vec<NewSongRow> = ["/m/a.mp3", "/m/b.mp3", "/m/c.mp3"]
+            .iter()
+            .map(|path| NewSongRow::from_song(&legacy_song(path)).unwrap())
+            .collect();
+
+        append_rows_for_scan_on(&mut conn, &batch, || true).unwrap();
+
+        assert_eq!(paths(&mut conn), ["/m/a.mp3", "/m/b.mp3", "/m/c.mp3"]);
+        drop_library(conn, &path);
     }
 
     fn paths(conn: &mut SqliteConnection) -> Vec<String> {
