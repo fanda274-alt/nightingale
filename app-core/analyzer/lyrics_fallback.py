@@ -357,6 +357,10 @@ def coverage(sung: str, lyrics: str) -> float:
     return len(bs & bl) / len(bs)
 
 
+def _needed_coverage(cand: dict) -> float:
+    return MIN_COVERAGE_OTHER_CUT if cand["other_cut"] else MIN_COVERAGE
+
+
 def choose(cands: list[dict], sung: str, duration: float | None) -> dict | None:
     """The result whose lyrics hold the sung words, or None."""
     best, best_score = None, -1e9
@@ -364,7 +368,7 @@ def choose(cands: list[dict], sung: str, duration: float | None) -> dict | None:
         lines, _ = parse_lyrics(c, duration)
         cov = coverage(sung, " ".join(lines))
         c["coverage"] = cov
-        needed = MIN_COVERAGE_OTHER_CUT if c["other_cut"] else MIN_COVERAGE
+        needed = _needed_coverage(c)
         # Coverage decides; among near-equal ones prefer the right name, line
         # timings and the closest length.
         score = (cov + 0.15 * min(c["name_score"], 1.5)
@@ -378,7 +382,7 @@ def choose(cands: list[dict], sung: str, duration: float | None) -> dict | None:
             best, best_score = c, score
     if best is None:
         return None
-    if best["coverage"] >= (MIN_COVERAGE_OTHER_CUT if best["other_cut"] else MIN_COVERAGE):
+    if best["coverage"] >= _needed_coverage(best):
         return best
     if (len(normalize(sung)) < 40 and best["name_score"] >= 1.4
             and best["delta"] is not None and best["delta"] <= TRUSTED_DURATION_DELTA):
