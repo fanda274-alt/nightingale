@@ -178,9 +178,9 @@ def transcribe_or_align(
     """Choose between lyrics alignment and full transcription.
 
     Without lyrics and with ``internet_lyrics_path`` (where the song's lyrics
-    file goes), LRCLIB/NetEase are searched again and the vocals are
-    transcribed; a result whose lyrics hold the sung words is saved there and
-    aligned instead (:mod:`lyrics_fallback`). Lyrics already in that file
+    file goes), the vocals are transcribed and, when what was heard can be
+    compared, LRCLIB/NetEase are searched again; a result whose lyrics hold
+    the sung words is saved there and aligned instead (:mod:`lyrics_fallback`). Lyrics already in that file
     (saved by an attempt that then ran out of memory, or by the user
     meanwhile) are aligned without searching or transcribing again.
     """
@@ -200,10 +200,6 @@ def transcribe_or_align(
             pre_align_cleanup=pre_align_cleanup,
         )
 
-    candidates, duration = [], None
-    if internet_lyrics_path:
-        candidates, duration = lyrics_fallback.search(audio_path, song_title, song_artist)
-
     transcript = transcribe_vocals(
         vocals_path, audio_path, device,
         model_name=model_name,
@@ -214,9 +210,14 @@ def transcribe_or_align(
         whisper_model=whisper_model,
         pre_align_cleanup=pre_align_cleanup,
     )
+    if not internet_lyrics_path:
+        return transcript
+    if not lyrics_fallback.could_choose(transcript):
+        lyrics_fallback.log("No Korean, Japanese or Chinese words heard; not searching")
+        return transcript
+    candidates, duration = lyrics_fallback.search(audio_path, song_title, song_artist)
     if not candidates:
-        if internet_lyrics_path:
-            lyrics_fallback.log("No internet lyrics found; keeping the speech-recognition transcript")
+        lyrics_fallback.log("No internet lyrics found; keeping the speech-recognition transcript")
         return transcript
 
     pick = lyrics_fallback.save_match(candidates, transcript, duration, internet_lyrics_path)

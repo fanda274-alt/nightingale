@@ -171,6 +171,17 @@ class AlignmentTest(Base):
     def test_the_language_chosen_for_the_song_comes_first(self):
         self.assertEqual(self.aligned_language(language_override="ja"), ["ja"])
 
+    def test_a_song_sung_in_english_is_not_searched(self):
+        heard = {"language": "en", "segments": [{"text": HEARD_ENGLISH}]}
+        with mock.patch.object(lf, "search", return_value=([], 250.0)) as search, \
+                mock.patch.object(pipeline, "transcribe_vocals", return_value=heard):
+            result = pipeline.transcribe_or_align(
+                "vocals.mp3", "song.mp3", "cpu", model_name="small",
+                internet_lyrics_path=self.out, song_title="Porch Light", song_artist="Someone",
+            )
+        self.assertIs(result, heard)
+        search.assert_not_called()
+
     def test_the_internet_lyrics_go_when_their_alignment_fails(self):
         def align(path, *args, **kwargs):
             raise RuntimeError("alignment failed")

@@ -438,17 +438,23 @@ class AnalyzeTest(E2EBase):
         self.assertEqual(server.calls("whisperx.align"), [], "Parakeet words need no alignment")
 
     def test_internet_lyrics_are_searched_only_when_allowed(self):
-        server = self.start(transcribe_lines=LINES, detect_language="en")
-        messages = server.run(self.analyze_cmd("web1", song_title="Morning Light", song_artist="Someone"))
+        server = self.start(transcribe_lines=KO_LINES, detect_language="ko")
+        messages = server.run(self.analyze_cmd("web1", song_title="언덕 위의 노래", song_artist="가수"))
         self.assert_done(messages, "web1")
         self.check_cache("web1", source="generated", words_within=self.timeline)
         searched = [c["url"] for c in server.calls("lyrics_fallback.http")]
         self.assertEqual(searched, ["https://lrclib.net/api/search"], "offline, one failed request ends the search")
 
         server.clear_calls()
-        messages = server.run(self.analyze_cmd("web2", song_title="Morning Light", skip_internet_lyrics=True))
+        messages = server.run(self.analyze_cmd("web2", song_title="언덕 위의 노래", skip_internet_lyrics=True))
         self.assert_done(messages, "web2")
         self.assertEqual(server.calls("lyrics_fallback.http"), [], "transcribe only stays offline")
+
+        server.set_fakes({"machine": self.MACHINE, "transcribe_lines": LINES, "detect_language": "en"})
+        server.clear_calls()
+        messages = server.run(self.analyze_cmd("web3", song_title="Morning Light", song_artist="Someone"))
+        self.assert_done(messages, "web3")
+        self.assertEqual(server.calls("lyrics_fallback.http"), [], "words heard in English are not searched")
 
     def test_lyrics_without_timing(self):
         lyrics = write_lyrics(os.path.join(self.work, "plain_lyrics.json"),

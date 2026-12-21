@@ -55,6 +55,9 @@ MIN_COVERAGE_OTHER_CUT = 0.60
 # 사랑해" is in many songs. With too little heard to compare, an exact name
 # and length match is trusted.
 MIN_HEARD_BIGRAMS = 20
+# Less heard than this (normalized characters) is too little to tell the song
+# by its words: only an exact name and length match is used then.
+FEW_HEARD_CHARS = 40
 TRUSTED_DURATION_DELTA = 4.0
 
 
@@ -444,6 +447,17 @@ def _needed_coverage(cand: dict) -> float:
     return MIN_COVERAGE_OTHER_CUT if cand["other_cut"] else MIN_COVERAGE
 
 
+def _sung(transcript: dict) -> str:
+    return " ".join(s.get("text", "") for s in (transcript or {}).get("segments") or [])
+
+
+def could_choose(transcript: dict) -> bool:
+    """Whether :func:`choose` can take any result for ``transcript``: enough
+    Korean, Japanese or Chinese words to compare, or too little heard to tell."""
+    sung = _sung(transcript)
+    return len(_cjk_bigrams(sung)) >= MIN_HEARD_BIGRAMS or len(normalize(sung)) < FEW_HEARD_CHARS
+
+
 def choose(cands: list[dict], sung: str, duration: float | None) -> dict | None:
     """The result whose lyrics hold the sung words, or None."""
     heard = len(_cjk_bigrams(sung))
@@ -473,7 +487,7 @@ def choose(cands: list[dict], sung: str, duration: float | None) -> dict | None:
         return None
     if compared and best["coverage"] >= _needed_coverage(best):
         return best
-    if (len(normalize(sung)) < 40 and best["name_score"] >= 1.4
+    if (len(normalize(sung)) < FEW_HEARD_CHARS and best["name_score"] >= 1.4
             and best["delta"] is not None and best["delta"] <= TRUSTED_DURATION_DELTA):
         return best
     return None
@@ -525,8 +539,7 @@ def save_match(cands: list[dict], transcript: dict, duration: float | None, out_
     Returns the chosen candidate, or None when none matches. Never raises.
     """
     try:
-        sung = " ".join(s.get("text", "") for s in (transcript or {}).get("segments") or [])
-        pick = choose(cands, sung, duration)
+        pick = choose(cands, _sung(transcript), duration)
         if pick is None:
             log("No result matches the sung words; keeping the speech-recognition transcript")
             return None
