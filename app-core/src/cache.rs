@@ -839,7 +839,10 @@ where
         let entry = entry.map_err(|e| format!("failed reading data path entry: {e}"))?;
         let name = entry.file_name();
         let entry_name = name.to_string_lossy();
-        if entry_name == "config.json" || entry_name == "nightingale.log" {
+        if entry_name == "config.json"
+            || entry_name == "nightingale.log"
+            || entry_name == "nightingale.lock"
+        {
             continue;
         }
 
@@ -999,6 +1002,23 @@ mod tests {
         assert_eq!(read(new.join("same.txt")), "same");
         assert!(!new.join("same.txt.old").exists(), "identical files are not doubled");
         assert!(!old.join("songs.db").exists(), "the source is cleared after the copy");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn moving_data_leaves_the_running_copy_its_instance_lock() {
+        let root = std::env::temp_dir().join(format!("ng-lock-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, new) = (root.join("old"), root.join("new"));
+        std::fs::create_dir_all(&old).expect("dirs");
+        std::fs::write(old.join("nightingale.lock"), "").expect("write");
+        std::fs::write(old.join("songs.db"), "library").expect("write");
+
+        migrate_directory_contents(&old, &new).expect("migrate");
+
+        assert!(old.join("nightingale.lock").exists());
+        assert!(!new.join("nightingale.lock").exists());
+        assert!(new.join("songs.db").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
