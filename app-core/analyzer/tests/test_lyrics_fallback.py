@@ -257,6 +257,13 @@ class SearchTest(Base):
         self.search()
         self.assertEqual([timeout for _, timeout in self.calls], [8.0, 8.0, 8.0, 6.0])
 
+    def test_netease_is_asked_for_a_song_with_a_decorated_upload_title(self):
+        lf.search("/music/꿈꾸던 어른이 되었나요_ _ Lyrics _ 가사.mp3",
+                  "꿈꾸던 어른이 되었나요? / Lyrics / 가사", "머무르 Official")
+        sites = [url.split("/")[2] for url, _ in self.calls]
+        self.assertIn("music.163.com", sites)
+        self.assertLessEqual(len(sites), lf.MAX_QUERIES)
+
     def test_an_encrypted_netease_search_reply_keeps_the_other_results(self):
         self.answer = lambda url: [LRCLIB_HIT] if "lrclib" in url else {"result": ENCRYPTED}
         self.assertEqual([c["id"] for c in self.search()], [1])

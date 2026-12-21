@@ -322,35 +322,41 @@ def _netease_lyrics(sites: _Sites, cand: dict) -> None:
                                headers={"Referer": "https://music.163.com"}) or ""
 
 
+def _unique(queries: list) -> list:
+    out = []
+    for q in queries:
+        if q not in out:
+            out.append(q)
+    return out
+
+
 def find_candidates(titles: list[str], artists: list[str], duration: float | None) -> list[dict]:
-    queries: list[tuple[str, object]] = []
+    lrclib: list[dict] = []
     for t in titles[:4]:
         for a in artists[:3]:
-            queries.append(("lrclib", {"track_name": t, "artist_name": a}))
+            lrclib.append({"track_name": t, "artist_name": a})
     for t in titles[:3]:
-        queries.append(("lrclib", {"q": f"{artists[0]} {t}" if artists else t}))
-        queries.append(("lrclib", {"track_name": t}))
+        lrclib.append({"q": f"{artists[0]} {t}" if artists else t})
+        lrclib.append({"track_name": t})
     # Title and artist swapped in the tags ("배치기" / "눈물샤워 (feat. 에일리)").
     for a in artists[:2]:
-        queries.append(("lrclib", {"track_name": a}))
+        lrclib.append({"track_name": a})
+    netease: list[str] = []
     for t in titles[:2]:
-        queries.append(("netease", f"{artists[0]} {t}" if artists else t))
-        queries.append(("netease", t))
+        netease.append(f"{artists[0]} {t}" if artists else t)
+        netease.append(t)
     for a in artists[:1]:
         for t in titles[:1]:
-            queries.append(("netease", f"{t} {a}"))
+            netease.append(f"{t} {a}")
+    # NetEase keeps its share of the requests however many names LRCLIB is asked.
+    netease = _unique(netease)
+    queries = ([("lrclib", q) for q in _unique(lrclib)][:max(MAX_QUERIES - len(netease), 0)]
+               + [("netease", q) for q in netease])
 
     sites = _Sites()
-    seen_q: set = set()
     seen_c: set = set()
     cands: list[dict] = []
-    for kind, q in queries:
-        key = (kind, json.dumps(q, ensure_ascii=False, sort_keys=True))
-        if key in seen_q:
-            continue
-        seen_q.add(key)
-        if len(seen_q) > MAX_QUERIES:
-            break
+    for kind, q in queries[:MAX_QUERIES]:
         found = _lrclib(sites, q) if kind == "lrclib" else _netease_search(sites, q)
         for c in found:
             ck = (c["source"], c["id"])
