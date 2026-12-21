@@ -72,7 +72,7 @@ below.
 - On PCs with limited memory, songs longer than 12 minutes now get a clear "too long" message right away instead of slowing the PC to a crawl for hours.
 - Singing with the pitch graph or pitch-guide background no longer redraws them on every score change, so playback stays smoother on low-power PCs.
 - The light analysis settings prompt now describes the vocal separator correctly, and remote and gamepad focus moves through it from top to bottom.
-- Settings, library sources, backgrounds, profiles and scores that can't be saved now show an error instead of looking saved and disappearing after a restart, and playback settings go back to the saved value.
+- Settings, library sources, backgrounds, profiles and scores that can't be saved now show an error instead of looking saved and disappearing after a restart, and playback settings go back to the saved value. A background whose removal can't be saved keeps its picture, and one that can't be added leaves no copy behind.
 - Choosing a new data folder in setup no longer deletes the old one when the new location can't be saved.
 - Pressing Export twice no longer starts two exports of the same song.
 - With a remote or gamepad you can now type a new profile's name, press Enter to create it, and move between the name and the buttons with the arrow keys. The custom background form's fields work the same way.
