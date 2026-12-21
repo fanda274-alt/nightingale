@@ -643,9 +643,11 @@ fn resolve_configured_path(path: PathBuf) -> Option<PathBuf> {
 
 /// `config.json` as text, without the byte-order mark Notepad on Windows 10
 /// 1809 puts before UTF-8 it saves (serde_json refuses one), so a hand-edited
-/// config still points at the data and cache folders the user chose.
+/// config still points at the data and cache folders the user chose. A file
+/// held for a moment is read again, as settings are: read once, the data and
+/// cache folders fell back to the defaults for that call.
 fn read_config_json(path: &Path) -> Option<String> {
-    let content = std::fs::read_to_string(path).ok()?;
+    let content = String::from_utf8(crate::config::read_settings_file(path).ok()??).ok()?;
     Some(match content.strip_prefix('\u{feff}') {
         Some(rest) => rest.to_string(),
         None => content,
@@ -954,6 +956,30 @@ mod tests {
             paths.cache_paths.and_then(|paths| paths.songs),
             Some(PathBuf::from("F:/cache"))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_that_cannot_be_read_for_a_moment_is_read_again() {
+        let dir = std::env::temp_dir().join(format!("ng-held-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("config.json");
+        let saved = dir.join("config.json.saved");
+        std::fs::write(&saved, r#"{"data_path":"/data"}"#).expect("write");
+        std::os::unix::fs::symlink("config.json", &path).expect("unreadable config");
+        let release = {
+            let (saved, path) = (saved.clone(), path.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                std::fs::rename(saved, path).expect("release");
+            })
+        };
+
+        let text = read_config_json(&path);
+        release.join().expect("release");
+        assert_eq!(text.as_deref(), Some(r#"{"data_path":"/data"}"#));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
