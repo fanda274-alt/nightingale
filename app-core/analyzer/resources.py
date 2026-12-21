@@ -509,10 +509,12 @@ def ensure_punkt_tab() -> None:
     import nltk
 
     def installed() -> bool:
+        # A zip cut short by a power cut mid-download raises BadZipFile here;
+        # the download below replaces it.
         try:
             nltk.data.find("tokenizers/punkt_tab/english/")
             return True
-        except LookupError:
+        except Exception:
             return False
 
     if installed():

@@ -9,6 +9,7 @@ import os
 import sys
 import types
 import unittest
+import zipfile
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -18,11 +19,13 @@ sys.path.insert(0, os.path.dirname(HERE))
 import resources  # noqa: E402
 
 
-def fake_nltk(installed: bool, download_works: bool):
+def fake_nltk(installed: bool, download_works: bool, damaged: bool = False):
     state = {"installed": installed, "downloads": []}
 
     def find(name):
         if not state["installed"]:
+            if damaged:
+                raise zipfile.BadZipFile("File is not a zip file")
             raise LookupError(name)
         return name
 
@@ -53,6 +56,11 @@ class EnsurePunktTabTest(unittest.TestCase):
 
     def test_missing_data_is_fetched_into_nltk_data(self):
         nltk, state = fake_nltk(installed=False, download_works=True)
+        self.run_with(nltk, {"NLTK_DATA": "/models/nltk_data"})
+        self.assertEqual(state["downloads"], [("punkt_tab", "/models/nltk_data")])
+
+    def test_data_cut_short_by_a_power_cut_is_fetched_again(self):
+        nltk, state = fake_nltk(installed=False, download_works=True, damaged=True)
         self.run_with(nltk, {"NLTK_DATA": "/models/nltk_data"})
         self.assertEqual(state["downloads"], [("punkt_tab", "/models/nltk_data")])
 
