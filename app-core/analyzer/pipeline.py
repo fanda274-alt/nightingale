@@ -180,9 +180,10 @@ def transcribe_or_align(
     Without lyrics and with ``internet_lyrics_path`` (where the song's lyrics
     file goes), the vocals are transcribed and, when what was heard can be
     compared, LRCLIB/NetEase are searched again; a result whose lyrics hold
-    the sung words is saved there and aligned instead (:mod:`lyrics_fallback`). Lyrics already in that file
-    (saved by an attempt that then ran out of memory, or by the user
-    meanwhile) are aligned without searching or transcribing again.
+    the sung words is saved there and aligned instead (:mod:`lyrics_fallback`).
+    Lyrics already in that file (saved by an attempt that then ran out of
+    memory, or by the user meanwhile) are aligned without searching or
+    transcribing again.
     """
     if not (lyrics_path and os.path.isfile(lyrics_path)) and internet_lyrics_path \
             and os.path.isfile(internet_lyrics_path):
