@@ -198,19 +198,35 @@ export const SettingsPage = () => {
     return () => window.removeEventListener(FULLSCREEN_CHANGE_EVENT, refresh);
   }, []);
 
+  const showSavedValues = () => {
+    setMicMonitorGain(null);
+    setMicLatencySec(null);
+    setMasterVolume(null);
+    setLyricsVertical(null);
+    setLyricsHorizontal(null);
+    setLyricsScale(null);
+    setPitchGraphScale(null);
+    setLyricsRomanizationMode(null);
+    setVocalThresholdPct(null);
+  };
+
+  const save = (partialConfig: Partial<AppConfig>) => {
+    mutate(partialConfig, { onError: showSavedValues });
+  };
+
   const updateMicMonitorGain = (gain: number) => {
     setMicMonitorGain(gain);
-    mutate({ mic_monitor_gain: gain });
+    save({ mic_monitor_gain: gain });
   };
 
   const updateMicLatency = (latencySec: number) => {
     setMicLatencySec(latencySec);
-    mutate({ mic_latency_compensation_sec: latencySec });
+    save({ mic_latency_compensation_sec: latencySec });
   };
 
   const updateMasterVolume = (volume: number) => {
     setMasterVolume(volume);
-    mutate({ master_volume: volume });
+    save({ master_volume: volume });
   };
 
   const updateLanguage = (language: string) => {
@@ -220,17 +236,17 @@ export const SettingsPage = () => {
 
   const updateLyricsScale = (scale: number) => {
     setLyricsScale(scale);
-    mutate({ lyrics_scale: scale });
+    save({ lyrics_scale: scale });
   };
 
   const updatePitchGraphScale = (scale: number) => {
     setPitchGraphScale(scale);
-    mutate({ pitch_graph_scale: scale });
+    save({ pitch_graph_scale: scale });
   };
 
   const updateVocalThreshold = (pct: number) => {
     setVocalThresholdPct(pct);
-    mutate({ vocal_detection_threshold_pct: pct });
+    save({ vocal_detection_threshold_pct: pct });
   };
 
   const toggleWindowMode = (fullscreen: boolean) => {
@@ -242,7 +258,7 @@ export const SettingsPage = () => {
   const resetDefaults = () => {
     // On a PC without a GPU the analysis settings go back to the light ones a
     // fresh install picks there, not to the heavy ones meant for a GPU.
-    void fetchRestoredDefaults().then((defaults) => mutate(defaults));
+    void fetchRestoredDefaults().then(save);
     setMicMonitorGain(DEFAULTS.mic_monitor_gain);
     setMicLatencySec(DEFAULTS.mic_latency_compensation_sec);
     setMasterVolume(DEFAULTS.master_volume);
@@ -421,7 +437,7 @@ export const SettingsPage = () => {
                     triggerClassName={getFocusClassName(NAV.playback.lyricsVerticalPosition)}
                     onValueChange={(lyrics_vertical_position) => {
                       setLyricsVertical(lyrics_vertical_position);
-                      mutate({ lyrics_vertical_position });
+                      save({ lyrics_vertical_position });
                     }}
                   />
                 </Field>
@@ -440,7 +456,7 @@ export const SettingsPage = () => {
                     triggerClassName={getFocusClassName(NAV.playback.lyricsHorizontalPosition)}
                     onValueChange={(lyrics_horizontal_position) => {
                       setLyricsHorizontal(lyrics_horizontal_position);
-                      mutate({ lyrics_horizontal_position });
+                      save({ lyrics_horizontal_position });
                     }}
                   />
                 </Field>
@@ -487,7 +503,7 @@ export const SettingsPage = () => {
                     getFocusClassName={getFocusClassName}
                     onChange={(lyrics_romanization_mode) => {
                       setLyricsRomanizationMode(lyrics_romanization_mode);
-                      mutate({ lyrics_romanization_mode });
+                      save({ lyrics_romanization_mode });
                     }}
                   />
                 </Field>
