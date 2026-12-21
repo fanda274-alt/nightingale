@@ -64,7 +64,11 @@ fn legacy_folder() -> Option<PathBuf> {
 }
 
 pub(crate) fn folder_source() -> Option<(String, PathBuf)> {
-    AppConfig::load()
+    folder_source_in(AppConfig::load())
+}
+
+fn folder_source_in(config: AppConfig) -> Option<(String, PathBuf)> {
+    config
         .library_sources
         .into_iter()
         .find_map(|entry| match entry.source {
@@ -123,10 +127,13 @@ fn save_folder(saved: Option<&str>, root: &Path) -> PathBuf {
 
 /// Resolves the save folder. Without a folder library this creates
 /// `~/Music/노래방` and registers it; the old helper's own folder is taken
-/// over once when it lies inside the music folder.
+/// over once when it lies inside the music folder. A config that could not be
+/// read is an error: taken for one without a folder library, registering
+/// `~/Music/노래방` replaced the user's folder and removed its songs.
 pub(crate) fn ensure_folder(settings: &mut SongFinderSettings) -> Result<SongFinderFolder, String> {
     let default_dir = default_folder();
-    let root = match folder_source() {
+    let config = AppConfig::load_readable().ok_or("config.json could not be read")?;
+    let root = match folder_source_in(config) {
         Some((_, root)) => root,
         None => {
             std::fs::create_dir_all(&default_dir)

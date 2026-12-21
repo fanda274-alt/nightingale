@@ -603,6 +603,13 @@ impl AppConfig {
         Self::load_at(&config_path()).0
     }
 
+    /// Like [`AppConfig::load`], but `None` when `config.json` is there and
+    /// could not be read, instead of the defaults.
+    pub(crate) fn load_readable() -> Option<Self> {
+        let (config, readable) = Self::load_at(&config_path());
+        readable.then_some(config)
+    }
+
     /// The config stored at `path`, and whether it may be saved over.
     fn load_at(path: &Path) -> (Self, bool) {
         let text = match read_config_text(path) {
