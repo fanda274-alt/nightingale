@@ -159,6 +159,14 @@ def separate_and_cache(audio_path, output_dir, file_hash, separator, device, key
     return final_vocals
 
 
+def _saved_lines(lyrics_path):
+    try:
+        with open(lyrics_path, encoding="utf-8") as f:
+            return [str(line) for line in json.load(f).get("lines") or []]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
 def transcribe_or_align(
     vocals_path, audio_path, device, *,
     model_name, beam_size=5, batch_size=16,
@@ -172,8 +180,16 @@ def transcribe_or_align(
     Without lyrics and with ``internet_lyrics_path`` (where the song's lyrics
     file goes), LRCLIB/NetEase are searched again and the vocals are
     transcribed; a result whose lyrics hold the sung words is saved there and
-    aligned instead (:mod:`lyrics_fallback`).
+    aligned instead (:mod:`lyrics_fallback`). Lyrics already in that file
+    (saved by an attempt that then ran out of memory, or by the user
+    meanwhile) are aligned without searching or transcribing again.
     """
+    if not (lyrics_path and os.path.isfile(lyrics_path)) and internet_lyrics_path \
+            and os.path.isfile(internet_lyrics_path):
+        lyrics_fallback.log(f"Aligning the lyrics already saved to {internet_lyrics_path}")
+        lyrics_path = internet_lyrics_path
+        language_override = lyrics_language(_saved_lines(lyrics_path), language_override)
+
     if lyrics_path and os.path.isfile(lyrics_path):
         print(f"[nightingale:LOG] Using pre-fetched lyrics: {lyrics_path}", flush=True)
         return align_lyrics(

@@ -20,10 +20,14 @@ every call, so a test can change it between commands sent to one server:
   the input mix itself).
 * ``align_oom_tiers`` / ``separate_oom_tiers``: resource tiers in which the
   fake aligner / stem separators run out of memory; ``align_oom_devices``:
-  devices on which the aligner does.
+  devices on which the aligner does; ``align_oom_chars_tiers``: tiers in which
+  only an alignment asking for character timings (Korean lyrics) does.
+* ``http_replies``: ``[[url substring, JSON reply], ...]`` answers matching
+  internet lyrics requests.
 
 The internet lyrics search (LRCLIB/NetEase) never reaches the network: every
-request fails as if offline, so a song without lyrics keeps its transcript.
+other request fails as if offline, so a song without lyrics keeps its
+transcript.
 
 Every fake call is appended as one JSON line to ``NIGHTINGALE_E2E_CALLS``.
 Needs numpy and ffmpeg. Keep this file Python 3.10-compatible.
@@ -239,6 +243,9 @@ def align(transcript, model, align_model_metadata, audio, device, interpolate_me
     profile = resources.active_profile()
     if profile is not None and profile.tier in (config().get("align_oom_tiers") or []):
         _out_of_memory()
+    if (return_char_alignments and profile is not None
+            and profile.tier in (config().get("align_oom_chars_tiers") or [])):
+        _out_of_memory()
     if device in (config().get("align_oom_devices") or []):
         raise torch_module().cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
 
@@ -342,6 +349,9 @@ def fake_separate_stems(audio_path, work_dir, device):
 def fake_http(url, data=None, headers=None, timeout=None):
     """Stand-in for ``lyrics_fallback._http``: the e2e tests stay offline."""
     record("lyrics_fallback.http", url=url.split("?")[0])
+    for needle, reply in config().get("http_replies") or []:
+        if needle in url:
+            return reply
     raise OSError("no network in the e2e fakes")
 
 

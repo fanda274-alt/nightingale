@@ -56,6 +56,16 @@ LINES = [
     "Rain is falling on the city",
     "Sing it louder one more time",
 ]
+KO_LINES = [
+    "바람이 불어오는 언덕 위에 서서",
+    "너를 기다리던 그 밤을 기억해",
+    "별빛이 내리는 거리를 걸으면",
+    "아직도 너의 목소리가 들려와",
+    "눈물이 흘러도 나는 웃을게",
+    "다시 만나는 날까지 안녕",
+    "사랑했던 기억만 남아서",
+    "오늘도 이 노래를 불러",
+]
 FIRST_LINE = 2.0
 GAPS = [0.9, 3.5, 1.1, 4.2, 0.7, 2.8, 1.6]
 SYLLABLE = 0.3
@@ -623,6 +633,22 @@ class MemoryTest(E2EBase):
         self.assertEqual(messages[-1]["kind"], "oom")
         self.assertEqual(len(server.calls("Separator.separate")), 1, "no in-process retry on a GPU")
         self.assert_no_temp_dirs(server)
+
+    def test_internet_lyrics_saved_before_an_oom_are_aligned_on_the_retry(self):
+        reply = [{"id": 4242, "trackName": "언덕 위의 노래", "artistName": "가수", "duration": None,
+                  "instrumental": False, "syncedLyrics": None, "plainLyrics": "\n".join(KO_LINES)}]
+        server = self.start(machine=self.LOW_MACHINE, transcribe_lines=KO_LINES, detect_language="ko",
+                            http_replies=[["lrclib.net", reply]], align_oom_chars_tiers=["low"])
+        messages = server.run(self.analyze_cmd("weboom", song_title="언덕 위의 노래", song_artist="가수"))
+        self.assert_done(messages, "weboom")
+        transcript = self.check_cache("weboom", source="lyrics", words_within=self.timeline)
+        self.assertEqual(transcript["language"], "ko")
+        self.assertEqual([s["text"] for s in transcript["segments"]], KO_LINES)
+        self.assertTrue(any("retrying with lighter settings" in m.get("msg", "") for m in messages))
+        self.assertEqual([c["tier"] for c in server.calls("whisper.transcribe")], ["low"],
+                         "the retry does not transcribe the vocals again")
+        self.assertEqual([c for c in server.calls("lyrics_fallback.http") if c["tier"] == "minimal"], [],
+                         "the retry does not search again")
 
     def test_oom_at_minimal_is_a_readable_error_then_next_song_works(self):
         lyrics = write_lyrics(os.path.join(self.work, "lyrics.json"), LINES)
