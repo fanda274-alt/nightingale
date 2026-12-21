@@ -417,9 +417,9 @@ def parse_lyrics(cand: dict, duration: float | None) -> tuple[list[str], list[di
         for i, (t, text) in enumerate(stamped):
             if not _sung_line(text):
                 continue
-            # As the app's LRC parser: a line lasts until the next stamp, the
-            # last one 4 s.
-            end = stamped[i + 1][0] if i + 1 < len(stamped) else t + 4.0
+            # As the app's LRC parser: a line lasts until the next later stamp
+            # (a romanized or translated line may share its own), the last 4 s.
+            end = next((s for s, _ in stamped[i + 1:] if s > t), t + 4.0)
             if duration:
                 end = min(end, duration)
             if end <= t:

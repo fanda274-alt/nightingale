@@ -312,6 +312,22 @@ class HttpTest(Base):
             self.fetch(Reply(body, {"Content-Encoding": "gzip"}))
 
 
+class ParseTest(unittest.TestCase):
+    def test_a_line_sharing_its_timestamp_lasts_until_the_next_later_one(self):
+        synced = "\n".join([
+            "[00:10.00]창밖에 내리는 첫눈을 보며",
+            "[00:10.00]changbakke naerineun cheonnuneul bomyeo",
+            "[00:14.00]따뜻한 차 한 잔에 손을 녹이고",
+            "[00:14.00]ttatteuthan cha han jane soneul nogigo",
+            "[00:18.00]멀리 있는 너에게 편지를 쓴다",
+            "[00:22.00]",
+        ])
+        lines, windows = lf.parse_lyrics({"synced": synced, "plain": ""}, 200.0)
+        self.assertEqual([(w["start"], w["end"]) for w in windows],
+                         [(10.0, 14.0), (10.0, 14.0), (14.0, 18.0), (14.0, 18.0), (18.0, 22.0)])
+        self.assertEqual(lines[0], "창밖에 내리는 첫눈을 보며")
+
+
 class NameTest(unittest.TestCase):
     def test_words_that_only_contain_a_junk_word_are_kept(self):
         for name in ("가사리", "노래방에서", "Lyrical Lemonade", "Daft Punk", "Official髭男dism"):
