@@ -211,6 +211,18 @@ fn title_from_file_name(path: &Path) -> String {
         .collect()
 }
 
+/// Whether a video's file name is its title tag plus the number that keeps two
+/// files apart ("봄날 (2)" for another singer's "봄날").
+fn is_numbered_copy(file_title: &str, tag: &str) -> bool {
+    let tag: String = tag.trim().nfc().collect();
+    !tag.is_empty()
+        && file_title
+            .strip_prefix(tag.as_str())
+            .and_then(|rest| rest.strip_prefix(" ("))
+            .and_then(|rest| rest.strip_suffix(')'))
+            .is_some_and(|number| number.parse::<u32>().is_ok())
+}
+
 fn read_file_derived_fields(path: &Path, is_video: bool, cache: &CacheDir) -> FileDerivedFields {
     try_read_file_derived_fields(path, is_video, cache).unwrap_or_else(|_| FileDerivedFields {
         title: title_from_file_name(path),
@@ -611,6 +623,7 @@ fn read_video_metadata(path: &Path) -> Result<MediaMetadata, NightingaleError> {
         .map_err(|e| NightingaleError::Other(format!("failed reading {}: {e}", path.display())))?;
 
     let mut title = String::new();
+    let mut file_tag = String::new();
     let mut artist = String::new();
     let mut album = String::new();
     let mut genre = String::new();
@@ -630,11 +643,12 @@ fn read_video_metadata(path: &Path) -> Result<MediaMetadata, NightingaleError> {
                 duration_secs = parse_ffmpeg_duration(ts.trim());
             }
         }
-        if reading_audio_stream
-            && title.is_empty()
-            && let Some(val) = strip_meta_tag(trimmed, "title")
-        {
-            title = val;
+        if let Some(val) = strip_meta_tag(trimmed, "title") {
+            if reading_audio_stream && title.is_empty() {
+                title = val;
+            } else if !found_duration {
+                file_tag = val;
+            }
         }
         if let Some(val) = strip_meta_tag(trimmed, "artist") {
             artist = val;
@@ -645,6 +659,10 @@ fn read_video_metadata(path: &Path) -> Result<MediaMetadata, NightingaleError> {
         if let Some(val) = strip_meta_tag(trimmed, "genre") {
             genre = val;
         }
+    }
+
+    if title.is_empty() && is_numbered_copy(&title_from_file_name(path), &file_tag) {
+        title = file_tag;
     }
 
     if !found_duration {
@@ -756,8 +774,27 @@ mod legacy_korean_tests {
 
 #[cfg(test)]
 mod file_name_title_tests {
-    use super::title_from_file_name;
+    use super::{is_numbered_copy, title_from_file_name};
     use std::path::Path;
+
+    #[test]
+    fn the_number_of_a_second_file_is_no_part_of_the_title() {
+        assert!(is_numbered_copy("봄날 (2)", "봄날"));
+        assert!(is_numbered_copy(
+            "봄날 (13)",
+            "\u{1107}\u{1169}\u{11B7}\u{1102}\u{1161}\u{11AF}"
+        ));
+        for (file_title, tag) in [
+            ("봄날", "봄날"),
+            ("봄날 (2)", "봄날 (2)"),
+            ("봄날 (2)", ""),
+            ("봄날 (Live)", "봄날"),
+            ("봄날 (2)", "BTS - 봄날 MV"),
+            ("봄날 ()", "봄날"),
+        ] {
+            assert!(!is_numbered_copy(file_title, tag), "{file_title} / {tag}");
+        }
+    }
 
     #[test]
     fn a_decomposed_file_name_gives_a_composed_title() {
