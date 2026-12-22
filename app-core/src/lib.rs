@@ -7,6 +7,7 @@ mod hardware;
 mod library_db;
 mod library_menu;
 mod library_model;
+mod log_file;
 mod lrc;
 mod lyrics;
 mod lyrics_netease;
@@ -57,6 +58,7 @@ pub use library_model::{
     LibraryMenuFilters, LoadSongsParams, SongSort, SongSortColumn, SongTarget, SongsMeta,
     SongsStore, SortDirection,
 };
+pub use log_file::create_log_file;
 pub use lyrics::{
     LineWindow, LrclibCandidate, LyricsFile, SidecarLrc, SidecarLrcKind, align_lrc_lyrics,
     apply_timed_lyrics, load_lyrics_file, load_sidecar_lrc, lyrics_timing, provide_lrc,

@@ -384,7 +384,7 @@ impl CacheStats {
         let other_bytes = dir_size(&vendor_dir())
             + dir_size(&base.join("sounds"))
             + default_nightingale_dir()
-                .join("nightingale.log")
+                .join(crate::log_file::LOG_FILE)
                 .metadata()
                 .map(|m| m.len())
                 .unwrap_or(0)
@@ -842,7 +842,8 @@ where
         let name = entry.file_name();
         let entry_name = name.to_string_lossy();
         if entry_name == "config.json"
-            || entry_name == "nightingale.log"
+            || entry_name == crate::log_file::LOG_FILE
+            || entry_name == crate::log_file::PREVIOUS_LOG_FILE
             || entry_name == "nightingale.lock"
         {
             continue;

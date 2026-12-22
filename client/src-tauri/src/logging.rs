@@ -26,9 +26,7 @@ impl Write for LogFileWriter {
 }
 
 fn open_log_file() -> Option<LogFileWriter> {
-    let log_dir = app_core::default_nightingale_dir();
-    let _ = std::fs::create_dir_all(&log_dir);
-    let file = std::fs::File::create(log_dir.join("nightingale.log")).ok()?;
+    let file = app_core::create_log_file().ok()?;
     let writer = LogFileWriter(Arc::new(Mutex::new(file)));
     let _ = writeln!(
         writer
