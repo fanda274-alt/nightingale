@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type Ref } from 'react';
+import { type Ref } from 'react';
 
 import { t, tp } from '@/i18n';
 import { Textarea } from '@/shared/components/ui/textarea';
@@ -8,14 +8,6 @@ import { NO_FOCUS_RING_CLASS, RING_CLASS } from './parts';
 
 const TEXTAREA_ROWS = 16;
 const CJK_PATTERN = /[\u3040-\u30ff\u3400-\u9fff]/;
-
-const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    event.stopPropagation();
-    event.currentTarget.blur();
-  }
-};
 
 type LyricsEditorProps = {
   textareaRef: Ref<HTMLTextAreaElement>;
@@ -46,7 +38,6 @@ export const LyricsEditor = ({
         ref={textareaRef}
         value={text}
         onChange={(e) => onChange(e.target.value)}
-        onKeyDown={handleKeyDown}
         rows={TEXTAREA_ROWS}
         placeholder={t(
           loadingInitial ? 'lyrics.editor.loadingPlaceholder' : 'lyrics.editor.placeholder',

@@ -621,7 +621,16 @@ export const EditLyricsDialog = () => {
         }
       }}
     >
-      <DialogContent className="flex h-[85vh] flex-col sm:max-w-2xl">
+      <DialogContent
+        className="flex h-[85vh] flex-col sm:max-w-2xl"
+        onEscapeKeyDown={(event) => {
+          const textarea = textareaRef.current;
+          if (textarea !== null && document.activeElement === textarea) {
+            event.preventDefault();
+            textarea.blur();
+          }
+        }}
+      >
         <div ref={containerRef} className="contents">
           <DialogHeader>
             <DialogTitle>{t('lyrics.main.editLyrics')}</DialogTitle>
