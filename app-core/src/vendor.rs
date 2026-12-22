@@ -1060,9 +1060,25 @@ pub(crate) fn has_gpu_acceleration() -> bool {
     }
 }
 
+/// How long `nvidia-smi` may take. A sleeping laptop card needs a few seconds;
+/// a driver in a bad state never answers.
+#[cfg(not(target_os = "macos"))]
+const NVIDIA_SMI_LIMIT: Duration = Duration::from_secs(10);
+
+/// [`Command::output`] that gives up after `limit` with `TimedOut`. The process
+/// is left to end by itself: one stuck in a driver cannot be killed.
+#[cfg(not(target_os = "macos"))]
+fn output_within(mut command: Command, limit: Duration) -> std::io::Result<std::process::Output> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(command.output()));
+    receiver
+        .recv_timeout(limit)
+        .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
+}
+
 /// The NVIDIA cards' names and memory in MiB, one `name, memory` line each as
-/// `nvidia-smi` prints them; empty when the driver does not know the query,
-/// `None` without an NVIDIA card.
+/// `nvidia-smi` prints them; empty when the driver does not know the query or
+/// does not answer, `None` without an NVIDIA card.
 pub(crate) fn nvidia_gpu_query() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
@@ -1071,12 +1087,13 @@ pub(crate) fn nvidia_gpu_query() -> Option<String> {
 
     #[cfg(not(target_os = "macos"))]
     {
-        let output = silent_command(nvidia_smi_path()?)
-            .args([
-                "--query-gpu=name,memory.total",
-                "--format=csv,noheader,nounits",
-            ])
-            .output()
+        let mut query = silent_command(nvidia_smi_path()?);
+        query.args([
+            "--query-gpu=name,memory.total",
+            "--format=csv,noheader,nounits",
+        ]);
+        let output = output_within(query, NVIDIA_SMI_LIMIT)
+            .inspect_err(|error| warn!("[vendor] nvidia-smi gave no answer: {error}"))
             .ok()
             .filter(|output| output.status.success());
         Some(output.map_or_else(String::new, |output| {
@@ -1141,13 +1158,12 @@ fn meminfo_total_bytes(meminfo: &str) -> Option<u64> {
 
 #[cfg(not(target_os = "macos"))]
 fn nvidia_smi_path() -> Option<&'static str> {
-    let ok = silent_command("nvidia-smi")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
+    let found = match output_within(silent_command("nvidia-smi"), NVIDIA_SMI_LIMIT) {
+        Ok(output) => output.status.success(),
+        Err(error) => error.kind() == std::io::ErrorKind::TimedOut,
+    };
 
-    if ok {
+    if found {
         info!("[vendor] nvidia-smi found on PATH");
         Some("nvidia-smi")
     } else {
@@ -1158,9 +1174,9 @@ fn nvidia_smi_path() -> Option<&'static str> {
 
 #[cfg(not(target_os = "macos"))]
 fn query_cuda_index(nvidia_smi: &str) -> &'static str {
-    let output = silent_command(nvidia_smi)
-        .args(["--query-gpu=compute_cap", "--format=csv,noheader"])
-        .output();
+    let mut query = silent_command(nvidia_smi);
+    query.args(["--query-gpu=compute_cap", "--format=csv,noheader"]);
+    let output = output_within(query, NVIDIA_SMI_LIMIT);
 
     let major = output.ok().filter(|o| o.status.success()).and_then(|o| {
         let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -1476,6 +1492,23 @@ mod tests {
         assert_eq!(meminfo_total_bytes(meminfo), Some(7_968_292 * 1024));
         assert_eq!(meminfo_total_bytes("MemFree: 1 kB\n"), None);
         assert_eq!(meminfo_total_bytes("MemTotal: x kB\n"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_that_hangs_is_given_up() {
+        let mut hanging = silent_command("sleep");
+        hanging.arg("20");
+        let started = std::time::Instant::now();
+        let error = output_within(hanging, Duration::from_millis(200)).expect_err("no answer");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let mut quick = silent_command("echo");
+        quick.arg("NVIDIA T400, 2048");
+        let output = output_within(quick, Duration::from_secs(10)).expect("answer");
+        assert_eq!(output.stdout, b"NVIDIA T400, 2048\n");
+        assert!(output_within(silent_command("no-such-program"), Duration::from_secs(10)).is_err());
     }
 
     type Handler = Box<dyn Fn(usize, &str) -> Vec<u8> + Send>;
