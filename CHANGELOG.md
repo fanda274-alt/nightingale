@@ -91,6 +91,7 @@ below.
 - With a remote or the arrow keys, Enter after an analysis ends now starts the song instead of slowing it down, and the highlight in Settings no longer jumps to another button, such as Restore defaults, when options appear or disappear.
 - When the analyzer crashes on a song, the failure log now says so in your language, with the exit code and its last output. “Analyze automatically” no longer tries that song again at every start; choose Analyze on the song to try it again.
 - The log of the previous run is kept as `nightingale.previous.log` next to `nightingale.log`, so a crash can still be looked into after a restart.
+- “Re-run Setup” can be left again: Escape or Cancel closes it when Nightingale is already set up, and it opens on Cancel, so a double press on a remote no longer starts a new setup.
 
 ## [1.4.1] - 2026-11-09
 

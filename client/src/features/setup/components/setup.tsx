@@ -9,6 +9,7 @@ import { selectFolderPath } from '@/bridge/source';
 import { useNavInput } from '@/features/menu/hooks/use-nav-input';
 import { useShouldRunSetup } from '@/features/setup/hooks/use-should-run-setup';
 import { asciiCacheFolderSuggestion, asciiFolderSuggestion } from '@/features/setup/lib/ascii-path';
+import { leaveSetup, type SetupLeave, type SetupViewStep } from '@/features/setup/lib/leave-setup';
 import { t, type TranslationKey } from '@/i18n';
 import { Trans } from '@/i18n/trans';
 import {
@@ -37,9 +38,7 @@ import {
 } from '@/shared/query-keys';
 import type { CachePaths } from '@/types/CachePaths';
 import type { SetupProgress } from '@/types/SetupProgress';
-import type { SetupStep } from '@/types/SetupStep';
 
-type SetupViewStep = SetupStep | 'init' | 'error' | 'changedatafolder';
 type LoadingStep = Exclude<SetupViewStep, 'init' | 'error' | 'changedatafolder' | 'finish'>;
 
 type ExtendedSetupProgress = {
@@ -60,11 +59,23 @@ const LOADING_STEPS: ReadonlySet<SetupViewStep> = new Set([
 
 const isLoadingStep = (step: SetupViewStep): step is LoadingStep => LOADING_STEPS.has(step);
 
-type InitialStepProps = {
+type LeaveButtonProps = {
+  leave: SetupLeave;
+  onLeave: () => void;
+};
+
+const LeaveButton = ({ leave, onLeave }: LeaveButtonProps) =>
+  leave === 'stay' ? null : (
+    <AlertDialogCancel onClick={onLeave}>
+      {t(leave === 'close' ? 'common.actions.cancel' : 'setup.exit')}
+    </AlertDialogCancel>
+  );
+
+type InitialStepProps = LeaveButtonProps & {
   toNextStep: () => void;
 };
 
-const InitialStep = ({ toNextStep }: InitialStepProps) => {
+const InitialStep = ({ toNextStep, leave, onLeave }: InitialStepProps) => {
   return (
     <>
       <AlertDialogHeader>
@@ -87,9 +98,7 @@ const InitialStep = ({ toNextStep }: InitialStepProps) => {
         <AlertDialogDescription>{t('setup.thisOnlyHappensOnce')}</AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
-        {EXIT_SUPPORTED && (
-          <AlertDialogCancel onClick={() => void exit()}>{t('setup.exit')}</AlertDialogCancel>
-        )}
+        <LeaveButton leave={leave} onLeave={onLeave} />
         <AlertDialogAction onClick={toNextStep}>{t('common.actions.continue')}</AlertDialogAction>
       </AlertDialogFooter>
     </>
@@ -98,7 +107,7 @@ const InitialStep = ({ toNextStep }: InitialStepProps) => {
 
 type CachePathKey = keyof CachePaths;
 
-type ChangeDataStepProps = {
+type ChangeDataStepProps = LeaveButtonProps & {
   onStart: () => Promise<void>;
   folder?: string;
   setFolder: (folder?: string) => void;
@@ -173,6 +182,8 @@ const ChangeDataFolderStep = ({
   setSeparateCacheFolders,
   cacheFolders,
   setCacheFolder,
+  leave,
+  onLeave,
 }: ChangeDataStepProps) => {
   const suggestedFolder = asciiFolderSuggestion([folder]);
 
@@ -229,9 +240,7 @@ const ChangeDataFolderStep = ({
         </>
       </AlertDialogHeader>
       <AlertDialogFooter>
-        {EXIT_SUPPORTED && (
-          <AlertDialogCancel onClick={() => void exit()}>{t('setup.exit')}</AlertDialogCancel>
-        )}
+        <LeaveButton leave={leave} onLeave={onLeave} />
         <AlertDialogAction onClick={() => void onStart()}>
           {t('common.actions.continue')}
         </AlertDialogAction>
@@ -240,12 +249,12 @@ const ChangeDataFolderStep = ({
   );
 };
 
-type LoadStepProps = {
+type LoadStepProps = LeaveButtonProps & {
   action: string;
   percent: number;
 };
 
-const LoadStep = ({ action, percent }: LoadStepProps) => (
+const LoadStep = ({ action, percent, leave, onLeave }: LoadStepProps) => (
   <>
     <AlertDialogHeader>
       <AlertDialogTitle>{t('setup.settingUpNightingale')}</AlertDialogTitle>
@@ -254,15 +263,15 @@ const LoadStep = ({ action, percent }: LoadStepProps) => (
         <Progress value={percent} />
       </div>
     </AlertDialogHeader>
-    {EXIT_SUPPORTED && (
+    {leave !== 'stay' && (
       <AlertDialogFooter>
-        <AlertDialogCancel onClick={() => void exit()}>{t('setup.exit')}</AlertDialogCancel>
+        <LeaveButton leave={leave} onLeave={onLeave} />
       </AlertDialogFooter>
     )}
   </>
 );
 
-type ErrorStepProps = {
+type ErrorStepProps = LeaveButtonProps & {
   error: string;
   onRetry: () => void;
 };
@@ -288,7 +297,7 @@ const errorHints: Array<[RegExp, ErrorHintKey]> = [
 const errorHint = (error: string): ErrorHintKey | undefined =>
   errorHints.find(([pattern]) => pattern.test(error))?.[1];
 
-const ErrorStep = ({ error, onRetry }: ErrorStepProps) => {
+const ErrorStep = ({ error, onRetry, leave, onLeave }: ErrorStepProps) => {
   const hint = errorHint(error);
 
   return (
@@ -304,9 +313,7 @@ const ErrorStep = ({ error, onRetry }: ErrorStepProps) => {
         </AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
-        {EXIT_SUPPORTED && (
-          <AlertDialogCancel onClick={() => void exit()}>{t('setup.exit')}</AlertDialogCancel>
-        )}
+        <LeaveButton leave={leave} onLeave={onLeave} />
         <AlertDialogAction onClick={onRetry}>{t('setup.retry')}</AlertDialogAction>
       </AlertDialogFooter>
     </>
@@ -390,7 +397,7 @@ const arrowStep = (key: string): number | null => {
 
 export const Setup = () => {
   const { data: config } = useConfig();
-  const { shouldRunSetup, setShouldRunSetup } = useShouldRunSetup();
+  const { shouldRunSetup, setShouldRunSetup, alreadySetUp, setAlreadySetUp } = useShouldRunSetup();
   const queryClient = useQueryClient();
 
   // In self-hosted deployments the operator fixes the data folder via
@@ -456,6 +463,7 @@ export const Setup = () => {
     void onSetupProgress((progress) => {
       setSetupProgress(progress);
       if (progress.step === 'finish') {
+        setAlreadySetUp(true);
         void invalidatePostSetupState();
       }
     }).then((fn) => {
@@ -474,9 +482,27 @@ export const Setup = () => {
       unlistenProgress?.();
       unlistenError?.();
     };
-  }, [invalidatePostSetupState]);
+  }, [invalidatePostSetupState, setAlreadySetUp]);
 
   const { step, percent, action } = setupProgress;
+  const leave = leaveSetup(step, alreadySetUp, EXIT_SUPPORTED);
+
+  const closeDialog = useCallback(() => {
+    setSetupProgress(defaultProgress);
+    setShouldRunSetup(false);
+  }, [setShouldRunSetup]);
+
+  const leaveStep = useCallback(() => {
+    if (leave === 'close') {
+      closeDialog();
+    } else if (leave === 'exit') {
+      void exit();
+    }
+  }, [closeDialog, leave]);
+
+  // Opened from the menu, the dialog starts on its way out: two presses of a
+  // remote's OK button must not begin another setup.
+  const startsOnLeave = step === 'init' && leave === 'close';
 
   const contentRef = useRef<HTMLDivElement>(null);
   // Which button the gamepad highlights; tied to the step so a new step starts
@@ -523,22 +549,26 @@ export const Setup = () => {
     const highlighted = navIndex === null ? undefined : dialogButtons(contentRef.current)[navIndex];
     if (highlighted !== undefined) {
       highlighted.click();
+    } else if (startsOnLeave) {
+      leaveStep();
     } else if (step === 'init') {
       toDataFolderStep();
     } else if (step === 'changedatafolder') {
       void startSetup();
     } else if (step === 'finish') {
       void invalidatePostSetupState();
-      setShouldRunSetup(false);
+      closeDialog();
     } else if (step === 'error') {
       retrySetup();
     }
   }, [
+    closeDialog,
     invalidatePostSetupState,
+    leaveStep,
     navIndex,
     retrySetup,
-    setShouldRunSetup,
     startSetup,
+    startsOnLeave,
     step,
     toDataFolderStep,
   ]);
@@ -557,19 +587,16 @@ export const Setup = () => {
     [moveNavFocus, step],
   );
 
-  // Start on the main action, not Exit: Enter right away must not quit the app.
-  const focusMainAction = useCallback((event: Event) => {
-    event.preventDefault();
-    (dialogButtons(contentRef.current).at(-1) ?? contentRef.current)?.focus();
-  }, []);
-
-  const leaveStep = useCallback(() => {
-    if (step === 'finish') {
-      setShouldRunSetup(false);
-    } else if (EXIT_SUPPORTED) {
-      void exit();
-    }
-  }, [setShouldRunSetup, step]);
+  // Otherwise start on the main action, not Exit: Enter right away must not
+  // quit the app.
+  const focusFirstButton = useCallback(
+    (event: Event) => {
+      event.preventDefault();
+      const buttons = dialogButtons(contentRef.current);
+      (buttons.at(startsOnLeave ? 0 : -1) ?? contentRef.current)?.focus();
+    },
+    [startsOnLeave],
+  );
 
   useNavInput(
     useCallback(
@@ -601,12 +628,12 @@ export const Setup = () => {
 
   const stepContent = useMemo(() => {
     if (isLoadingStep(step)) {
-      return <LoadStep action={action} percent={percent} />;
+      return <LoadStep action={action} percent={percent} leave={leave} onLeave={leaveStep} />;
     }
 
     switch (step) {
       case 'init':
-        return <InitialStep toNextStep={toDataFolderStep} />;
+        return <InitialStep toNextStep={toDataFolderStep} leave={leave} onLeave={leaveStep} />;
       case 'changedatafolder':
         return (
           <ChangeDataFolderStep
@@ -617,6 +644,8 @@ export const Setup = () => {
             cacheFolders={cacheFolders}
             setCacheFolder={setCacheFolder}
             onStart={startSetup}
+            leave={leave}
+            onLeave={leaveStep}
           />
         );
       case 'finish':
@@ -626,13 +655,12 @@ export const Setup = () => {
             vendorFolder={separateCacheFolders ? cacheFolders.vendor : undefined}
             onFinish={() => {
               void invalidatePostSetupState();
-              setSetupProgress(defaultProgress);
-              setShouldRunSetup(false);
+              closeDialog();
             }}
           />
         );
       case 'error':
-        return <ErrorStep error={action} onRetry={retrySetup} />;
+        return <ErrorStep error={action} onRetry={retrySetup} leave={leave} onLeave={leaveStep} />;
     }
 
     step satisfies never;
@@ -651,7 +679,9 @@ export const Setup = () => {
     toDataFolderStep,
     invalidatePostSetupState,
     retrySetup,
-    setShouldRunSetup,
+    closeDialog,
+    leave,
+    leaveStep,
   ]);
 
   return (
@@ -660,8 +690,13 @@ export const Setup = () => {
         ref={contentRef}
         data-nav-passthrough
         className="max-h-[calc(100svh-var(--titlebar-offset)-2rem)] overflow-y-auto [&_[data-setup-focused=true]]:ring-2 [&_[data-setup-focused=true]]:ring-primary"
-        onEscapeKeyDown={(e) => e.preventDefault()}
-        onOpenAutoFocus={focusMainAction}
+        onEscapeKeyDown={(e) => {
+          e.preventDefault();
+          if (leave === 'close') {
+            closeDialog();
+          }
+        }}
+        onOpenAutoFocus={focusFirstButton}
         onKeyDown={onContentKeyDown}
       >
         <img src={logoSrc} width={80} height={80} alt="Nightingale" />
