@@ -601,6 +601,8 @@ fn spawn_server(should_stop: &dyn Fn() -> bool) -> Result<ServerProcess, Nightin
         .env("NLTK_DATA", models.join("nltk_data"))
         .env("NEMO_CACHE_DIR", models.join("nemo"))
         .env("ONNX_ASR_CACHE_DIR", models.join("onnx_asr"))
+        // pyannote (voice detection) otherwise reports each use to its makers.
+        .env("PYANNOTE_METRICS_ENABLED", "0")
         .arg(&script)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
