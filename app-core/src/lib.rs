@@ -3,6 +3,7 @@ mod backgrounds;
 mod cache;
 mod config;
 mod error;
+mod hardware;
 mod library_db;
 mod library_menu;
 mod library_model;
@@ -49,6 +50,7 @@ pub use config::{
     AnalysisDefaults, AppConfig, ConfigNotSaved, LibrarySource, LibrarySourceEntry,
     LightAnalysisSuggestion, WindowState,
 };
+pub use hardware::{AnalysisTuning, analysis_tuning};
 pub use library_db::{init_library, library_db_path};
 pub use library_menu::{LibraryMenuItem, LibraryMenuItems, load_library_menu_items};
 pub use library_model::{
@@ -256,11 +258,14 @@ pub fn startup() -> Result<(), String> {
     let interrupted_analysis = AnalysisQueue::take_interrupted();
 
     let mut config = AppConfig::load();
-    if config.analysis_settings_unset() && !vendor::has_gpu_acceleration() {
+    if config.analysis_settings_unset() {
+        let has_gpu = vendor::has_gpu_acceleration();
         (config, ()) = AppConfig::update(|config| {
             if config.analysis_settings_unset() {
-                config.fill_light_analysis_defaults();
-                tracing::info!("No GPU found: using light analysis settings");
+                config.fill_fresh_analysis_defaults(has_gpu);
+                if !has_gpu {
+                    tracing::info!("No GPU found: using light analysis settings");
+                }
             }
         });
     }

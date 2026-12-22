@@ -3,7 +3,8 @@ import type { ReactNode } from 'react';
 import { t, translateText, type TranslationKey } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { ButtonGroup } from '@/shared/components/ui/button-group';
-import { FieldDescription } from '@/shared/components/ui/field';
+import { Field, FieldDescription } from '@/shared/components/ui/field';
+import { Label } from '@/shared/components/ui/label';
 import {
   Select,
   SelectContent,
@@ -101,38 +102,51 @@ export function SettingsButtonGroup<T>({
   );
 }
 
-type NumberButtonGroupProps = {
+type NumberPickerFieldProps = {
   name: string;
+  label: string;
+  hint: string;
   value: number;
+  /** The control's place in the focus order, -1 while it is not offered. */
   segment: number;
   getFocusClassName: (segment: number, slot?: number) => string;
   onChange: (value: number) => void;
 };
 
-export function NumberButtonGroup({
+export function NumberPickerField({
   name,
+  label,
+  hint,
   value,
   segment,
   getFocusClassName,
   onChange,
-}: NumberButtonGroupProps) {
-  return (
-    <ButtonGroup className="scrollbar-hide w-full max-w-full items-center justify-start overflow-x-auto py-1 px-0.5">
-      {Array.from({ length: NUMBER_PICKER_SIZE }, (_, index) => {
-        const option = index + 1;
+}: NumberPickerFieldProps) {
+  if (segment === -1) {
+    return null;
+  }
 
-        return (
-          <Button
-            key={`${name}-${option}`}
-            onClick={() => onChange(option)}
-            variant={value === option ? 'default' : 'outline'}
-            className={getFocusClassName(segment, index)}
-          >
-            {option}
-          </Button>
-        );
-      })}
-    </ButtonGroup>
+  return (
+    <Field>
+      <Label>{label}</Label>
+      <Hint>{hint}</Hint>
+      <ButtonGroup className="scrollbar-hide w-full max-w-full items-center justify-start overflow-x-auto py-1 px-0.5">
+        {Array.from({ length: NUMBER_PICKER_SIZE }, (_, index) => {
+          const option = index + 1;
+
+          return (
+            <Button
+              key={`${name}-${option}`}
+              onClick={() => onChange(option)}
+              variant={value === option ? 'default' : 'outline'}
+              className={getFocusClassName(segment, index)}
+            >
+              {option}
+            </Button>
+          );
+        })}
+      </ButtonGroup>
+    </Field>
   );
 }
 

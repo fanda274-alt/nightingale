@@ -396,6 +396,10 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
             let defaults = blocking(app_core::analysis_defaults).await?;
             Ok(serde_json::to_value(defaults).map_err(serde_err)?)
         }
+        "analysis_tuning" => {
+            let tuning = blocking(app_core::analysis_tuning).await?;
+            Ok(serde_json::to_value(tuning).map_err(serde_err)?)
+        }
         "analyzer_setup_refresh_needed" => Ok(Value::Bool(
             blocking(|| AppConfig::load().analyzer_setup_refresh_needed()).await?,
         )),

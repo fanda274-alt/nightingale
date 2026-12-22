@@ -15,6 +15,7 @@ use ts_rs::TS;
 use crate::cache::{CacheDir, models_dir};
 use crate::config::AppConfig;
 use crate::error::NightingaleError;
+use crate::hardware::whisper_load;
 use crate::library_db;
 use crate::library_model::{LibraryMenuFilters, SongTarget};
 use crate::lyrics::{
@@ -1515,14 +1516,15 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         fetch_lrclib_lyrics(&song, cache)
     };
 
+    let (beam_size, batch_size) = whisper_load(&config);
     let mut cmd_json = serde_json::json!({
         "type": "analyze",
         "audio_path": local_path.to_string_lossy(),
         "cache_path": cache.path.to_string_lossy(),
         "hash": file_hash,
         "model": config.whisper_model(),
-        "beam_size": config.beam_size(),
-        "batch_size": config.batch_size(),
+        "beam_size": beam_size,
+        "batch_size": batch_size,
         "separator": config.separator(),
         "engine": config.asr_engine(),
         "align_backend": config.align_backend(),

@@ -25,3 +25,4 @@ export const SONG_FINDER_STATUS = ['song-finder-status'];
 export const SONG_PACK_ESTIMATE = ['song-pack-estimate'];
 export const LIGHT_ANALYSIS_SETTINGS = ['light-analysis-settings'];
 export const ANALYSIS_DEFAULTS = ['analysis-defaults'];
+export const ANALYSIS_TUNING = ['analysis-tuning'];

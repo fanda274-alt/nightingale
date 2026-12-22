@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { AnalysisDefaults } from '@/types/AnalysisDefaults';
+import type { AnalysisTuning } from '@/types/AnalysisTuning';
 import type { AppConfig } from '@/types/AppConfig';
 import type { LightAnalysisSuggestion } from '@/types/LightAnalysisSuggestion';
 import type { LrclibCandidate } from '@/types/LrclibCandidate';
 
 import {
   analysisDefaultsSchema,
+  analysisTuningSchema,
   appConfigSchema,
   lightAnalysisSuggestionSchema,
   lrclibCandidatesSchema,
@@ -41,6 +43,7 @@ const storedConfig = (overrides: Partial<AppConfig>): AppConfig => ({
   whisper_model: null,
   beam_size: null,
   batch_size: null,
+  auto_tune: null,
   last_video_flavor: null,
   lyrics_vertical_position: null,
   lyrics_horizontal_position: null,
@@ -90,6 +93,21 @@ void test('the light-settings notice and the analysis defaults parse as the back
   };
   assert.deepEqual(analysisDefaultsSchema.parse(defaults), defaults);
   assert.throws(() => analysisDefaultsSchema.parse({ ...defaults, beam_size: '2' }));
+});
+
+void test('the hardware found and the beam and batch size picked for it parse', () => {
+  const cpuOnly: AnalysisTuning = {
+    cpu_name: '13th Gen Intel(R) Core(TM) i7-13700',
+    cpu_threads: 24,
+    memory_gib: 31.75,
+    gpu_name: null,
+    gpu_memory_gib: null,
+    beam_size: 5,
+    batch_size: 4,
+  };
+  assert.deepEqual(analysisTuningSchema.parse(cpuOnly), cpuOnly);
+  const unknown = { ...cpuOnly, cpu_name: null, memory_gib: null, gpu_name: 'NVIDIA' };
+  assert.deepEqual(analysisTuningSchema.parse(unknown), unknown);
 });
 
 void test('internet lyrics candidates parse with and without synced lyrics', () => {

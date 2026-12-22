@@ -30,6 +30,7 @@ below.
 - A failed analysis status badge now opens the failure log so you can read and copy the details. The log shows the analyzer's own error output, including FFmpeg's message and a CUDA out-of-memory traceback, instead of a generic “CUDA out of memory”.
 - Settings has a new Log tab that shows the application log live, so you can watch what Nightingale is doing while a song is analyzed or an error happens. Self-hosted servers now also write `nightingale.log` to their data folder instead of logging to the container output only.
 - Move songs to another computer in one file. Pick songs in the library and export them as a single song pack, then import it on the other computer: songs arrive already analyzed, with their lyrics, separated vocals, and videos, and are ready to sing without analyzing again. Songs the other computer already has are skipped, songs it has but never analyzed get the analysis from the pack, and a brand-new install can import straight from its empty library.
+- Settings › Analysis can now pick the beam and batch size for you. Nightingale checks the processor, memory and graphics card and shows what suits this PC; turn it off to choose them yourself. New installs start with it on, and values you already chose stay as they are until you turn it on.
 
 ### Improvements
 
@@ -83,6 +84,7 @@ below.
 - The playback queue can now be reordered with a remote or the arrow keys: Enter on a song's handle picks it up, Up and Down move it, Enter puts it down and Escape puts it back. Trying this no longer removes a song from the queue.
 - When the connection drops while a model this analysis needs is downloading, the song now says to connect to the internet once and analyze it again, instead of showing a raw download error.
 - Cancelling a song while it is still looking up its lyrics or TJ video no longer makes the next song restart the analyzer and run with its lightest settings, and pressing Analyze again right after the cancel now queues the song instead of doing nothing.
+- Analysis on PCs without an NVIDIA graphics card no longer crashes with large batch sizes. They were no faster there, so values above 4 now count as 4.
 
 ## [1.4.1] - 2026-11-09
 

@@ -41,6 +41,12 @@ export type AppConfig = {
   whisper_model: string | null;
   beam_size: number | null;
   batch_size: number | null;
+  /**
+   * When `true`, songs are analysed with the beam and batch size that suit
+   * this PC's hardware; `beam_size` and `batch_size` keep the user's own
+   * choice for when it is turned off again.
+   */
+  auto_tune: boolean | null;
   last_video_flavor: number | null;
   lyrics_vertical_position: string | null;
   lyrics_horizontal_position: string | null;

@@ -7,6 +7,7 @@ import {
   isFullScreen as tauriIsFullScreen,
 } from '@/bridge/fullScreen';
 import { clampPlaybackScale, DEFAULT_PLAYBACK_SCALE } from '@/features/playback/lib/display-scale';
+import { AutoTuneField } from '@/features/settings/components/auto-tune-field';
 import { BackgroundSettings } from '@/features/settings/components/background-settings';
 import {
   ALIGN_BACKENDS,
@@ -32,7 +33,7 @@ import { MicrophoneSettings } from '@/features/settings/components/microphone-se
 import { PlaybackPreview } from '@/features/settings/components/playback-preview';
 import {
   Hint,
-  NumberButtonGroup,
+  NumberPickerField,
   PageHeader,
   SettingsButtonGroup,
   SettingsSelect,
@@ -40,6 +41,7 @@ import {
 import { useAnalysisDefaults } from '@/features/settings/hooks/use-analysis-defaults';
 import { useSettingsNavigation } from '@/features/settings/hooks/use-settings-navigation';
 import { separatorCpuTime, separatorOptions } from '@/features/settings/lib/analysis-defaults';
+import { batchSizeHint } from '@/features/settings/lib/analysis-tuning';
 import { LANGUAGE_OPTIONS, t, useTranslation } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { ButtonGroup } from '@/shared/components/ui/button-group';
@@ -108,6 +110,7 @@ const analysisSettings = (config: AppConfig | undefined) => {
       autoAnalyze: DEFAULTS.auto_analyze,
       tjTiming: DEFAULTS.tj_timing,
       batchSize: DEFAULTS.batch_size,
+      autoTune: false,
       vocalThreshold: DEFAULTS.vocal_detection_threshold_pct,
     };
   }
@@ -121,6 +124,7 @@ const analysisSettings = (config: AppConfig | undefined) => {
     autoAnalyze: config.auto_analyze === true,
     tjTiming: config.tj_timing ?? DEFAULTS.tj_timing,
     batchSize: config.batch_size ?? DEFAULTS.batch_size,
+    autoTune: config.auto_tune === true,
     vocalThreshold: config.vocal_detection_threshold_pct ?? DEFAULTS.vocal_detection_threshold_pct,
   };
 };
@@ -176,7 +180,8 @@ export const SettingsPage = () => {
   };
   const asrEngine = analysis.asrEngine;
   const isParakeet = asrEngine === 'parakeet';
-  const analysisNav = getAnalysisNav(isParakeet);
+  const { autoTune } = analysis;
+  const analysisNav = getAnalysisNav({ isParakeet, autoTune });
 
   const modelOptions = useMemo(() => MODELS.map((model) => ({ value: model, label: model })), []);
   const masterVolumePct = Math.round(masterVolume * 100);
@@ -275,6 +280,7 @@ export const SettingsPage = () => {
     enabled: !backgroundDialogOpen,
     tab,
     isParakeet,
+    autoTune,
     hasMultiChannelInput,
     micMonitorGain,
     micLatencySec,
@@ -543,34 +549,37 @@ export const SettingsPage = () => {
               </Field>
 
               {!isParakeet && (
-                <>
-                  <Field>
-                    <Label htmlFor="model-1">{t('settings.modelSize')}</Label>
-                    <Hint>{t('settings.smallerModelsAreFasterButDescription')}</Hint>
-                    <SettingsSelect
-                      id="model-1"
-                      label={t('settings.modelSize')}
-                      placeholder={t('settings.selectAModelSize')}
-                      value={analysis.whisperModel}
-                      options={modelOptions}
-                      triggerClassName={getFocusClassName(analysisNav.whisperModel)}
-                      onValueChange={(whisper_model) => mutate({ whisper_model })}
-                    />
-                  </Field>
-
-                  <Field>
-                    <Label>{t('settings.beamSize')}</Label>
-                    <Hint>{t('settings.higherValuesImproveAccuracyAtDescription')}</Hint>
-                    <NumberButtonGroup
-                      name="beam_size"
-                      value={beamSize}
-                      segment={analysisNav.beamSize}
-                      getFocusClassName={getFocusClassName}
-                      onChange={(beam_size) => mutate({ beam_size })}
-                    />
-                  </Field>
-                </>
+                <Field>
+                  <Label htmlFor="model-1">{t('settings.modelSize')}</Label>
+                  <Hint>{t('settings.smallerModelsAreFasterButDescription')}</Hint>
+                  <SettingsSelect
+                    id="model-1"
+                    label={t('settings.modelSize')}
+                    placeholder={t('settings.selectAModelSize')}
+                    value={analysis.whisperModel}
+                    options={modelOptions}
+                    triggerClassName={getFocusClassName(analysisNav.whisperModel)}
+                    onValueChange={(whisper_model) => mutate({ whisper_model })}
+                  />
+                </Field>
               )}
+
+              <AutoTuneField
+                value={autoTune}
+                segment={analysisNav.autoTune}
+                getFocusClassName={getFocusClassName}
+                onChange={(auto_tune) => mutate({ auto_tune })}
+              />
+
+              <NumberPickerField
+                name="beam_size"
+                label={t('settings.beamSize')}
+                hint={t('settings.higherValuesImproveAccuracyAtDescription')}
+                value={beamSize}
+                segment={analysisNav.beamSize}
+                getFocusClassName={getFocusClassName}
+                onChange={(beam_size) => mutate({ beam_size })}
+              />
 
               <Field>
                 <Label htmlFor="align-backend-1">{t('settings.alignmentModel')}</Label>
@@ -636,17 +645,15 @@ export const SettingsPage = () => {
                 />
               </Field>
 
-              <Field>
-                <Label>{t('settings.batchSize')}</Label>
-                <Hint>{t('settings.higherValuesUseMoreMemoryDescription')}</Hint>
-                <NumberButtonGroup
-                  name="batch_size"
-                  value={batchSize}
-                  segment={analysisNav.batchSize}
-                  getFocusClassName={getFocusClassName}
-                  onChange={(batch_size) => mutate({ batch_size })}
-                />
-              </Field>
+              <NumberPickerField
+                name="batch_size"
+                label={t('settings.batchSize')}
+                hint={batchSizeHint(cpuOnly)}
+                value={batchSize}
+                segment={analysisNav.batchSize}
+                getFocusClassName={getFocusClassName}
+                onChange={(batch_size) => mutate({ batch_size })}
+              />
             </FieldGroup>
           </TabsContent>
 

@@ -57,6 +57,7 @@ type UseSettingsNavigationOptions = {
   enabled: boolean;
   tab: SettingsTab;
   isParakeet: boolean;
+  autoTune: boolean;
   hasMultiChannelInput: boolean;
   micMonitorGain: number;
   micLatencySec: number;
@@ -79,6 +80,7 @@ export function useSettingsNavigation({
   enabled,
   tab,
   isParakeet,
+  autoTune,
   hasMultiChannelInput,
   micMonitorGain,
   micLatencySec,
@@ -96,8 +98,8 @@ export function useSettingsNavigation({
   onVocalThresholdChange,
 }: UseSettingsNavigationOptions) {
   const stops = useMemo(
-    () => getSettingsStops(tab, isParakeet, hasMultiChannelInput),
-    [hasMultiChannelInput, isParakeet, tab],
+    () => getSettingsStops(tab, { isParakeet, autoTune }, hasMultiChannelInput),
+    [autoTune, hasMultiChannelInput, isParakeet, tab],
   );
   const itemCount = useMemo(() => stops.reduce((sum, size) => sum + size, 0), [stops]);
   const footerSegment = stops.length - 1;
@@ -154,7 +156,7 @@ export function useSettingsNavigation({
       };
 
       const adjustAnalysis = (): boolean => {
-        if (segment !== getAnalysisNav(isParakeet).vocalThreshold) {
+        if (segment !== getAnalysisNav({ isParakeet, autoTune }).vocalThreshold) {
           return false;
         }
         const delta = action.right ? VOCAL_THRESHOLD_STEP : -VOCAL_THRESHOLD_STEP;

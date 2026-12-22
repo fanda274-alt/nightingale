@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { PLAYER_COLOR_VALUES } from '@/shared/player-colors';
 import type { AnalysisDefaults } from '@/types/AnalysisDefaults';
+import type { AnalysisTuning } from '@/types/AnalysisTuning';
 import type { AppConfig } from '@/types/AppConfig';
 import type { CachePaths } from '@/types/CachePaths';
 import type { LibrarySource } from '@/types/LibrarySource';
@@ -164,6 +165,7 @@ export const appConfigSchema: z.ZodType<AppConfig> = z.object({
   whisper_model: nullableString,
   beam_size: nullableNumber,
   batch_size: nullableNumber,
+  auto_tune: nullableBoolean,
   last_video_flavor: nullableNumber,
   lyrics_vertical_position: nullableString,
   lyrics_horizontal_position: nullableString,
@@ -202,6 +204,16 @@ export const analysisDefaultsSchema: z.ZodType<AnalysisDefaults> = z.object({
   cpu_only: z.boolean(),
   separator: z.string(),
   whisper_model: z.string(),
+  beam_size: z.number(),
+  batch_size: z.number(),
+});
+
+export const analysisTuningSchema: z.ZodType<AnalysisTuning> = z.object({
+  cpu_name: nullableString,
+  cpu_threads: z.number(),
+  memory_gib: nullableNumber,
+  gpu_name: nullableString,
+  gpu_memory_gib: nullableNumber,
   beam_size: z.number(),
   batch_size: z.number(),
 });

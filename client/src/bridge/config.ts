@@ -1,11 +1,17 @@
 import type { AnalysisDefaults } from '@/types/AnalysisDefaults';
+import type { AnalysisTuning } from '@/types/AnalysisTuning';
 import type { AppConfig } from '@/types/AppConfig';
 import type { LightAnalysisSuggestion } from '@/types/LightAnalysisSuggestion';
 
 import { createConfigSaveQueue } from './config-save-queue';
 import { updateMicMonitorGain } from './microphone';
 import { invoke } from './runtime';
-import { analysisDefaultsSchema, appConfigSchema, lightAnalysisSuggestionSchema } from './schemas';
+import {
+  analysisDefaultsSchema,
+  analysisTuningSchema,
+  appConfigSchema,
+  lightAnalysisSuggestionSchema,
+} from './schemas';
 
 export function getPreloadedConfig(): AppConfig | undefined {
   if (typeof window === 'undefined') {
@@ -73,4 +79,9 @@ export const answerLightAnalysisSettings = async (
 /** The analysis settings a fresh install picks on this PC (light ones without a GPU). */
 export const analysisDefaults = async (): Promise<AnalysisDefaults> => {
   return analysisDefaultsSchema.parse(await invoke('analysis_defaults'));
+};
+
+/** This PC's hardware and the beam and batch size that suit it. */
+export const analysisTuning = async (): Promise<AnalysisTuning> => {
+  return analysisTuningSchema.parse(await invoke('analysis_tuning'));
 };

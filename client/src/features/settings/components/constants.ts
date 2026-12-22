@@ -116,6 +116,7 @@ export const DEFAULTS = {
   whisper_model: 'large-v3',
   beam_size: 8,
   batch_size: 8,
+  auto_tune: true,
   mic_monitor_gain: 0.65,
   mic_latency_compensation_sec: DEFAULT_MIC_LATENCY_COMPENSATION_SEC,
   combine_multi_channel: true,
@@ -139,6 +140,7 @@ export const DEFAULTS = {
   | 'whisper_model'
   | 'beam_size'
   | 'batch_size'
+  | 'auto_tune'
   | 'mic_monitor_gain'
   | 'mic_latency_compensation_sec'
   | 'combine_multi_channel'
@@ -189,39 +191,68 @@ export const NAV = {
   },
 } as const;
 
-// The Whisper-only "Model size" + "Beam Size" fields sit right after the
-// transcription model, so every later field shifts by two segments when
-// Parakeet hides them. Fields that aren't rendered map to -1 so focus rings
-// never match them.
-export function getAnalysisNav(isParakeet: boolean) {
-  return isParakeet
-    ? {
-        separator: 1,
-        asrEngine: 2,
-        whisperModel: -1,
-        beamSize: -1,
-        alignBackend: 3,
-        autoAnalyze: 4,
-        tjTiming: 5,
-        vocalThreshold: 6,
-        batchSize: 7,
-      }
-    : {
-        separator: 1,
-        asrEngine: 2,
-        whisperModel: 3,
-        beamSize: 4,
-        alignBackend: 5,
-        autoAnalyze: 6,
-        tjTiming: 7,
-        vocalThreshold: 8,
-        batchSize: 9,
-      };
+type AnalysisView = { isParakeet: boolean; autoTune: boolean };
+
+type AnalysisControl =
+  | 'separator'
+  | 'asrEngine'
+  | 'whisperModel'
+  | 'autoTune'
+  | 'beamSize'
+  | 'alignBackend'
+  | 'autoAnalyze'
+  | 'tjTiming'
+  | 'vocalThreshold'
+  | 'batchSize';
+
+const ANALYSIS_CONTROLS: { control: AnalysisControl; stops: number }[] = [
+  { control: 'separator', stops: 1 },
+  { control: 'asrEngine', stops: 1 },
+  { control: 'whisperModel', stops: 1 },
+  { control: 'autoTune', stops: 2 },
+  { control: 'beamSize', stops: NUMBER_PICKER_SIZE },
+  { control: 'alignBackend', stops: 1 },
+  { control: 'autoAnalyze', stops: 2 },
+  { control: 'tjTiming', stops: 2 },
+  { control: 'vocalThreshold', stops: 1 },
+  { control: 'batchSize', stops: NUMBER_PICKER_SIZE },
+];
+
+// The model and beam size are Whisper's own, and the beam and batch size are
+// only picked by hand while the app does not pick them.
+function shownAnalysisControls({ isParakeet, autoTune }: AnalysisView) {
+  const hidden = new Set<AnalysisControl>([
+    ...(isParakeet ? (['whisperModel', 'beamSize'] as const) : []),
+    ...(autoTune ? (['beamSize', 'batchSize'] as const) : []),
+  ]);
+  return ANALYSIS_CONTROLS.filter(({ control }) => !hidden.has(control));
+}
+
+// Controls that aren't rendered map to -1 so focus rings never match them.
+export function getAnalysisNav(view: AnalysisView) {
+  const shown = shownAnalysisControls(view);
+  const segment = (name: AnalysisControl) => {
+    const index = shown.findIndex(({ control }) => control === name);
+    return index === -1 ? -1 : index + 1;
+  };
+
+  return {
+    separator: segment('separator'),
+    asrEngine: segment('asrEngine'),
+    whisperModel: segment('whisperModel'),
+    autoTune: segment('autoTune'),
+    beamSize: segment('beamSize'),
+    alignBackend: segment('alignBackend'),
+    autoAnalyze: segment('autoAnalyze'),
+    tjTiming: segment('tjTiming'),
+    vocalThreshold: segment('vocalThreshold'),
+    batchSize: segment('batchSize'),
+  };
 }
 
 export function getSettingsStops(
   tab: SettingsTab,
-  isParakeet: boolean,
+  analysisView: AnalysisView,
   hasMultiChannelInput: boolean,
 ) {
   const tabs = SETTINGS_TABS.length;
@@ -236,7 +267,5 @@ export function getSettingsStops(
     return [tabs, 2];
   }
 
-  return isParakeet
-    ? [tabs, 1, 1, 1, 2, 2, 1, NUMBER_PICKER_SIZE, 2]
-    : [tabs, 1, 1, 1, NUMBER_PICKER_SIZE, 1, 2, 2, 1, NUMBER_PICKER_SIZE, 2];
+  return [tabs, ...shownAnalysisControls(analysisView).map(({ stops }) => stops), 2];
 }

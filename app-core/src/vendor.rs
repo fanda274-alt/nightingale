@@ -1060,8 +1060,32 @@ pub(crate) fn has_gpu_acceleration() -> bool {
     }
 }
 
-/// Installed memory in GiB, or `None` where it can't be read (macOS, where
-/// Apple Silicon analyses on the GPU anyway).
+/// The NVIDIA cards' names and memory in MiB, one `name, memory` line each as
+/// `nvidia-smi` prints them; empty when the driver does not know the query,
+/// `None` without an NVIDIA card.
+pub(crate) fn nvidia_gpu_query() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        None
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let output = silent_command(nvidia_smi_path()?)
+            .args([
+                "--query-gpu=name,memory.total",
+                "--format=csv,noheader,nounits",
+            ])
+            .output()
+            .ok()
+            .filter(|output| output.status.success());
+        Some(output.map_or_else(String::new, |output| {
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        }))
+    }
+}
+
+/// Installed memory in GiB, or `None` where it can't be read.
 pub(crate) fn total_memory_gib() -> Option<f64> {
     total_memory_bytes().map(|bytes| bytes as f64 / f64::from(1u32 << 30))
 }
@@ -1087,7 +1111,17 @@ fn total_memory_bytes() -> Option<u64> {
     meminfo_total_bytes(&meminfo)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn total_memory_bytes() -> Option<u64> {
+    let output = silent_command("sysctl")
+        .args(["-n", "hw.memsize"])
+        .output()
+        .ok()?;
+    let bytes = String::from_utf8_lossy(&output.stdout).trim().parse().ok()?;
+    (bytes > 0).then_some(bytes)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn total_memory_bytes() -> Option<u64> {
     None
 }

@@ -263,9 +263,7 @@ impl AnalysisDefaults {
     /// they are [`AppConfig::fill_light_analysis_defaults`], as at startup.
     pub(crate) fn for_machine(has_gpu: bool) -> Self {
         let mut config = AppConfig::default();
-        if !has_gpu {
-            config.fill_light_analysis_defaults();
-        }
+        config.fill_fresh_analysis_defaults(has_gpu);
         Self {
             cpu_only: !has_gpu,
             separator: config.separator().to_string(),
@@ -349,6 +347,10 @@ pub struct AppConfig {
     pub whisper_model: Option<String>,
     pub beam_size: Option<u32>,
     pub batch_size: Option<u32>,
+    /// When `true`, songs are analysed with the beam and batch size that suit
+    /// this PC's hardware; `beam_size` and `batch_size` keep the user's own
+    /// choice for when it is turned off again.
+    pub auto_tune: Option<bool>,
     pub last_video_flavor: Option<usize>,
     pub lyrics_vertical_position: Option<String>,
     pub lyrics_horizontal_position: Option<String>,
@@ -440,6 +442,7 @@ impl Default for AppConfig {
             whisper_model: None,
             beam_size: None,
             batch_size: None,
+            auto_tune: None,
             last_video_flavor: None,
             lyrics_vertical_position: None,
             lyrics_horizontal_position: None,
@@ -792,7 +795,17 @@ impl AppConfig {
         self.whisper_model.is_none()
             && self.beam_size.is_none()
             && self.batch_size.is_none()
+            && self.auto_tune.is_none()
             && self.separator.is_none()
+    }
+
+    /// What a fresh install starts with: beam and batch size picked for this
+    /// PC, and the light settings without a GPU for analysis.
+    pub(crate) fn fill_fresh_analysis_defaults(&mut self, has_gpu: bool) {
+        self.auto_tune = Some(true);
+        if !has_gpu {
+            self.fill_light_analysis_defaults();
+        }
     }
 
     /// Settings that let a CPU-only PC with 8 GB of memory finish an analysis.
@@ -855,7 +868,9 @@ impl AppConfig {
                 self.whisper_model(),
                 "large-v3" | "large-v2" | "large-v1" | "large"
             );
-        large_model || self.beam_size() > LIGHT_BEAM_SIZE || self.batch_size() > LIGHT_BATCH_SIZE
+        let heavy_load = self.auto_tune != Some(true)
+            && (self.beam_size() > LIGHT_BEAM_SIZE || self.batch_size() > LIGHT_BATCH_SIZE);
+        large_model || heavy_load
     }
 
     /// Applies the settings page's changes to this (freshly loaded) config.
@@ -909,6 +924,16 @@ impl AppConfig {
 
     pub fn batch_size(&self) -> u32 {
         self.batch_size.unwrap_or(8)
+    }
+
+    /// The beam and batch size songs are analysed with: `tuned`, this PC's
+    /// own, when the user left the choice to the app, the saved ones otherwise.
+    pub(crate) fn whisper_load(&self, tuned: impl FnOnce() -> (u32, u32)) -> (u32, u32) {
+        if self.auto_tune == Some(true) {
+            tuned()
+        } else {
+            (self.beam_size(), self.batch_size())
+        }
     }
 
     pub fn separator(&self) -> &str {
@@ -1561,6 +1586,62 @@ mod page_save_tests {
         light.fill_light_analysis_defaults();
         assert!(!light.has_heavy_transcription_settings());
         assert_eq!(light.separator.as_deref(), Some("demucs"));
+    }
+
+    #[test]
+    fn auto_tune_replaces_the_saved_beam_and_batch_size() {
+        let config = |auto_tune: serde_json::Value| -> AppConfig {
+            serde_json::from_value(json!({
+                "beam_size": 16,
+                "batch_size": 16,
+                "auto_tune": auto_tune,
+            }))
+            .unwrap()
+        };
+        assert_eq!(config(json!(true)).whisper_load(|| (5, 4)), (5, 4));
+        // Off, or a config from before the option existed: the user's own
+        // choice, without looking at the hardware.
+        for off in [json!(false), json!(null)] {
+            assert_eq!(
+                config(off).whisper_load(|| panic!("hardware read")),
+                (16, 16)
+            );
+        }
+        assert_eq!(AppConfig::default().whisper_load(|| (5, 4)), (8, 8));
+    }
+
+    #[test]
+    fn a_fresh_install_tunes_itself_and_a_choice_is_kept() {
+        for has_gpu in [false, true] {
+            let mut fresh = AppConfig::default();
+            assert!(fresh.analysis_settings_unset());
+            fresh.fill_fresh_analysis_defaults(has_gpu);
+            assert_eq!(fresh.auto_tune, Some(true));
+            assert!(!fresh.analysis_settings_unset());
+            assert_eq!(fresh.separator.is_some(), !has_gpu);
+        }
+        let turned_off = AppConfig {
+            auto_tune: Some(false),
+            ..AppConfig::default()
+        };
+        assert!(!turned_off.analysis_settings_unset());
+    }
+
+    #[test]
+    fn a_tuned_beam_and_batch_size_is_never_heavy() {
+        let config: AppConfig = serde_json::from_value(json!({
+            "whisper_model": "large-v3-turbo",
+            "beam_size": 16,
+            "batch_size": 16,
+            "auto_tune": true,
+        }))
+        .unwrap();
+        assert!(!config.has_heavy_transcription_settings());
+        let large = AppConfig {
+            whisper_model: Some("large-v3".to_string()),
+            ..config
+        };
+        assert!(large.has_heavy_transcription_settings());
     }
 
     #[test]
