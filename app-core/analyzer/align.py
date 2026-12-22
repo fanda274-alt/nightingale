@@ -171,25 +171,31 @@ def align_lyrics(
             flush=True,
         )
 
-    if segments is None or (line_windows is None and _has_piled_line(segments)):
-        try:
-            aligned = _align_lyrics_wav2vec2(
-                clean_lines, line_spans, audio, language, vocal_start, vocal_end, a_device,
-                pre_align_cleanup, line_windows, active,
-            )
-            # Empty when whisperx could not align the song at all.
-            segments = aligned or segments or []
-        except Exception as e:
-            if use_qwen and not qwen_first and not resources.is_memory_error(e):
-                qwen_segments = align_with_qwen()
-            if qwen_segments is None:
-                raise
-            print(f"[nightingale:LOG] wav2vec2 alignment failed ({e}); keeping Qwen's", flush=True)
-            segments = qwen_segments
+    def align_with_wav2vec2(first=0, last=len(clean_lines), start=vocal_start, end=vocal_end):
+        return _align_lyrics_wav2vec2(
+            clean_lines[first:last], line_spans[first:last], audio, language, start, end, a_device,
+            pre_align_cleanup, line_windows, active,
+        )
 
-    if segments is qwen_segments and line_windows is None:
+    if segments is None:
+        try:
+            segments = align_with_wav2vec2()
+        except Exception as e:
+            if not use_qwen or qwen_first or resources.is_memory_error(e):
+                raise
+            segments = qwen_segments = align_with_qwen()
+            if segments is None:
+                raise
+            print(f"[nightingale:LOG] wav2vec2 alignment failed ({e}); using Qwen's", flush=True)
+
+    if qwen_segments is not None and line_windows is None:
+        # Without wav2vec2 the piled words only share the time they have.
+        passages = _piled_passages(segments, vocal_start, vocal_end) if qwen_first else []
         spread_piled_words([w for s in segments for w in s["words"]], active, duration_secs)
         _fit_lines_to_words(segments)
+        _realign_passages(segments, passages, align_with_wav2vec2)
+    for seg in segments:
+        seg.pop("line", None)
 
     _settle_word_ends(segments, audio, active)
     _trim_words_to_vocals(segments, audio)
@@ -853,38 +859,79 @@ def _respread(entries: list[dict], start: float, end: float) -> list[dict]:
     return entries
 
 
-def _has_piled_line(segments: list[dict]) -> bool:
-    """Whether the aligner put a whole line on one instant, where it is never shown."""
-    return any(len(s["words"]) > 1 and s["end"] <= s["start"] for s in segments)
+def _piles(items: list[dict], units: list[int], end: float):
+    """Runs of words (or lines) the aligner piled up, as ``(first, last, stop)``.
+
+    Qwen puts words it cannot place on one instant, whole lines of them in a
+    long pass. A run is an item without length, or items with less time than
+    anyone can sing them in before ``stop``, where the next one starts.
+    """
+    first = 0
+    while first < len(items):
+        start = items[first]["start"]
+        last = first
+        needed = 0.0
+        while True:
+            needed += units[last] * MIN_GAP_SECONDS_PER_UNIT
+            last += 1
+            stop = items[last]["start"] if last < len(items) else end
+            if last == len(items) or stop - start >= needed:
+                break
+        if last - first > 1 or items[first]["end"] <= start:
+            yield first, last, stop
+        first = last
 
 
 def spread_piled_words(words: list[dict], active, duration: float) -> None:
-    """Give words the aligner piled up some of the singing after them.
+    """Share the time up to the next placed word among piled words, as estimates."""
+    units = [_units(w["word"]) for w in words]
+    for first, last, stop in _piles(words, units, duration):
+        span = _estimated_span(words[first]["start"], stop, sum(units[first:last]), active)
+        for w in _respread(words[first:last], *span):
+            w["estimated"] = True
 
-    Qwen puts words it cannot place on one instant, whole lines of them in a
-    long pass. Such a run -- a word without length, or words with less time
-    than anyone can sing them in before the next one -- shares the time up to
-    the next placed word by syllable count, as estimates.
+
+def _piled_passages(
+    segments: list[dict], vocal_start: float, vocal_end: float,
+) -> list[tuple[int, int, float, float]]:
+    """Where whole lines are piled up, as ``(first, last, start, end)``.
+
+    The lines next to a pile are off too -- one of them covers the time the
+    piled lines are sung in -- so a passage takes one more on each side.
     """
-    i = 0
-    while i < len(words):
-        start = words[i]["start"]
-        units = 0
-        j = i
-        while True:
-            units += _units(words[j]["word"])
-            j += 1
-            if j == len(words):
-                end = duration
-                break
-            end = words[j]["start"]
-            if end - start >= units * MIN_GAP_SECONDS_PER_UNIT:
-                break
-        if j - i > 1 or words[i]["end"] <= start:
-            _respread(words[i:j], *_estimated_span(start, end, units, active))
-            for w in words[i:j]:
-                w["estimated"] = True
-        i = j
+    units = [sum(_units(w["word"]) for w in s["words"]) for s in segments]
+    passages: list[tuple[int, int, float, float]] = []
+    for first, last, _ in _piles(segments, units, vocal_end):
+        first, last = max(0, first - 1), min(len(segments), last + 1)
+        if passages and first <= passages[-1][1]:
+            first = passages.pop()[0]
+        # A long line is several segments, and is aligned whole.
+        while first > 0 and segments[first - 1]["line"] == segments[first]["line"]:
+            first -= 1
+        while last < len(segments) and segments[last]["line"] == segments[last - 1]["line"]:
+            last += 1
+        start = segments[first]["start"] if first > 0 else vocal_start
+        end = segments[last]["start"] if last < len(segments) else vocal_end
+        passages.append((first, last, start, end))
+    return passages
+
+
+def _realign_passages(segments: list[dict], passages, align_part) -> None:
+    """Replace the passages with ``align_part``'s timing, where it has one."""
+    for first, last, start, end in reversed(passages):
+        lines = segments[first]["line"], segments[last - 1]["line"] + 1
+        print(
+            f"[nightingale:LOG] Qwen piled up lines within {lines[0] + 1}-{lines[1]}; "
+            f"aligning {start:.1f}-{end:.1f}s with wav2vec2",
+            flush=True,
+        )
+        try:
+            part = align_part(*lines, start, end)
+        except Exception as e:
+            print(f"[nightingale:LOG] wav2vec2 alignment failed ({e}); keeping Qwen's", flush=True)
+            return
+        if len(part) >= len({s["line"] for s in segments[first:last]}):
+            segments[first:last] = part
 
 
 def _fit_lines_to_words(segments: list[dict]) -> None:
@@ -1235,6 +1282,7 @@ def _split_long_segments(segments: list[dict], joiner: str = " ") -> list[dict]:
             continue
         for chunk in [words[i:i+MAX_WORDS_PER_LINE] for i in range(0, len(words), MAX_WORDS_PER_LINE)]:
             out.append({
+                **seg,
                 "text": joiner.join(w["word"] for w in chunk),
                 "start": chunk[0]["start"],
                 "end": chunk[-1]["end"],
@@ -1380,6 +1428,7 @@ def _map_qwen_units_to_lines(
             "start": seg_start,
             "end": seg_end,
             "words": words,
+            "line": index,
         })
 
     _resolve_line_overlaps(segments)

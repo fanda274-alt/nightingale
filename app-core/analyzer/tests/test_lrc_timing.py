@@ -741,8 +741,9 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
                       cleanup=None, line_windows=None, active=None):
             seen.append(line_windows is not None)
             return [
-                {"text": t, "start": 1.0, "end": 2.0, "words": [{"word": t, "start": 1.0, "end": 2.0}]}
-                for t in clean_lines
+                {"text": t, "start": 2.0 * i, "end": 2.0 * i + 1, "line": i,
+                 "words": [{"word": t, "start": 2.0 * i, "end": 2.0 * i + 1}]}
+                for i, t in enumerate(clean_lines)
             ]
 
         for lrc, timing in (("windows", "lrc_sync"), ("other_song", "ai"), ("none", "ai")):

@@ -47,8 +47,8 @@ def vocals(duration=35):
     return audio.astype(np.float32)
 
 
-def timed_words(times):
-    words = [word for line in LINES for word in line.split()]
+def timed_words(times, lines=LINES):
+    words = [word for line in lines for word in line.split()]
     return [{"word": w, "start": float(s), "end": float(e)} for w, (s, e) in zip(words, times, strict=True)]
 
 
@@ -57,22 +57,28 @@ class QwenAlignerTest(unittest.TestCase):
         self.addCleanup(resources.set_active_profile, None)
         self.qwen_calls = 0
         self.wav2vec2_calls = 0
+        self.wav2vec2_parts = []
 
-    def run_align(self, qwen_times, *, machine=FULL, wav2vec2_error=None, wav2vec2_times=PLACED):
+    def run_align(self, qwen_times, *, lines=LINES, machine=FULL, wav2vec2_error=None,
+                  wav2vec2_times=PLACED):
         """``align_lyrics`` with the qwen backend; the fake wav2vec2 aligner
-        places every word right unless told otherwise."""
+        places every word sung in the part it is given, right unless told
+        otherwise."""
         audio = vocals()
 
         def qwen_align(*args):
             self.qwen_calls += 1
-            return {"segments": [{"text": "", "words": timed_words(qwen_times)}]}
+            return {"segments": [{"text": "", "words": timed_words(qwen_times, lines)}]}
 
-        def wav2vec2(*args, **kwargs):
+        def wav2vec2(raw_segments, *args, **kwargs):
             self.wav2vec2_calls += 1
             if wav2vec2_error is not None:
                 raise wav2vec2_error
-            words = timed_words(wav2vec2_times) if wav2vec2_times else []
-            return {"segments": [{"text": " ".join(LINES), "words": words}]}
+            (part,) = raw_segments
+            self.wav2vec2_parts.append((part["start"], part["end"]))
+            words = timed_words(wav2vec2_times, lines) if wav2vec2_times else []
+            words = [w for w in words if part["start"] <= w["start"] < part["end"]]
+            return {"segments": [{"text": part["text"], "words": words}]}
 
         qwen = types.ModuleType("qwen_align")
         qwen.QwenUnsupportedError = type("QwenUnsupportedError", (Exception,), {})
@@ -89,11 +95,11 @@ class QwenAlignerTest(unittest.TestCase):
                 tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "lyrics.json")
             with open(path, "w", encoding="utf-8") as f:
-                json.dump({"lines": LINES}, f)
+                json.dump({"lines": lines}, f)
             return align.align_lyrics(path, "vocals.wav", "cpu", language_override="ko")
 
-    def assert_every_line_is_readable(self, segments):
-        self.assertEqual([s["text"] for s in segments], LINES)
+    def assert_every_line_is_readable(self, segments, lines=LINES):
+        self.assertEqual([s["text"] for s in segments], lines)
         for segment in segments:
             self.assertGreater(segment["end"] - segment["start"], 0.5, segment["text"])
             for word in segment["words"]:
@@ -101,7 +107,52 @@ class QwenAlignerTest(unittest.TestCase):
         starts = [w["start"] for s in segments for w in s["words"]]
         self.assertEqual(starts, sorted(starts))
 
-    def test_a_piled_line_hands_the_song_to_wav2vec2(self):
+    def test_only_the_lines_around_a_pile_go_to_wav2vec2(self):
+        lines = ["바람이 불어요", "노을이 져요", "그대는 행복한가요", "나는 여기에", "언젠가 만날", "다시 만나요",
+                 "안녕 잘가", "내일 봐요"]
+        good = [(2, 2.5), (2.5, 3), (3, 3.5), (3.5, 4), (10.4, 11), (11, 12), (13, 14), (14, 15), (16, 17),
+                (17, 18), (19, 20), (20, 21), (30, 30.2), (30.2, 30.5), (30.5, 30.7), (30.7, 31)]
+        # The fourth line and the start of the fifth sit on one instant.
+        qwen = good[:6] + [(13, 13)] * 3 + [(13, 18)] + good[10:]
+        heard = [(start + 0.1, end + 0.1) for start, end in good]
+        segments = self.run_align(qwen, lines=lines, wav2vec2_times=heard)["segments"]
+
+        self.assertEqual([s["text"] for s in segments], lines)
+        # From the line before the pile up to the line after it: the aligner is
+        # off there too. Everywhere else its words stay.
+        self.assertEqual(self.wav2vec2_parts, [(10.4, 30.0)])
+        starts = [s["start"] for s in segments]
+        self.assertEqual(starts[:2] + starts[6:], [2.0, 3.0, 30.0, 30.5])
+        self.assertEqual(starts[2:6], [10.5, 13.1, 16.1, 19.1])
+
+    def test_two_piles_close_together_are_one_part(self):
+        lines = LINES + ["그날 그때처럼", "다시 또"]
+        times = PLACED + [(31, 31.2), (31.2, 31.4), (32, 32.3), (32.3, 32.6)]
+        qwen = PILED + [(31, 31), (31, 31), (31, 31), (31, 32)]
+        self.run_align(qwen, lines=lines, wav2vec2_times=times)
+        self.assertEqual(self.wav2vec2_calls, 1)
+
+    def test_a_long_line_is_realigned_as_one(self):
+        # Shown as two lines of ten and two words, but one line for the aligner.
+        long = "가 나 다 라 마 바 사 아 자 차 카 타"
+        lines = ["바람이 불어요", "노을이 져요", long, "나는 여기에", "안녕 잘가", "내일 봐요"]
+        good = [(2, 2.5), (2.5, 3), (3, 3.5), (3.5, 4)] + [(10.4 + i / 2, 10.9 + i / 2) for i in range(12)] + [
+            (17, 18), (18, 19), (20, 21), (21, 22), (30, 30.5), (30.5, 31)]
+        qwen = good[:16] + [(17, 17), (17, 17)] + good[18:]
+        qwen[14] = qwen[15] = (17, 17)
+        segments = self.run_align(qwen, lines=lines, wav2vec2_times=good)["segments"]
+        self.assertEqual(self.wav2vec2_parts, [(10.4, 30.0)])
+        words = [w for s in segments for w in s["words"]]
+        self.assertEqual([w["word"] for w in words], " ".join(lines).split())
+        self.assertEqual([w["start"] for w in words], [start for start, _ in good])
+        self.assertEqual({key for s in segments for key in s}, {"text", "start", "end", "words"})
+
+    def test_a_part_wav2vec2_loses_lines_in_is_not_used(self):
+        segments = self.run_align(PILED, wav2vec2_times=[(-1, -1)] * 12 + PLACED[12:])["segments"]
+        self.assertEqual(self.wav2vec2_calls, 1)
+        self.assert_every_line_is_readable(segments)
+
+    def test_a_pile_over_the_whole_song_is_realigned_whole(self):
         segments = self.run_align(PILED)["segments"]
         self.assertEqual((self.qwen_calls, self.wav2vec2_calls), (1, 1))
         self.assertAlmostEqual(segments[1]["start"], 10.4, delta=0.05)
