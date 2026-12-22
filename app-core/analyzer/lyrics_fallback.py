@@ -394,9 +394,20 @@ def find_candidates(titles: list[str], artists: list[str], duration: float | Non
 # ---------------------------------------------------------------------------
 
 _TS_RE = re.compile(r"\[(\d+):(\d+(?:[.:]\d+)?)\]")
+# Word times in enhanced LRC: "[00:10.00]<00:10.00>바람이 <00:10.60>불어오는".
+_WORD_TS_RE = re.compile(r"<\d+:\d+(?:[.:]\d+)?>")
 _CREDIT_RE = re.compile(r"^\s*[^\s:：]{1,8}\s*[:：]")
 # Whole-line labels: "[Verse 1]", "[머무르 "꿈꾸던 어른이 되었나요?" 가사]".
 _LABEL_RE = re.compile(r"^\s*\[[^\]]*\]\s*$")
+
+
+def _line_text(raw: str) -> str:
+    """A synced line's text as the app's LRC parser shows it: word times
+    dropped and the words between them joined by one space."""
+    text = _TS_RE.sub("", raw)
+    if _WORD_TS_RE.search(text):
+        return " ".join(_WORD_TS_RE.sub(" ", text).split())
+    return text.strip()
 
 
 def _sung_line(text: str) -> bool:
@@ -411,7 +422,7 @@ def parse_lyrics(cand: dict, duration: float | None) -> tuple[list[str], list[di
         stamps = _TS_RE.findall(raw)
         if not stamps:
             continue
-        text = _TS_RE.sub("", raw).strip()
+        text = _line_text(raw)
         for mm, ss in stamps:
             stamped.append((int(mm) * 60 + float(ss.replace(":", ".")), text))
     stamped.sort(key=lambda x: x[0])
@@ -431,7 +442,7 @@ def parse_lyrics(cand: dict, duration: float | None) -> tuple[list[str], list[di
             windows.append({"start": round(t, 2), "end": round(end, 2)})
         if lines:
             return lines, windows
-    plain = cand.get("plain") or _TS_RE.sub("", synced)
+    plain = cand.get("plain") or "\n".join(_line_text(ln) for ln in synced.splitlines())
     return [ln.strip() for ln in plain.splitlines() if _sung_line(ln.strip())], None
 
 

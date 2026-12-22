@@ -338,6 +338,22 @@ class ParseTest(unittest.TestCase):
                          [(10.0, 14.0), (10.0, 14.0), (14.0, 18.0), (14.0, 18.0), (18.0, 22.0)])
         self.assertEqual(lines[0], "창밖에 내리는 첫눈을 보며")
 
+    def test_word_timed_lines_keep_their_words_and_line_times(self):
+        synced = "\n".join([
+            "[00:10.00]<00:10.00>바람이 <00:10.60>불어오는 <00:11.40>언덕",
+            "[00:14.00]<00:14.00>너를 <00:14.50>기다리던 <00:15.20>그 밤",
+            "[00:18.00]<00:18.00>별빛이 <00:18.70>내리는 <00:19.30>거리",
+            "[00:22.00]<00:22.00>아직도<00:22.60>너의<00:23.10>목소리",
+            "[00:26.00]",
+        ])
+        lines, windows = lf.parse_lyrics({"synced": synced, "plain": ""}, 200.0)
+        self.assertEqual(lines, ["바람이 불어오는 언덕", "너를 기다리던 그 밤",
+                                 "별빛이 내리는 거리", "아직도 너의 목소리"])
+        self.assertEqual([(w["start"], w["end"]) for w in windows],
+                         [(10.0, 14.0), (14.0, 18.0), (18.0, 22.0), (22.0, 26.0)])
+        self.assertEqual(lf.parse_lyrics({"synced": synced, "plain": "", "other_cut": True}, 200.0)[0],
+                         lines)
+
 
 class NameTest(unittest.TestCase):
     def test_words_that_only_contain_a_junk_word_are_kept(self):
