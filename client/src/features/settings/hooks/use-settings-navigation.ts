@@ -1,7 +1,7 @@
 import type { RefObject } from 'react';
 import { useMemo } from 'react';
 
-import { DIALOG_FOCUSABLE_SELECTOR, useDialogNav } from '@/features/menu/hooks/use-dialog-nav';
+import { useDialogNav } from '@/features/menu/hooks/use-dialog-nav';
 import {
   MIC_LATENCY_MAX,
   MIC_LATENCY_STEP,
@@ -24,8 +24,16 @@ import { cn } from '@/shared/utils/cn';
 const FOCUS_RING = 'relative z-10 ring-2 ring-primary';
 const NO_FOCUS_RING = 'focus-visible:ring-0 focus-visible:border-transparent';
 
+/**
+ * Every control the stops count, disabled ones included: a control that is
+ * disabled for now (the mic test's play button before a recording) keeps its
+ * slot, so Enter never reaches the control after the ring.
+ */
+const SETTINGS_CONTROL_SELECTOR =
+  'button, input, select, textarea, a[href], [role="combobox"], [role="slider"]';
+
 function getVisibleFocusables(container: HTMLElement) {
-  return Array.from(container.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE_SELECTOR)).filter(
+  return Array.from(container.querySelectorAll<HTMLElement>(SETTINGS_CONTROL_SELECTOR)).filter(
     (el) => el.offsetWidth > 0 || el.offsetHeight > 0,
   );
 }
@@ -100,6 +108,11 @@ export function useSettingsNavigation({
     stops,
     onBack,
     containerRef,
+    onConfirm: (flatIndex) => {
+      if (containerRef.current) {
+        getVisibleFocusables(containerRef.current)[flatIndex]?.click();
+      }
+    },
     onAction: (segment, slot, action) => {
       const adjustGeneral = (): boolean => {
         if (segment === NAV.general.micMonitorGain) {
@@ -179,7 +192,7 @@ export function useSettingsNavigation({
       return;
     }
 
-    const focusable = target.closest<HTMLElement>(DIALOG_FOCUSABLE_SELECTOR);
+    const focusable = target.closest<HTMLElement>(SETTINGS_CONTROL_SELECTOR);
     if (!focusable || !containerRef.current.contains(focusable)) {
       return;
     }
