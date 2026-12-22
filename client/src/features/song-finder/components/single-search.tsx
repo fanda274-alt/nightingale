@@ -36,8 +36,13 @@ type SingleSearchProps = {
 export const SingleSearch = ({ settings, queuedIds }: SingleSearchProps) => {
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<SearchResult | null>(null);
-  const { mutate: search, isPending: searching } = useSearchSongs();
   const { mutate: addSong, isPending: adding } = useAddSong();
+  const { mutate: search, isPending: searching } = useSearchSongs((response, searched) => {
+    const top = response.candidates.at(0);
+    if (settings.autoDownload && top !== undefined && !top.alreadyHave && !queuedIds.has(top.id)) {
+      addSong({ ...searched, candidate: top });
+    }
+  });
   const { mutate: setPreferences } = useSetSongFinderPreferences();
 
   const runSearch = (text: string) => {
@@ -48,20 +53,7 @@ export const SingleSearch = ({ settings, queuedIds }: SingleSearchProps) => {
     const mode = settings.mode;
     search(
       { query: trimmed, mode },
-      {
-        onSuccess: (response) => {
-          setResult({ query: trimmed, mode, response });
-          const top = response.candidates.at(0);
-          if (
-            settings.autoDownload &&
-            top !== undefined &&
-            !top.alreadyHave &&
-            !queuedIds.has(top.id)
-          ) {
-            addSong({ query: trimmed, mode, candidate: top });
-          }
-        },
-      },
+      { onSuccess: (response) => setResult({ query: trimmed, mode, response }) },
     );
   };
 

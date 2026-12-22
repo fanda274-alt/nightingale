@@ -18,6 +18,7 @@ import { errorCodeOf, errorLabelKey } from '@/features/song-finder/lib/labels';
 import { t } from '@/i18n';
 import { SONG_FINDER_STATUS } from '@/shared/query-keys';
 import type { DownloadMode } from '@/types/DownloadMode';
+import type { SearchResponse } from '@/types/SearchResponse';
 import type { SongFinderCandidate } from '@/types/SongFinderCandidate';
 
 export const showSongFinderError = (error: unknown): void => {
@@ -39,10 +40,13 @@ const useSongFinderMutation = <TArgs = void, TResult = void>(
 
 export const usePrepareSongFinder = () => useSongFinderMutation(prepareSongFinder);
 
-export const useSearchSongs = () =>
+type SongSearch = { query: string; mode: DownloadMode };
+
+/** `onFound` also runs when the user has left the page before the results came. */
+export const useSearchSongs = (onFound?: (response: SearchResponse, search: SongSearch) => void) =>
   useMutation({
-    mutationFn: ({ query, mode }: { query: string; mode: DownloadMode }) =>
-      searchSongs(query, mode),
+    mutationFn: ({ query, mode }: SongSearch) => searchSongs(query, mode),
+    onSuccess: onFound,
     onError: showSongFinderError,
   });
 

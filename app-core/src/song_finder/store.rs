@@ -187,6 +187,10 @@ impl SongFinderStore {
 
     pub(crate) fn retry(&mut self, id: &str, force: bool) -> Result<(), String> {
         let job = self.job_mut(id).ok_or("job_not_found")?;
+        // The second press of a double click.
+        if job.status == JobStatus::Pending || is_running(job.status) {
+            return Ok(());
+        }
         if !matches!(job.status, JobStatus::Failed | JobStatus::Skipped) {
             return Err("job_not_retryable".into());
         }
@@ -371,6 +375,21 @@ mod tests {
         );
         assert_eq!(store.downloaded_ids, ["rightsong11"]);
         assert!(store.replace(&id, candidate("othersong11")).is_err());
+    }
+
+    #[test]
+    fn a_second_press_on_retry_is_no_error() {
+        let mut store = SongFinderStore::default();
+        let id = store.add_single("좋은 날", DownloadMode::Video, candidate("abcdefghijk"), 1);
+        store.job_mut(&id).expect("job").status = JobStatus::Failed;
+
+        assert_eq!(store.retry(&id, false), Ok(()));
+        assert_eq!(store.retry(&id, false), Ok(()));
+        store.job_mut(&id).expect("job").status = JobStatus::Downloading;
+        assert_eq!(store.retry(&id, false), Ok(()));
+        assert_eq!(store.jobs[0].status, JobStatus::Downloading);
+        store.job_mut(&id).expect("job").status = JobStatus::Done;
+        assert!(store.retry(&id, false).is_err());
     }
 
     #[cfg(unix)]
