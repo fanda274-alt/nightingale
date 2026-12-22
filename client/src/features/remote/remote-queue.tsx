@@ -52,7 +52,8 @@ const REMOTE_FILTERS: LibraryMenuFilters = {
   source_id: null,
 };
 const PAGE_SIZE = 25;
-const MIN_SEARCH_LENGTH = 2;
+/** One Hangul syllable is a whole word, and some titles are no longer. */
+const SEARCHABLE = /[가-힣]|../su;
 
 /**
  * The host only offers these while they apply, so the row simply mirrors the
@@ -203,7 +204,7 @@ function RemoteSearch() {
   const { mutate: add, isLoading: adding } = useAddPlaybackQueueEntry();
   const [term, setTerm] = useState('');
   const search = term.trim();
-  const enabled = search.length >= MIN_SEARCH_LENGTH;
+  const enabled = SEARCHABLE.test(search);
 
   const { data: songs, isFetching } = useQuery({
     queryKey: [...SONGS, 'remote-queue', search],

@@ -105,6 +105,7 @@ below.
 - - After using the seek bar or a volume slider in the player with the mouse, Escape, Enter and the arrow keys work again at once instead of staying with the slider.
 - - Turning the guide vocals off and on with G brings back the volume you had set instead of 30 %.
 - - Very fast lyric lines stay whole when they fit on the screen, instead of flashing by in halves too short to read.
+- - The phone page also searches for a single Hangul syllable, so songs with a one-syllable title can be found.
 
 ## [1.4.1] - 2026-11-09
 
