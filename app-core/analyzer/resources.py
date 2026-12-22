@@ -28,6 +28,7 @@ calls :func:`configure_thread_env` before torch is loaded.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -509,10 +510,12 @@ def ensure_punkt_tab() -> None:
     import nltk
 
     def installed() -> bool:
-        # A zip cut short by a power cut mid-download raises BadZipFile here;
-        # the download below replaces it.
+        # A zip cut short by a power cut mid-download raises BadZipFile here,
+        # and files it left empty or cut short fail to load as alignment loads
+        # them; the download below replaces both.
         try:
             nltk.data.find("tokenizers/punkt_tab/english/")
+            nltk.data.load("tokenizers/punkt_tab/english.pickle")
             return True
         except Exception:
             return False
@@ -520,6 +523,9 @@ def ensure_punkt_tab() -> None:
     if installed():
         return
     target = os.environ.get("NLTK_DATA") or None
+    if target:
+        # nltk takes damaged files of the right size as installed.
+        shutil.rmtree(os.path.join(target, "tokenizers", "punkt_tab"), ignore_errors=True)
     print("[nightingale:LOG] Downloading NLTK punkt_tab for word alignment", flush=True)
     try:
         nltk.download("punkt_tab", download_dir=target, quiet=True, raise_on_error=True)
