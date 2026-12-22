@@ -77,6 +77,7 @@ below.
 - Pressing Export twice no longer starts two exports of the same song.
 - With a remote or gamepad you can now type a new profile's name, press Enter to create it, and move between the name and the buttons with the arrow keys. The custom background form's fields work the same way.
 - Find Songs now works with the arrow keys: they move between every button, tab and field, including Retry when you're offline.
+- Cancelling a song while it is still looking up its lyrics or TJ video no longer makes the next song restart the analyzer and run with its lightest settings, and pressing Analyze again right after the cancel now queues the song instead of doing nothing.
 
 ## [1.4.1] - 2026-11-09
 

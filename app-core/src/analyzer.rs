@@ -676,6 +676,11 @@ struct AnalyzerState {
     /// job's old result, and queueing the song again was skipped while it ran.
     waiting: Vec<WaitingRequest>,
     cancelled: HashSet<String>,
+    /// The active song's request is with the analyzer, so a cancel cuts the
+    /// connection. Cut before that (during the lyrics or TJ lookup), it broke
+    /// the analyzer kept from the song before: the next song took that for a
+    /// crash and was analyzed again with the lightest settings.
+    request_sent: bool,
     worker_running: bool,
 }
 
@@ -687,6 +692,7 @@ impl AnalyzerState {
             active_rekeyed: None,
             waiting: Vec::new(),
             cancelled: HashSet::new(),
+            request_sent: false,
             worker_running: false,
         }
     }
@@ -694,6 +700,28 @@ impl AnalyzerState {
     /// Whether `hash` names the song being analyzed, under either hash.
     fn is_active(&self, hash: &str) -> bool {
         self.active_hash.as_deref() == Some(hash) || self.active_rekeyed.as_deref() == Some(hash)
+    }
+
+    /// Whether a request to analyze `hash` queues it: not while it is queued,
+    /// nor while it is analyzed, unless that analysis was cancelled and so
+    /// ends without a result.
+    fn takes_request(&self, hash: &str) -> bool {
+        (!self.is_active(hash) || self.cancelled.contains(hash))
+            && !self.queue.iter().any(|queued| queued == hash)
+    }
+
+    /// Marks the active song's request as sent unless the song was cancelled.
+    fn start_request(&mut self, initial_hash: &str, file_hash: &str) -> bool {
+        if self.cancelled.contains(initial_hash) || self.cancelled.contains(file_hash) {
+            return false;
+        }
+        self.request_sent = true;
+        true
+    }
+
+    /// Whether cancelling `hash` must cut its request off at the analyzer.
+    fn request_in_flight(&self, hash: &str) -> bool {
+        self.request_sent && self.is_active(hash)
     }
 
     /// Keeps `request` for after the running job when `hash` is its song;
@@ -729,6 +757,16 @@ impl AnalyzerState {
 
 static ANALYZER: LazyLock<Mutex<AnalyzerState>> =
     LazyLock::new(|| Mutex::new(AnalyzerState::new()));
+
+/// Clears [`AnalyzerState::request_sent`] when the request is over, however
+/// it ends.
+struct RequestSent;
+
+impl Drop for RequestSent {
+    fn drop(&mut self) {
+        lock_unpoisoned(&ANALYZER).request_sent = false;
+    }
+}
 
 /// Does `request` with `file_hash` now, or, while that song is being
 /// analyzed, once its analysis is over, with the hash the song ends up under.
@@ -786,18 +824,26 @@ fn remove_from_queue(file_hash: &str) {
     let _ = library_db::analysis_queue_delete(file_hash);
 }
 
-fn take_cancelled(initial_hash: &str, file_hash: &str) -> bool {
-    let mut state = lock_unpoisoned(&ANALYZER);
-    state.cancelled.remove(initial_hash) | state.cancelled.remove(file_hash)
+/// Removes the queue rows of a cancelled job, but not the row of a song asked
+/// for again after the cancel. Called with the state locked, so the row
+/// `enqueue_hashes` writes cannot come in between.
+fn remove_cancelled_rows(state: &AnalyzerState, initial_hash: &str, file_hash: &str) {
+    for hash in [initial_hash, file_hash] {
+        if !state.queue.iter().any(|queued| queued == hash) {
+            remove_from_queue(hash);
+        }
+    }
 }
 
 fn discard_cancelled_job(initial_hash: &str, file_hash: &str) -> bool {
-    if !take_cancelled(initial_hash, file_hash) {
-        return false;
+    {
+        let mut state = lock_unpoisoned(&ANALYZER);
+        if !(state.cancelled.remove(initial_hash) | state.cancelled.remove(file_hash)) {
+            return false;
+        }
+        remove_cancelled_rows(&state, initial_hash, file_hash);
     }
 
-    remove_from_queue(initial_hash);
-    remove_from_queue(file_hash);
     lock_unpoisoned(&FORCE_TRANSCRIBE).remove(initial_hash);
     lock_unpoisoned(&FORCE_TRANSCRIBE).remove(file_hash);
     lock_unpoisoned(&STEMS_ONLY).remove(initial_hash);
@@ -903,7 +949,7 @@ fn enqueue_hashes(mut hashes: Vec<String>, skip_persisted: bool) -> usize {
         {
             continue;
         }
-        if !state.is_active(&file_hash) && !state.queue.iter().any(|hash| hash == &file_hash) {
+        if state.takes_request(&file_hash) {
             state.queue.push_back(file_hash.clone());
             newly_queued.push(file_hash);
         }
@@ -986,10 +1032,15 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
         } else {
             not_started.push(hash.clone());
         }
-        if persisted_analyzing || (active && has_active_row) {
+        if state.request_in_flight(&hash) {
             interrupt = true;
         }
         affected.push(hash);
+    }
+    // Cut while the state is locked: the request is still marked as sent, so
+    // the worker sees the cancel once it ends and drops the cut connection.
+    if interrupt && let Some(stream) = lock_unpoisoned(&SERVER_INTERRUPT).as_ref() {
+        let _ = stream.shutdown(Shutdown::Both);
     }
     drop(state);
 
@@ -1001,10 +1052,6 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
     let cache = CacheDir::new();
     for hash in &not_started {
         settle_set_aside_transcript(&cache, hash);
-    }
-
-    if interrupt && let Some(stream) = lock_unpoisoned(&SERVER_INTERRUPT).as_ref() {
-        let _ = stream.shutdown(Shutdown::Both);
     }
 
     Ok(affected.len())
@@ -1586,15 +1633,21 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
             );
             return;
         };
-        match send_and_monitor(server, &json_str, Some(file_hash), Some(initial_hash)) {
+        if !lock_unpoisoned(&ANALYZER).start_request(initial_hash, file_hash) {
+            let _ = discard_cancelled_job(initial_hash, file_hash);
+            return;
+        }
+        let sent = RequestSent;
+        let result = send_and_monitor(server, &json_str, Some(file_hash), Some(initial_hash));
+        drop(sent);
+        match result {
             Ok(SongResult::Done) => {
                 let mut state = lock_unpoisoned(&ANALYZER);
                 let cancelled =
                     state.cancelled.remove(initial_hash) | state.cancelled.remove(file_hash);
                 if cancelled {
+                    remove_cancelled_rows(&state, initial_hash, file_hash);
                     drop(state);
-                    remove_from_queue(initial_hash);
-                    remove_from_queue(file_hash);
                     lock_unpoisoned(&FORCE_TRANSCRIBE).remove(initial_hash);
                     lock_unpoisoned(&FORCE_TRANSCRIBE).remove(file_hash);
                     lock_unpoisoned(&STEMS_ONLY).remove(initial_hash);
@@ -1641,7 +1694,9 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                 return;
             }
             Ok(SongResult::Error(msg)) => {
-                if !discard_cancelled_job(initial_hash, file_hash) {
+                if discard_cancelled_job(initial_hash, file_hash) {
+                    *guard = None;
+                } else {
                     update_queue_status(file_hash, QueuedStatus::Failed(msg));
                 }
                 return;
@@ -1747,8 +1802,8 @@ fn after_broken_connection(setup_cut_it_off: bool, retried: bool) -> AfterBroken
     }
 }
 
-/// True once the job was cancelled; unlike `take_cancelled` it leaves the
-/// mark for `discard_cancelled_job` to clean up.
+/// True once the job was cancelled; it leaves the mark for
+/// `discard_cancelled_job` to clean up.
 fn is_cancelled(initial_hash: &str, file_hash: &str) -> bool {
     let state = lock_unpoisoned(&ANALYZER);
     state.cancelled.contains(initial_hash) || state.cancelled.contains(file_hash)
@@ -2348,6 +2403,41 @@ mod tests {
         assert!(state.hold_for_active("local", request("again")).is_none());
         let (hash, waiting) = state.finish_active().expect("a job was running");
         assert_eq!((hash.as_str(), waiting.len()), ("local", 1));
+    }
+
+    #[test]
+    fn a_cancel_cuts_off_only_a_request_the_analyzer_has() {
+        let mut state = AnalyzerState::new();
+        state.active_hash = Some("song".to_string());
+        assert!(
+            !state.request_in_flight("song"),
+            "still looking up its lyrics"
+        );
+
+        assert!(state.start_request("song", "song"));
+        assert!(state.request_in_flight("song"));
+        assert!(!state.request_in_flight("other"));
+
+        state.request_sent = false;
+        state.cancelled.insert("song".to_string());
+        assert!(
+            !state.start_request("song", "song"),
+            "cancelled before it was sent"
+        );
+        assert!(!state.request_in_flight("song"));
+    }
+
+    #[test]
+    fn a_song_cancelled_while_it_runs_can_be_queued_again() {
+        let mut state = AnalyzerState::new();
+        state.active_hash = Some("song".to_string());
+        assert!(!state.takes_request("song"), "already being analyzed");
+
+        state.cancelled.insert("song".to_string());
+        assert!(state.takes_request("song"));
+
+        state.queue.push_back("song".to_string());
+        assert!(!state.takes_request("song"), "already queued again");
     }
 
     #[test]
