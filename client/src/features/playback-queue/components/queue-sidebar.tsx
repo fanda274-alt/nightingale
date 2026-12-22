@@ -32,7 +32,7 @@ export function QueueSidebar({ entries, onClose }: QueueSidebarProps) {
   const { mutate: move, isLoading: reordering } = useMovePlaybackQueueEntry();
   const { mutate: remove, isLoading: removing } = useRemovePlaybackQueueEntry();
   const { mutate: clear, isLoading: clearing } = useClearPlaybackQueue();
-  const { detailsRef, closeDetails } = useSongDetailsNav(onClose);
+  const { detailsRef, closeDetails, focusElement } = useSongDetailsNav(onClose);
   const [multiplayerOpen, setMultiplayerOpen] = useState(false);
   const playbackDisabled =
     queuePlaybackDisabled(entries.length, isPreparing, clearing) || reordering;
@@ -64,6 +64,7 @@ export function QueueSidebar({ entries, onClose }: QueueSidebarProps) {
           disabled={reordering || removing || clearing}
           onMove={move}
           onRemove={remove}
+          onFocusHandle={focusElement}
         />
       </div>
 

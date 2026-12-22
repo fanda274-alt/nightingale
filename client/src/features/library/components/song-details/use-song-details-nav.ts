@@ -38,7 +38,7 @@ export function useSongDetailsNav(onClose: () => void) {
     [navigationRows],
   );
 
-  const { focusedIndex } = useDialogNav({
+  const { focusedIndex, focusSegment } = useDialogNav({
     open: detailsPanelOpen,
     itemCount: focusableCount,
     stops: navigationStops,
@@ -135,5 +135,20 @@ export function useSongDetailsNav(onClose: () => void) {
     target.scrollIntoView({ block: 'nearest' });
   }, [detailsPanelOpen, focus.active, focusedIndex]);
 
-  return { detailsRef, closeDetails };
+  /** Moves the panel's focus ring to `element` where it sits in the rows now. */
+  const focusElement = (element: HTMLElement) => {
+    let index = getDetailsFocusables(detailsRef.current).indexOf(element);
+    if (index < 0) {
+      return;
+    }
+    for (const [segment, row] of navigationRows.entries()) {
+      if (index < row.size) {
+        focusSegment(segment, index);
+        return;
+      }
+      index -= row.size;
+    }
+  };
+
+  return { detailsRef, closeDetails, focusElement };
 }

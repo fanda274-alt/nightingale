@@ -1,6 +1,5 @@
 import {
   DndContext,
-  KeyboardSensor,
   MouseSensor,
   PointerSensor,
   TouchSensor,
@@ -8,15 +7,14 @@ import {
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DraggableAttributes,
+  type DraggableSyntheticListeners,
 } from '@dnd-kit/core';
-import {
-  SortableContext,
-  sortableKeyboardCoordinates,
-  useSortable,
-  verticalListSortingStrategy,
-} from '@dnd-kit/sortable';
+import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { GripVerticalIcon, Trash2Icon } from 'lucide-react';
+import { useState, type KeyboardEvent } from 'react';
+import { flushSync } from 'react-dom';
 
 import type { PlaybackQueueEntry } from '@/bridge/playback-queue';
 import { AlbumArt } from '@/features/library/components/song/album-art';
@@ -27,14 +25,122 @@ import { cn } from '@/shared/utils/cn';
 type QueueListProps = {
   entries: PlaybackQueueEntry[];
   disabled: boolean;
-  onMove: (input: { id: string; targetIndex: number }) => void;
+  onMove: (input: { id: string; targetIndex: number }, options?: { onSettled: () => void }) => void;
   onRemove: (id: string) => void;
   /**
    * Phones have no room for a grip and no cursor, so the whole row drags. The
    * desktop sidebar keeps a dedicated handle instead.
    */
   dragFromRow?: boolean;
+  /** Called with the handle of a song moved with the arrow keys each time it lands in a new place. */
+  onFocusHandle?: (handle: HTMLElement) => void;
 };
+
+/**
+ * A song picked up from its handle with Enter: the arrows move it to `index`
+ * and Enter drops it there. Once dropped, `picked` is false until the move is
+ * saved.
+ */
+type KeyboardMove = { id: string; index: number; picked: boolean };
+
+const placeMoved = (
+  entries: PlaybackQueueEntry[],
+  move: KeyboardMove | null,
+): PlaybackQueueEntry[] => {
+  const from = move === null ? -1 : entries.findIndex((entry) => entry.id === move.id);
+  if (move === null || from < 0) {
+    return entries;
+  }
+  const shown = [...entries];
+  const [entry] = shown.splice(from, 1);
+  shown.splice(move.index, 0, entry);
+  return shown;
+};
+
+type MoveHandleProps = {
+  title: string;
+  disabled: boolean;
+  picked: boolean;
+  attributes: DraggableAttributes;
+  listeners: DraggableSyntheticListeners;
+  onPick: () => void;
+  onStep: (delta: number) => void;
+  onDrop: (keep: boolean) => void;
+  onFocusHandle?: (handle: HTMLElement) => void;
+};
+
+function MoveHandle({
+  title,
+  disabled,
+  picked,
+  attributes,
+  listeners,
+  onPick,
+  onStep,
+  onDrop,
+  onFocusHandle,
+}: MoveHandleProps) {
+  // The row's node moves to its new place, and a moved node loses focus.
+  const moveWith = (handle: HTMLButtonElement, change: () => void) => {
+    flushSync(change);
+    handle.focus({ preventScroll: true });
+    onFocusHandle?.(handle);
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (!picked) {
+      return;
+    }
+    const handle = event.currentTarget;
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const delta = event.key === 'ArrowUp' ? -1 : 1;
+      moveWith(handle, () => onStep(delta));
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      onDrop(true);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      moveWith(handle, () => onDrop(false));
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      className={cn(
+        '-ml-1 grid size-6 shrink-0 touch-none cursor-grab place-items-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-50',
+        picked && 'bg-primary text-primary-foreground hover:text-primary-foreground',
+      )}
+      aria-label={title}
+      title={t('playbackQueue.queueList.dragToReorder')}
+      {...attributes}
+      {...listeners}
+      aria-pressed={picked}
+      data-nav-passthrough={picked ? '' : undefined}
+      onClick={(event) => {
+        if (event.detail !== 0) {
+          return;
+        }
+        if (picked) {
+          onDrop(true);
+        } else {
+          event.currentTarget.focus();
+          onPick();
+        }
+      }}
+      onKeyDown={onKeyDown}
+      onBlur={(event) => {
+        if (picked && event.relatedTarget !== null) {
+          onDrop(false);
+        }
+      }}
+    >
+      <GripVerticalIcon className="size-4" />
+    </button>
+  );
+}
 
 type QueueItemProps = {
   entry: PlaybackQueueEntry;
@@ -42,9 +148,25 @@ type QueueItemProps = {
   disabled: boolean;
   onRemove: (id: string) => void;
   dragFromRow: boolean;
+  picked: boolean;
+  onPick: (id: string) => void;
+  onStep: (delta: number) => void;
+  onDrop: (keep: boolean) => void;
+  onFocusHandle?: (handle: HTMLElement) => void;
 };
 
-function QueueItem({ entry, index, disabled, onRemove, dragFromRow }: QueueItemProps) {
+function QueueItem({
+  entry,
+  index,
+  disabled,
+  onRemove,
+  dragFromRow,
+  picked,
+  onPick,
+  onStep,
+  onDrop,
+  onFocusHandle,
+}: QueueItemProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: entry.id,
     disabled,
@@ -71,17 +193,17 @@ function QueueItem({ entry, index, disabled, onRemove, dragFromRow }: QueueItemP
       {...rowDrag}
     >
       {dragFromRow ? null : (
-        <button
-          type="button"
+        <MoveHandle
+          title={t('playbackQueue.reorderLabel', { title: entry.song.title })}
           disabled={disabled}
-          className="-ml-1 grid size-6 shrink-0 touch-none cursor-grab place-items-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-50"
-          aria-label={t('playbackQueue.reorderLabel', { title: entry.song.title })}
-          title={t('playbackQueue.queueList.dragToReorder')}
-          {...attributes}
-          {...listeners}
-        >
-          <GripVerticalIcon className="size-4" />
-        </button>
+          picked={picked}
+          attributes={attributes}
+          listeners={listeners}
+          onPick={() => onPick(entry.id)}
+          onStep={onStep}
+          onDrop={onDrop}
+          onFocusHandle={onFocusHandle}
+        />
       )}
       <AlbumArt song={entry.song} className="size-10 rounded-sm" displaySize={40} />
       <div className="min-w-0 flex-1">
@@ -114,20 +236,48 @@ export function QueueList({
   onMove,
   onRemove,
   dragFromRow = false,
+  onFocusHandle,
 }: QueueListProps) {
+  const [move, setMove] = useState<KeyboardMove | null>(null);
+  const shown = placeMoved(entries, move);
+
+  const pickMove = (id: string) => {
+    setMove({ id, index: entries.findIndex((entry) => entry.id === id), picked: true });
+  };
+
+  const stepMove = (delta: number) => {
+    setMove(
+      (current) =>
+        current && {
+          ...current,
+          index: Math.min(Math.max(0, current.index + delta), entries.length - 1),
+        },
+    );
+  };
+
+  const dropMove = (keep: boolean) => {
+    if (move === null) {
+      return;
+    }
+    const from = entries.findIndex((entry) => entry.id === move.id);
+    if (!keep || from < 0 || from === move.index) {
+      setMove(null);
+      return;
+    }
+    setMove({ ...move, picked: false });
+    onMove(
+      { id: move.id, targetIndex: move.index },
+      { onSettled: () => setMove((current) => (current?.picked === true ? current : null)) },
+    );
+  };
+
   const pointerSensor = useSensor(PointerSensor, { activationConstraint: { distance: 6 } });
   const mouseSensor = useSensor(MouseSensor, { activationConstraint: { distance: 6 } });
   // A short hold keeps a row drag from fighting the page scroll on touch.
   const touchSensor = useSensor(TouchSensor, {
     activationConstraint: { delay: 200, tolerance: 8 },
   });
-  const keyboardSensor = useSensor(KeyboardSensor, {
-    coordinateGetter: sortableKeyboardCoordinates,
-  });
-  const sensors = useSensors(
-    ...(dragFromRow ? [mouseSensor, touchSensor] : [pointerSensor]),
-    keyboardSensor,
-  );
+  const sensors = useSensors(...(dragFromRow ? [mouseSensor, touchSensor] : [pointerSensor]));
   const finishDrag = ({ active, over }: DragEndEvent) => {
     if (over === null || active.id === over.id) {
       return;
@@ -149,11 +299,11 @@ export function QueueList({
   return (
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={finishDrag}>
       <SortableContext
-        items={entries.map((entry) => entry.id)}
+        items={shown.map((entry) => entry.id)}
         strategy={verticalListSortingStrategy}
       >
         <ol className="divide-y">
-          {entries.map((entry, index) => (
+          {shown.map((entry, index) => (
             <QueueItem
               key={entry.id}
               entry={entry}
@@ -161,6 +311,11 @@ export function QueueList({
               disabled={disabled}
               onRemove={onRemove}
               dragFromRow={dragFromRow}
+              picked={move?.id === entry.id && move.picked}
+              onPick={pickMove}
+              onStep={stepMove}
+              onDrop={dropMove}
+              onFocusHandle={onFocusHandle}
             />
           ))}
         </ol>

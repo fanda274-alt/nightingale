@@ -80,6 +80,7 @@ below.
 - In Settings › General, Enter on a remote or gamepad now acts on the highlighted button: it no longer resets every setting from the microphone test's Play button, and Restore defaults and Close do what they say.
 - Full reanalysis, Analyze with AI and Delete cache now ask before they delete a song's analysis, for one song or for the whole list, so one stray press of Enter no longer leaves songs unplayable or throws away lyrics you added.
 - In the lyrics editor, Escape on a remote or gamepad now leaves the text box instead of closing the editor and throwing away your changes, so the arrows can reach Save.
+- The playback queue can now be reordered with a remote or the arrow keys: Enter on a song's handle picks it up, Up and Down move it, Enter puts it down and Escape puts it back. Trying this no longer removes a song from the queue.
 - Cancelling a song while it is still looking up its lyrics or TJ video no longer makes the next song restart the analyzer and run with its lightest settings, and pressing Analyze again right after the cancel now queues the song instead of doing nothing.
 
 ## [1.4.1] - 2026-11-09
