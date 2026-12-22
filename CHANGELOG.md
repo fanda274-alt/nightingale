@@ -85,6 +85,7 @@ below.
 - When the connection drops while a model this analysis needs is downloading, the song now says to connect to the internet once and analyze it again, instead of showing a raw download error.
 - Cancelling a song while it is still looking up its lyrics or TJ video no longer makes the next song restart the analyzer and run with its lightest settings, and pressing Analyze again right after the cancel now queues the song instead of doing nothing.
 - Analysis on PCs without an NVIDIA graphics card no longer crashes with large batch sizes. They are no faster there, so Nightingale uses a smaller one that suits the processor.
+- With Qwen lyric timing, whole lines no longer flash by unseen, mostly around a repeated chorus: such a song is timed with WhisperX instead. PCs with little memory now always use WhisperX, because Qwen needs more than they have. Songs already analyzed need “Realign” once.
 
 ## [1.4.1] - 2026-11-09
 

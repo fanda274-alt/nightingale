@@ -443,6 +443,11 @@ def using_profile(profile: ResourceProfile):
         set_active_profile(previous)
 
 
+def low_memory() -> bool:
+    """Whether the song runs with less than the ``full`` tier's settings."""
+    return _active is not None and _active.tier != "full"
+
+
 def align_chunk_secs() -> float | None:
     return _active.align_chunk_secs if _active else None
 

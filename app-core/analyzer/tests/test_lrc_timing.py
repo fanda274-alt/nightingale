@@ -740,7 +740,10 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
         def fake_qwen(clean_lines, line_spans, audio, language, vocal_start, vocal_end,
                       cleanup=None, line_windows=None, active=None):
             seen.append(line_windows is not None)
-            return [{"text": t, "start": 1.0, "end": 2.0, "words": []} for t in clean_lines]
+            return [
+                {"text": t, "start": 1.0, "end": 2.0, "words": [{"word": t, "start": 1.0, "end": 2.0}]}
+                for t in clean_lines
+            ]
 
         for lrc, timing in (("windows", "lrc_sync"), ("other_song", "ai"), ("none", "ai")):
             with self.subTest(lrc=lrc):

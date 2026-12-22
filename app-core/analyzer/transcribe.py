@@ -4,7 +4,10 @@ import re
 
 import cjk
 import resources
-from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms
+from align import spread_piled_words
+from audio import (
+    ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms, vocal_activity,
+)
 from gpu import gpu_model, hard_free_gpu
 from hallucination import is_hallucination, remove_hallucinated_words
 from language import detect_language_multiwindow
@@ -324,7 +327,9 @@ def _align_and_build(raw_segments: list[dict], audio, language: str, device: str
     is_cjk = cjk.is_cjk(language)
 
     import qwen_align
-    if get_align_backend() == "qwen" and qwen_align.is_supported(language):
+    use_qwen = get_align_backend() == "qwen" and qwen_align.is_supported(language)
+    heard_segments = raw_segments
+    if use_qwen and not resources.low_memory():
         qwen_result = _align_and_build_qwen(raw_segments, audio, language, pre_align_cleanup)
         if qwen_result is not None:
             return qwen_result
@@ -355,10 +360,19 @@ def _align_and_build(raw_segments: list[dict], audio, language: str, device: str
     print(f"[nightingale:LOG] Pre-alignment: {len(raw_segments)} segments, {total_input_words} words total", flush=True)
 
     progress(80, f"Aligning word timestamps (lang={language})...")
-    result = align_with_fallback(
-        raw_segments, audio, cjk.align_lang_code(language), align_device, pre_align_cleanup,
-        model_name=cjk.align_model_for(language),
-    )
+    try:
+        result = align_with_fallback(
+            raw_segments, audio, cjk.align_lang_code(language), align_device, pre_align_cleanup,
+            model_name=cjk.align_model_for(language),
+        )
+    except Exception as e:
+        if not (use_qwen and resources.low_memory()) or resources.is_memory_error(e):
+            raise
+        print(f"[nightingale:LOG] wav2vec2 alignment failed ({e}); trying Qwen", flush=True)
+        qwen_result = _align_and_build_qwen(heard_segments, audio, language, pre_align_cleanup)
+        if qwen_result is None:
+            raise
+        return qwen_result
 
     output_segments = result.get("segments", [])
     total_output_words = sum(len(s.get("words", [])) for s in output_segments)
@@ -426,6 +440,7 @@ def _align_and_build_qwen(raw_segments: list[dict], audio, language: str, pre_al
     if not all_words:
         return None
 
+    spread_piled_words(all_words, vocal_activity(audio), len(audio) / ALIGNMENT_SAMPLE_RATE)
     all_words = remove_hallucinated_words(all_words)
     segments = _build_segments(all_words, is_cjk=cjk.is_cjk(language))
     progress(90, f"Transcription complete: {len(segments)} segments, lang={language}")
