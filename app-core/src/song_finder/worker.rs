@@ -12,7 +12,8 @@ use super::env::{EnvState, env_status};
 use super::library::{LibraryOps, RealLibrary, ensure_folder, is_file_inside};
 use super::runner::{DownloadedFile, FinderRunner, PythonRunner, search_for_mode};
 use super::types::{
-    DownloadMode, JobError, JobStatus, SongFinderCandidate, SongFinderJob, SongFinderStore,
+    DownloadMode, JobError, JobStatus, ReplacedSong, SongFinderCandidate, SongFinderJob,
+    SongFinderStore,
 };
 use crate::cache::nightingale_dir;
 
@@ -284,18 +285,34 @@ fn add_to_library(
         .map_err(|message| JobError::new("add_failed", message))?;
 
     let mut store = lock_store();
-    if !store.downloaded_ids.contains(&file.video_id) {
-        store.downloaded_ids.push(file.video_id.clone());
-    }
-    if let Some(job) = store.job_mut(id) {
-        job.status = JobStatus::Done;
-        job.progress = None;
-        job.error = None;
-        job.file_path = Some(file.path.to_string_lossy().into_owned());
-        job.file_hash = Some(hash);
-    }
+    let replaced = store.finish(id, &file.path, hash, &file.video_id);
     persist(&store);
+    drop(store);
+    if let Some(old) = replaced {
+        remove_replaced(id, &old, &file.path, lib);
+    }
     Ok(())
+}
+
+fn remove_replaced(id: &str, old: &ReplacedSong, new: &Path, lib: &dyn LibraryOps) {
+    lib.remove_replaced(old, new);
+    update_job(true, id, |job| job.replaces = None);
+}
+
+/// Removes the songs whose replacement was in the library when the app was
+/// closed, just before they went.
+pub(crate) fn finish_replacements() {
+    let unfinished: Vec<SongFinderJob> = lock_store()
+        .jobs
+        .iter()
+        .filter(|job| job.status == JobStatus::Done && job.replaces.is_some())
+        .cloned()
+        .collect();
+    for job in unfinished {
+        if let (Some(old), Some(new)) = (&job.replaces, &job.file_path) {
+            remove_replaced(&job.id, old, Path::new(new), &RealLibrary);
+        }
+    }
 }
 
 fn next_job() -> Option<(String, Result<PathBuf, String>)> {

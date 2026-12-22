@@ -105,6 +105,17 @@ impl JobError {
     }
 }
 
+/// The song a job added before another result was picked for it. It stays in
+/// the library until the new one is there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ReplacedSong {
+    pub path: String,
+    pub hash: String,
+    pub video_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -126,6 +137,8 @@ pub struct SongFinderJob {
     /// Asked for a music video but saved as audio because the result was not one.
     #[serde(default)]
     pub music_video_missing: bool,
+    #[serde(default)]
+    pub replaces: Option<ReplacedSong>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

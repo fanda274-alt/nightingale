@@ -112,12 +112,22 @@ const FailureLogButton = ({ title, message }: { title: string; message: string }
   </Popover>
 );
 
+const jobNote = (job: SongFinderJobView): string | null => {
+  if (job.status === 'done' && job.musicVideoMissing) {
+    return t('songFinder.jobs.savedAsAudio');
+  }
+  return job.status === 'failed' && job.replaces !== null
+    ? t('songFinder.jobs.previousKept')
+    : null;
+};
+
 type JobRowProps = {
   job: SongFinderJobView;
 };
 
 export const JobRow = ({ job }: JobRowProps) => {
   const [replaceOpen, setReplaceOpen] = useState(false);
+  const note = jobNote(job);
   const failureLog = analysisFailureLog(job);
   const preferKorean = useLocale() === 'ko';
   const reason = failureLog === null ? undefined : failureReason(failureLog, preferKorean);
@@ -132,9 +142,7 @@ export const JobRow = ({ job }: JobRowProps) => {
               {job.chosen.title} · {job.chosen.channel}
             </p>
           )}
-          {job.status === 'done' && job.musicVideoMissing && (
-            <p className="text-xs text-muted-foreground">{t('songFinder.jobs.savedAsAudio')}</p>
-          )}
+          {note !== null && <p className="text-xs text-muted-foreground">{note}</p>}
           {reason !== undefined && (
             <p className="line-clamp-2 text-xs text-muted-foreground">{reason}</p>
           )}

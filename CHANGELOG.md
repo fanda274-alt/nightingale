@@ -99,6 +99,7 @@ below.
 - Moving the data folder in setup no longer disconnects paired phones, and a printed QR code keeps working.
 - A song keeps its key, tempo and swapped names when its music folder is moved or copied elsewhere and chosen again.
 - Two files with the same content keep their own titles; analyzing or refreshing one no longer renames the other.
+- - Picking another result for a downloaded song no longer deletes the song first. The old one stays, ready to sing, until the new video has been downloaded and added to the library; if the download fails or is cancelled, nothing is lost.
 
 ## [1.4.1] - 2026-11-09
 

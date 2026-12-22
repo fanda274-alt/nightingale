@@ -80,6 +80,9 @@ const statusSchema = z.object({
       force: z.boolean(),
       createdAtMs: z.number(),
       musicVideoMissing: z.boolean(),
+      replaces: z
+        .object({ path: z.string(), hash: z.string(), videoId: z.string().nullable() })
+        .nullable(),
       analysis: z.object({
         state: z.enum(['none', 'queued', 'analyzing', 'ready', 'failed']),
         percent: z.number().nullable(),

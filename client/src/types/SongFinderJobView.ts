@@ -4,10 +4,11 @@ import type { JobAnalysis } from "./JobAnalysis";
 import type { JobError } from "./JobError";
 import type { JobOrigin } from "./JobOrigin";
 import type { JobStatus } from "./JobStatus";
+import type { ReplacedSong } from "./ReplacedSong";
 import type { SongFinderCandidate } from "./SongFinderCandidate";
 
 export type SongFinderJobView = { analysis: JobAnalysis, id: string, query: string, mode: DownloadMode, origin: JobOrigin, status: JobStatus, progress: number | null, chosen: SongFinderCandidate | null, candidates: Array<SongFinderCandidate>, filePath: string | null, fileHash: string | null, error: JobError | null, force: boolean, createdAtMs: number, 
 /**
  * Asked for a music video but saved as audio because the result was not one.
  */
-musicVideoMissing: boolean, };
+musicVideoMissing: boolean, replaces: ReplacedSong | null, };

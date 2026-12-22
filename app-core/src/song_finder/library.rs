@@ -9,7 +9,7 @@ use tracing::warn;
 use ts_rs::TS;
 
 use super::dedupe::LibraryKeys;
-use super::types::{DownloadMode, SongFinderSettings};
+use super::types::{DownloadMode, ReplacedSong, SongFinderSettings};
 use crate::SongTarget;
 use crate::analyzer::{self, AnalysisQueue, QueuedStatus};
 use crate::cache::CacheDir;
@@ -177,6 +177,8 @@ pub(crate) trait LibraryOps: Send + Sync {
     /// TJ version and the original never count as the same download.
     fn keys(&self, karaoke: bool) -> LibraryKeys;
     fn add(&self, path: &Path, mode: DownloadMode) -> Result<String, String>;
+    /// Removes the song that the one now at `new` replaces.
+    fn remove_replaced(&self, old: &ReplacedSong, new: &Path);
 }
 
 pub(crate) struct RealLibrary;
@@ -227,6 +229,32 @@ impl LibraryOps for RealLibrary {
         }
         Ok(song.file_hash)
     }
+
+    fn remove_replaced(&self, old: &ReplacedSong, new: &Path) {
+        let path = Path::new(&old.path);
+        // The new download got the old one's name when that file was gone.
+        if path == new {
+            forget_analysis(&old.hash);
+        } else {
+            remove_downloaded(path, Some(&old.hash));
+        }
+    }
+}
+
+/// Deletes the analysis of a file no library row has any more.
+fn forget_analysis(hash: &str) {
+    if !matches!(library_db::load_song_by_hash(hash), Ok(None)) {
+        return;
+    }
+    let target = || SongTarget::Hashes {
+        hashes: vec![hash.to_string()],
+    };
+    if let Err(error) = analyzer::cancel_analysis(target()) {
+        warn!("[song-finder] could not cancel analysis: {error}");
+    }
+    if let Err(error) = analyzer::delete_cache(target()) {
+        warn!("[song-finder] could not delete the analysis: {error}");
+    }
 }
 
 /// Removes a file the song finder downloaded: its library row, its analysis
@@ -239,18 +267,8 @@ pub(crate) fn remove_downloaded(path: &Path, hash: Option<&str>) {
         warn!("[song-finder] could not remove the library row: {error}");
     }
 
-    if let Some(hash) = hash
-        && matches!(library_db::load_song_by_hash(hash), Ok(None))
-    {
-        let target = || SongTarget::Hashes {
-            hashes: vec![hash.to_string()],
-        };
-        if let Err(error) = analyzer::cancel_analysis(target()) {
-            warn!("[song-finder] could not cancel analysis: {error}");
-        }
-        if let Err(error) = analyzer::delete_cache(target()) {
-            warn!("[song-finder] could not delete the analysis: {error}");
-        }
+    if let Some(hash) = hash {
+        forget_analysis(hash);
     }
 
     if !source

@@ -24,7 +24,7 @@ pub(crate) use tj::{
     tj_cache_files, tj_video_for_song,
 };
 pub use types::{
-    DownloadMode, JobError, JobOrigin, JobStatus, SongFinderCandidate, SongFinderJob,
+    DownloadMode, JobError, JobOrigin, JobStatus, ReplacedSong, SongFinderCandidate, SongFinderJob,
     SongFinderSettings,
 };
 
@@ -153,6 +153,7 @@ pub fn song_finder_status() -> SongFinderStatus {
 
 /// Carries on with songs left in the list when the app was closed.
 pub(crate) fn song_finder_resume() {
+    worker::finish_replacements();
     if env_ready() && lock_store().next_pending().is_some() {
         ensure_worker();
     }
@@ -236,16 +237,16 @@ pub fn song_finder_retry(id: &str, force: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Downloads another candidate for a job; the file it downloaded before is
-/// removed from the library and disk.
+/// Downloads another candidate for a job; the song it added before is removed
+/// from the library and disk once the new one is there.
 pub fn song_finder_replace(id: &str, candidate: SongFinderCandidate) -> Result<(), String> {
     let candidate = checked_candidate(candidate)?;
     let mut store = lock_store();
-    let old = store.replace(id, candidate)?;
+    let not_added = store.replace(id, candidate)?;
     persist(&store);
     drop(store);
-    if let Some((path, hash)) = old {
-        remove_downloaded(Path::new(&path), hash.as_deref());
+    if let Some(path) = not_added {
+        remove_downloaded(Path::new(&path), None);
     }
     ensure_worker();
     Ok(())

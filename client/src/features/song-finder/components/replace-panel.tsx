@@ -46,7 +46,7 @@ export const ReplacePanel = ({ job, onReplaced }: ReplacePanelProps) => {
   };
 
   const pick = (candidate: SongFinderCandidate) => {
-    if (job.filePath === null) {
+    if (job.filePath === null && job.replaces === null) {
       replaceWith(candidate);
     } else {
       setConfirming(candidate);

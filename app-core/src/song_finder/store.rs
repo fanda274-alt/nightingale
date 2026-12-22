@@ -7,7 +7,8 @@ use tracing::warn;
 
 use super::dedupe::normalize_key;
 use super::types::{
-    DownloadMode, JobOrigin, JobStatus, SongFinderCandidate, SongFinderJob, SongFinderStore,
+    DownloadMode, JobOrigin, JobStatus, ReplacedSong, SongFinderCandidate, SongFinderJob,
+    SongFinderStore,
 };
 
 fn is_running(status: JobStatus) -> bool {
@@ -43,6 +44,7 @@ fn new_job(
         force: false,
         created_at_ms: now_ms,
         music_video_missing: false,
+        replaces: None,
     }
 }
 
@@ -195,35 +197,64 @@ impl SongFinderStore {
         Ok(())
     }
 
-    /// Points the job at another candidate and returns the file it had
-    /// downloaded before, so the caller can delete it.
+    /// Points the job at another candidate. The song it added to the library
+    /// stays there until the new one is in; a download it could not add is
+    /// returned, so the caller can delete it.
     pub(crate) fn replace(
         &mut self,
         id: &str,
         candidate: SongFinderCandidate,
-    ) -> Result<Option<(String, Option<String>)>, String> {
+    ) -> Result<Option<String>, String> {
         let job = self.job_mut(id).ok_or("job_not_found")?;
-        if is_running(job.status) {
+        let removing_old = job.status == JobStatus::Done && job.replaces.is_some();
+        if is_running(job.status) || removing_old {
             return Err("job_running".into());
         }
-        let old = job
-            .file_path
-            .take()
-            .map(|path| (path, job.file_hash.take()));
-        let wrong_pick = job.chosen.as_ref().map(|chosen| chosen.id.clone());
-        job.chosen = Some(candidate);
+        let video_id = job.chosen.replace(candidate).map(|chosen| chosen.id);
+        let not_added = match (job.file_path.take(), job.file_hash.take()) {
+            (Some(path), Some(hash)) => {
+                job.replaces = Some(ReplacedSong {
+                    path,
+                    hash,
+                    video_id,
+                });
+                None
+            }
+            (path, _) => path,
+        };
         job.status = JobStatus::Pending;
         job.progress = None;
         job.error = None;
         job.force = true;
+        Ok(not_added)
+    }
+
+    /// Marks the job done with the song it added, and returns the song that
+    /// one replaces, for the caller to remove.
+    pub(crate) fn finish(
+        &mut self,
+        id: &str,
+        path: &Path,
+        hash: String,
+        video_id: &str,
+    ) -> Option<ReplacedSong> {
+        let replaced = self.job_mut(id).and_then(|job| {
+            job.status = JobStatus::Done;
+            job.progress = None;
+            job.error = None;
+            job.file_path = Some(path.to_string_lossy().into_owned());
+            job.file_hash = Some(hash);
+            job.replaces.clone()
+        });
         // The replaced video was the wrong song, so it no longer counts as
         // one the library already has.
-        if old.is_some()
-            && let Some(wrong_pick) = wrong_pick
-        {
-            self.downloaded_ids.retain(|id| *id != wrong_pick);
+        if let Some(wrong_pick) = replaced.as_ref().and_then(|old| old.video_id.as_ref()) {
+            self.downloaded_ids.retain(|id| id != wrong_pick);
         }
-        Ok(old)
+        if !self.downloaded_ids.iter().any(|id| id == video_id) {
+            self.downloaded_ids.push(video_id.to_string());
+        }
+        replaced
     }
 
     pub(crate) fn remove(&mut self, id: &str) -> Result<SongFinderJob, String> {
@@ -252,6 +283,8 @@ impl SongFinderStore {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::super::types::{DownloadMode, JobStatus, SongFinderCandidate, SongFinderStore};
 
     fn candidate(id: &str) -> SongFinderCandidate {
@@ -306,6 +339,38 @@ mod tests {
         // A pick whose job failed is free again.
         store.job_mut(&single).expect("job").status = JobStatus::Failed;
         assert_eq!(store.taken_ids(&batch, DownloadMode::Video), ["downloaded1"]);
+    }
+
+    #[test]
+    fn a_replaced_song_is_given_up_only_once_the_new_one_is_in() {
+        let mut store = SongFinderStore::default();
+        let id = store.add_single("좋은 날", DownloadMode::Video, candidate("wrongsong11"), 1);
+        let added = Path::new("/m/wrong.mp4");
+        assert_eq!(store.finish(&id, added, "old".into(), "wrongsong11"), None);
+
+        // The new download fails, another one cannot be added to the library.
+        assert_eq!(store.replace(&id, candidate("unavailable")), Ok(None));
+        store.job_mut(&id).expect("job").status = JobStatus::Failed;
+        assert_eq!(
+            store.downloaded_ids,
+            ["wrongsong11"],
+            "still in the library"
+        );
+        store.job_mut(&id).expect("job").file_path = Some("/m/not added.mp4".into());
+        assert_eq!(
+            store.replace(&id, candidate("rightsong11")),
+            Ok(Some("/m/not added.mp4".into()))
+        );
+
+        let old = store
+            .finish(&id, Path::new("/m/right.mp4"), "new".into(), "rightsong11")
+            .expect("the song to remove");
+        assert_eq!(
+            (old.path.as_str(), old.hash.as_str()),
+            ("/m/wrong.mp4", "old")
+        );
+        assert_eq!(store.downloaded_ids, ["rightsong11"]);
+        assert!(store.replace(&id, candidate("othersong11")).is_err());
     }
 
     #[cfg(unix)]
