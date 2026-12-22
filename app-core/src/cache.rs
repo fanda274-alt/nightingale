@@ -822,6 +822,18 @@ fn copy_path_entry(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Files of the data folder that are read from the default folder wherever the
+/// data is. Moved along, a paired phone and a printed QR code stopped working:
+/// the next start found no token and made a new one.
+const STAYS_IN_DEFAULT_FOLDER: [&str; 6] = [
+    "config.json",
+    crate::log_file::LOG_FILE,
+    crate::log_file::PREVIOUS_LOG_FILE,
+    "nightingale.lock",
+    "remote-control.json",
+    ".secret_seed",
+];
+
 fn migrate_data_entries_with<F>(
     old_root: &Path,
     new_root: &Path,
@@ -840,12 +852,7 @@ where
     {
         let entry = entry.map_err(|e| format!("failed reading data path entry: {e}"))?;
         let name = entry.file_name();
-        let entry_name = name.to_string_lossy();
-        if entry_name == "config.json"
-            || entry_name == crate::log_file::LOG_FILE
-            || entry_name == crate::log_file::PREVIOUS_LOG_FILE
-            || entry_name == "nightingale.lock"
-        {
+        if STAYS_IN_DEFAULT_FOLDER.iter().any(|stays| name == *stays) {
             continue;
         }
 
@@ -1046,6 +1053,25 @@ mod tests {
         assert!(old.join("nightingale.lock").exists());
         assert!(!new.join("nightingale.lock").exists());
         assert!(new.join("songs.db").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn moving_data_leaves_what_is_always_read_from_the_default_folder() {
+        let root = std::env::temp_dir().join(format!("ng-pairing-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, new) = (root.join("old"), root.join("new"));
+        std::fs::create_dir_all(&old).expect("dirs");
+        for name in ["remote-control.json", ".secret_seed"] {
+            std::fs::write(old.join(name), "kept").expect("write");
+        }
+
+        migrate_directory_contents(&old, &new).expect("migrate");
+
+        for name in ["remote-control.json", ".secret_seed"] {
+            assert!(old.join(name).exists(), "{name}");
+            assert!(!new.join(name).exists(), "{name}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

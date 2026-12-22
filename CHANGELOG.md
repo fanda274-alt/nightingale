@@ -96,6 +96,7 @@ below.
 - Find Songs also recognises a song you already have when only one of the two titles names a featured singer, and a second song of the same title is listed as “봄날” instead of “봄날 (2)”.
 - On Windows, cancelling a song now stops the analyzer at once. It used to work on for up to two minutes, so the next song and “Re-run Setup” had to wait, and a song whose lyrics were being timed again looked unanalyzed until then.
 - At every start the library is now written into its main file, `songs.db`. Before, small libraries lived only in the file next to it: a backup of `songs.db` alone was empty, and one damaged spot could lose every song.
+- Moving the data folder in setup no longer disconnects paired phones, and a printed QR code keeps working.
 
 ## [1.4.1] - 2026-11-09
 
