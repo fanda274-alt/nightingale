@@ -8,6 +8,10 @@ export const SEGMENT_LINGER = 0.5;
 export const GAP_THRESHOLD_SEC = 3.5;
 export const BUBBLE_COUNTDOWN_SEC = 3.0;
 
+// Lines starting closer together than this count as one stop: a jump to the
+// neighbour would land on the line it left.
+const MIN_LINE_JUMP_SEC = 0.5;
+
 /** Finds the displayed segment, using `hint` to skip already-passed entries. */
 export function findCurrentSegment(segments: Segment[], time: number, hint: number): number {
   const start = hint < segments.length && time >= segments[hint].start - LYRICS_LEAD ? hint : 0;
@@ -55,10 +59,20 @@ export function lineJumpTarget(
     return { index: -1, target: -1 };
   }
   const index = findCurrentSegment(segments, time, hint);
-  const upcoming = time < segments[index].start - LYRICS_LEAD;
-  const step = delta > 0 && upcoming ? 0 : delta;
-  const target = index + step;
-  return { index, target: target >= 0 && target < segments.length ? target : -1 };
+  if (delta > 0 && time < segments[index].start - LYRICS_LEAD) {
+    return { index, target: index };
+  }
+
+  const { start } = segments[index];
+  let target = index + delta;
+  while (
+    target >= 0 &&
+    target < segments.length &&
+    Math.abs(segments[target].start - start) < MIN_LINE_JUMP_SEC
+  ) {
+    target += delta;
+  }
+  return { index, target: target < segments.length ? target : -1 };
 }
 
 type SegmentVisibility = {

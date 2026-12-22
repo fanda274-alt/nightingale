@@ -46,6 +46,35 @@ void test('there is no next line after the last one or without lyrics', () => {
   assert.deepEqual(lineJumpTarget([], 3, 0, 1), { index: -1, target: -1 });
 });
 
+void test('jumps leave lines that start at the same moment', () => {
+  // Lines 1-4 as some stored transcripts have them: almost or exactly on one instant.
+  const piled = [
+    seg(156, 159.5),
+    seg(163.24, 163.32),
+    seg(163.32, 163.32),
+    seg(163.32, 163.32),
+    seg(163.32, 168.1),
+    seg(170.5, 173),
+  ];
+  // Each press lands on a line and plays 0.4 s of it before the next one.
+  const presses = (from: number, delta: 1 | -1): number[] => {
+    const seen: number[] = [];
+    let time = from;
+
+    for (;;) {
+      const { target } = lineJumpTarget(piled, time, 0, delta);
+      if (target < 0 || seen.length > 5) {
+        return seen;
+      }
+      seen.push(target);
+      time = piled[target].start + 0.4;
+    }
+  };
+
+  assert.deepEqual(presses(171, -1), [4, 0]);
+  assert.deepEqual(presses(157, 1), [1, 5]);
+});
+
 void test('a first line after a short intro shows with its countdown before it is sung', () => {
   const shortIntro = [seg(2, 5), seg(6, 9)];
   const early = segmentVisibility(shortIntro, 0, 0.5);
