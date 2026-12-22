@@ -169,9 +169,15 @@ TAG_WORDS = [
     "color coded", "eng", "sub", "subs", "자막", "뮤직비디오", "teaser", "티저", "visualizer",
     "performance", "clip", "음원", "공식",
 ]
-_BRACKETS = r"\[\(【「『<〈《"
-_CLOSERS = r"\]\)】」』>〉》"
+_BRACKETS = r"\[\({【「『<〈《"
+_CLOSERS = r"\]\)}】」』>〉》"
 BRACKET_RE = re.compile(rf"[{_BRACKETS}]([^{_BRACKETS}{_CLOSERS}]*)[{_CLOSERS}]")
+
+# 가사 채널이 제목 끝에 붙이는 말: '… / Lyrics / 가사', '… | K-pop', '…ㅣLyrics/가사' ('ㅣ'는 한글 모음).
+# 파일 이름에는 '/'를 쓸 수 없어 받은 영상의 제목은 '… Lyrics 가사'로 남아요.
+_TRAIL_WORD = r"(?:가사(?:\s*해석)?|(?:한글\s*)?자막|lyrics?|k-?pop)"
+_TRAIL_WORDS_RE = re.compile(
+    rf"(?:\s*[|/ㅣᅵ·]\s*{_TRAIL_WORD})+\s*$|\s+(?:lyrics\s+가사|가사\s+lyrics)\s*$", re.I)
 
 
 def strip_tags(title: str) -> str:
@@ -182,33 +188,55 @@ def strip_tags(title: str) -> str:
         return " " if any(_has_word(inner, w) for w in TAG_WORDS) else m.group(0)
 
     t = BRACKET_RE.sub(repl, title or "")
+    t = _TRAIL_WORDS_RE.sub("", t)
     t = re.sub(r"^\s*(?:m/?v|mv)\s*[:\-_|]?\s+", "", t, flags=re.I)
     t = re.sub(
         r"[\s\-_|/]*(?<![a-z0-9])(?:(?:official\s+)?(?:music\s+)?(?:m/?v|뮤직비디오)"
-        r"|official\s+(?:music\s+)?(?:video|audio)|music\s+video|lyric\s+video|lyrics?)\s*$",
+        r"|official\s+(?:music\s+)?(?:video|audio)|music\s+video|lyrics?\s+video|lyrics?)\s*$",
         "",
         t,
         flags=re.I,
     )
-    t = re.sub(r"\s{2,}", " ", t).strip(" -_|·/")
-    return t or (title or "").strip()
+    t = re.sub(r"\s{2,}", " ", t).strip(" -_|·/ㅣᅵ")
+    return _strip_repeated_title(t) or (title or "").strip()
 
 
+def _strip_repeated_title(text: str) -> str:
+    """'KISS ME (Feat. BIG Naughty) [KISS ME]' → 'KISS ME (Feat. BIG Naughty)'"""
+    m = re.match(r"^(.*\S)\s*\[([^\[\]]+)\]$", text)
+    if m:
+        name = re.split(r"[(\[]", re.split(r"\s[-–—]\s", m.group(1))[-1])[0]
+        if normalize(name) and normalize(name) == normalize(m.group(2)):
+            return m.group(1)
+    return text
+
+
+_QUOTED = r"'(.+)'|\"(.+)\"|‘(.+)’|“(.+)”"
+# 따옴표 뒤에는 괄호나 MV 표시만 올 수 있어요: "'Ditto' Official MV (side A)"
+_AFTER_QUOTE = r"(?:\s+(?:official|m/?v|music\s+video))*(?:\s*[(\[].*[)\]])?\s*$"
 QUOTED_TITLE_RE = re.compile(
-    r"^(.+?)(?:\s+(?:'(.+)'|\"(.+)\"|‘(.+)’|“(.+)”)|\s*(?:「(.+)」|『(.+)』))\s*$"
-)
+    rf"^(.+?)(?:\s+(?:{_QUOTED})|\s*(?:「(.+)」|『(.+)』)){_AFTER_QUOTE}", re.I)
+QUOTED_ONLY_RE = re.compile(rf"^(?:{_QUOTED}|「(.+)」|『(.+)』){_AFTER_QUOTE}", re.I)
+_SEPARATORS = (" - ", " – ", " — ", " _ ", " | ")
 
 
 def split_artist_title(clean: str) -> tuple[str, str] | None:
     quoted = QUOTED_TITLE_RE.match(clean)
     if quoted:
-        title = next(g for g in quoted.groups()[1:] if g is not None)
-        return quoted.group(1).strip(" -_|"), title.strip()
-    for sep in (" - ", " – ", " — ", " _ ", " | "):
+        artist = quoted.group(1).strip(" -_|")
+        if not any(sep in artist for sep in _SEPARATORS):
+            title = next(g for g in quoted.groups()[1:] if g is not None)
+            return artist, title.strip()
+    for sep in _SEPARATORS:
         if sep in clean:
-            artist, title = clean.split(sep, 1)
-            if artist.strip() and title.strip():
-                return artist.strip(), strip_tags(title).strip()
+            artist, title = (part.strip() for part in clean.split(sep, 1))
+            if artist and title:
+                title = strip_tags(title)
+                # "'소주 한 잔' (Soju Hanjan) - 임창정": 따옴표로 묶인 쪽이 제목
+                named = QUOTED_ONLY_RE.match(artist)
+                if named:
+                    return title, next(g for g in named.groups() if g is not None).strip()
+                return artist, title
     return None
 
 
@@ -1669,6 +1697,8 @@ def find_tj_video(title: str, artist: str, duration: float | None, tools: Tools,
                   search: Callable[[str, Tools, Callable[[str], None]], list[Candidate]] | None = None,
                   ) -> TjMatch | None:
     """TJ노래방 채널에서 곡을 찾습니다. '제목 가수'로 먼저, 없으면 제목만으로 한 번 더.
+    그래도 없으면 찾은 영상들을 제목과 가수를 바꿔서 봐요: '눈물샤워 - 배치기'처럼 제목이
+    앞에 온 영상에서 받은 곡은 이름이 뒤바뀌어 있어요. 이때는 두 이름이 다 같아야 합니다.
 
     못 찾았는데 그 사이 검색 하나가 연결 문제(끊김·시간 초과·유튜브의 일시 차단)로
     실패했다면 None 대신 그 오류를 올려요: None은 앱이 'TJ 영상 없음'으로 기억해
@@ -1683,10 +1713,16 @@ def find_tj_video(title: str, artist: str, duration: float | None, tools: Tools,
     queries = [f"{q_title} {artist}".strip()]
     if artist.strip():
         queries.append(q_title)
+    found: list[Candidate] = []
     for query in queries:
         cands = search(query, tools, log)
         match = pick_tj_match(cands, title, artist, duration)
         if match is not None:
+            return match
+        found += cands
+    if artist.strip():
+        match = pick_tj_match(found, artist, title, duration)
+        if match is not None and match.artist_sim == 1.0:
             return match
     passing = [e for e in failures if classify_error(str(e), "search_failed") in ("network", "rate_limited")]
     if passing:

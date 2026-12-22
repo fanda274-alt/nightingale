@@ -329,6 +329,16 @@ fn lrclib_results_with(
     lyrics_results_with(song, search, &mut NoOtherSource, retry_pause)
 }
 
+fn found_of(candidate: &LrclibCandidate) -> Found<'_> {
+    Found {
+        track: &candidate.track_name,
+        artist: &candidate.artist_name,
+        album: &candidate.album_name,
+        duration_secs: candidate.duration_secs,
+        has_synced: candidate.synced_lyrics.is_some(),
+    }
+}
+
 /// The results gathered so far over every search, scored against the song.
 struct Gathered {
     seen: HashSet<String>,
@@ -366,19 +376,34 @@ impl Gathered {
         if !self.seen.insert(key) {
             return;
         }
-        let found = Found {
-            track: &candidate.track_name,
-            artist: &candidate.artist_name,
-            album: &candidate.album_name,
-            duration_secs: candidate.duration_secs,
-            has_synced: candidate.synced_lyrics.is_some(),
-        };
+        let found = found_of(&candidate);
         match lyrics_search::score(query, &found) {
             Some(score) => {
                 let sure = lyrics_search::auto_pick_ok(query, &found);
                 self.scored.push((score, sure, candidate));
             }
             None => self.others.push(candidate),
+        }
+    }
+
+    /// With no match for the song as tagged, takes the results that name
+    /// both its title and its artist the other way round: an upload called
+    /// "title - singer" is downloaded with the two swapped.
+    fn try_swapped(&mut self, song: &Song) {
+        if !self.scored.is_empty() {
+            return;
+        }
+        let swapped = SongQuery::new(&song.artist, &song.title, &song.album, song.duration_secs);
+        for candidate in std::mem::take(&mut self.others) {
+            let found = found_of(&candidate);
+            let score = lyrics_search::score(&swapped, &found).filter(|_| {
+                lyrics_search::auto_pick_ok(&swapped, &found)
+                    && lyrics_search::artist_named(&swapped.artists, found.artist)
+            });
+            match score {
+                Some(score) => self.scored.push((score, true, candidate)),
+                None => self.others.push(candidate),
+            }
         }
     }
 
@@ -638,6 +663,7 @@ fn lyrics_results_with(
             );
         }
     }
+    gathered.try_swapped(song);
     results.failed = lrclib_failed && !other_answered;
 
     let Gathered {

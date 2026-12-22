@@ -427,6 +427,34 @@ const CASES: &[Case] = &[
         pick: Some(("LRCLIB", 22)),
         order: &[22, 21],
     },
+    // Downloaded from an upload named "title - singer": the names are swapped.
+    Case {
+        title: "배치기",
+        artist: "눈물샤워 (feat. 에일리)",
+        secs: 236.0,
+        lrclib: &[
+            (31, "눈물샤워 2", "배치기", "", 236.0, true),
+            (32, "눈물샤워 (Feat. 에일리)", "배치기", "", 235.0, true),
+        ],
+        netease: &[],
+        pick: Some(("LRCLIB", 32)),
+        order: &[32, 31],
+    },
+    // Swapped names count only when both are the same: another title, another
+    // singer, another length.
+    Case {
+        title: "배치기",
+        artist: "눈물샤워",
+        secs: 236.0,
+        lrclib: &[
+            (33, "눈물샤워 2", "배치기", "", 236.0, true),
+            (34, "눈물샤워", "배치기 밴드", "", 236.0, true),
+            (35, "눈물샤워", "배치기", "", 480.0, true),
+        ],
+        netease: &[],
+        pick: None,
+        order: &[],
+    },
 ];
 
 #[test]
