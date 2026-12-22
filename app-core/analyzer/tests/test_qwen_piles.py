@@ -357,6 +357,34 @@ class QwenTranscriptionTest(unittest.TestCase):
         self.assertEqual([len(s["words"]) for s in self.segments], [3, 3])
 
 
+class LoopTest(unittest.TestCase):
+    """Whisper stuck on one phrase until it runs out of tokens."""
+
+    def shorten(self, text, seconds, language="ko"):
+        return transcribe._without_loop({"text": text, "start": 10.0, "end": 10.0 + seconds}, language)["text"]
+
+    def test_a_looped_phrase_is_repeated_as_often_as_it_can_be_sung(self):
+        phrase = " 달려가자 저 바다 끝까지"
+        short = self.shorten(" 나는 여기에 서있어" + phrase * 58, 25.4)
+        times = short.count(phrase)
+        self.assertEqual(short, " 나는 여기에 서있어" + phrase * times)
+        self.assertTrue(4 <= times <= 9, times)
+
+    def test_a_loop_cut_off_in_its_phrase_and_one_without_spaces(self):
+        self.assertLess(len(self.shorten("너를 사랑해 " * 100 + "너를", 20)), 60 * 7)
+        self.assertLess(len(self.shorten("愛してる" * 100, 20, "ja")), 60 * 4)
+
+    def test_a_fast_rap_without_a_loop_is_unchanged(self):
+        rng = np.random.default_rng(1)
+        words = ["".join(rng.choice(list("가나다라마바사아자차카타파하"), 3)) for _ in range(120)]
+        for text in (" ".join(words), " ".join(words[:60] + ["예예예"] * 5 + words[60:])):
+            self.assertEqual(self.shorten(text, 20), text)
+
+    def test_a_repeated_chorus_at_a_singable_pace_is_unchanged(self):
+        for text, seconds in (("달려가자 저 바다 끝까지 " * 10, 25), ("라라라라 " * 30, 12)):
+            self.assertEqual(self.shorten(text, seconds), text)
+
+
 class SpreadTest(unittest.TestCase):
     def test_words_faster_than_anyone_sings_are_spread_too(self):
         # The clinic PC's pattern: 4 words in 0.08 s, then more on its end.

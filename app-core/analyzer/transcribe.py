@@ -4,13 +4,16 @@ import re
 
 import cjk
 import resources
-from align import align_segments_qwen, fit_words_to_vocals
+from align import (
+    EST_SECONDS_PER_UNIT, MIN_GAP_SECONDS_PER_UNIT, align_segments_qwen, fit_words_to_vocals,
+)
 from audio import (
     ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms, vocal_activity,
 )
 from gpu import gpu_model, hard_free_gpu
 from hallucination import is_hallucination, remove_hallucinated_words
 from language import detect_language_multiwindow
+from lrc_sync import sung_units
 from whisper_compat import (
     progress, align_with_fallback, get_align_backend, load_whisper_model, whisper_device_for,
 )
@@ -115,6 +118,7 @@ def _build_result_from_raw_segments(
         print(f"[nightingale:LOG] Seg {i}: [{seg.get('start',0):.1f}-{seg.get('end',0):.1f}] ({duration:.1f}s, {words}w, {wps:.1f}w/s) {seg.get('text','')[:80]}", flush=True)
 
     raw_segments = _filter_hallucinations(raw_segments, duration_secs)
+    raw_segments = [_without_loop(seg, language) for seg in raw_segments]
 
     progress(75, f"Language: {language}")
     if not raw_segments:
@@ -319,6 +323,50 @@ def _filter_hallucinations(raw_segments: list[dict], duration_secs: float) -> li
     print(f"[nightingale:LOG] Coverage: {covered:.1f}s / {duration_secs:.1f}s ({covered/duration_secs*100:.0f}%)", flush=True)
 
     return good_segments
+
+
+def _without_loop(segment: dict, language: str) -> dict:
+    """``segment`` with a phrase Whisper got stuck on repeated only as often as
+    it can be sung there.
+
+    A stuck decoder writes the same phrase until it runs out of tokens, about
+    230 words for half a minute. Only a segment with more syllables than anyone
+    can sing in its length, most of them one repeated phrase, is shortened.
+    """
+    seconds = segment.get("end", 0) - segment.get("start", 0)
+    # Japanese and Chinese are written without spaces between words.
+    parts = re.findall(r"\s*\S" if cjk.is_cjk(language) else r"\s*\S+", segment.get("text", ""))
+    units = [sung_units(part) for part in parts]
+    if sum(units) * MIN_GAP_SECONDS_PER_UNIT <= seconds:
+        return segment
+    first, length, times = _most_repeated(parts)
+    loop = sum(units[first:first + length * times])
+    if loop * 2 < sum(units):
+        return segment
+    room = seconds / EST_SECONDS_PER_UNIT - (sum(units) - loop)
+    kept = min(times, max(1, int(room * times / loop)))
+    print(
+        f"[nightingale:LOG] Whisper repeated a phrase {times} times in "
+        f"{segment['start']:.1f}-{segment['end']:.1f}s; keeping {kept}",
+        flush=True,
+    )
+    text = "".join(parts[:first + length * kept] + parts[first + length * times:])
+    return {**segment, "text": text}
+
+
+def _most_repeated(parts: list[str]) -> tuple[int, int, int]:
+    """The longest stretch of one phrase said again and again, as
+    ``(first part, parts in the phrase, times)``; zeros when nothing is."""
+    words = [_normalize(part) for part in parts]
+    best = (0, 0, 0)
+    for length in range(1, len(words) // 2 + 1):
+        same = 0
+        for i in range(length, len(words)):
+            same = same + 1 if words[i] == words[i - length] else 0
+            times = same // length + 1
+            if times > 1 and length * times > best[1] * best[2]:
+                best = (i + 1 - length * times, length, times)
+    return best
 
 
 def _align_and_build(raw_segments: list[dict], audio, language: str, device: str, pre_align_cleanup=None) -> dict:
