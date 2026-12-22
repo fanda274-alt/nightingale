@@ -74,6 +74,20 @@ class SelectProfileTest(unittest.TestCase):
         p = resources.select_profile("cpu", model_name="medium", machine=I3_8GB)
         self.assertEqual(p.whisper_model, "medium")
 
+    def test_cpu_batch_is_capped_where_memory_is_plentiful(self):
+        # i7-13700, 32 GB, no NVIDIA card, saved beam 16 / batch 16: Whisper's
+        # threads ran out of stack on Windows (0xC00000FD in ctranslate2.dll).
+        i7 = MachineInfo(total_gb=31.75, available_gb=16.6, physical_cores=16, logical_cores=24)
+        p = resources.select_profile(
+            "cpu", model_name="large-v3", beam_size=16, batch_size=16, machine=i7,
+        )
+        self.assertEqual((p.tier, p.whisper_model), ("full", "large-v3"))
+        self.assertEqual((p.beam_size, p.batch_size), (16, 4))
+        small = resources.select_profile("cpu", batch_size=3, machine=i7)
+        self.assertEqual(small.batch_size, 3)
+        cuda = resources.select_profile("cuda", batch_size=16, machine=i7)
+        self.assertEqual(cuda.batch_size, 16)
+
     def test_light_defaults_are_kept(self):
         p = resources.select_profile(
             "cpu", model_name="large-v3-turbo", beam_size=2, batch_size=1,
@@ -155,13 +169,13 @@ class SelectProfileTest(unittest.TestCase):
     def test_big_cpu_machine_keeps_requested_settings(self):
         big = MachineInfo(total_gb=31.8, available_gb=20.0, physical_cores=8, logical_cores=16)
         p = resources.select_profile(
-            "cpu", model_name="large-v3", beam_size=8, batch_size=8,
+            "cpu", model_name="large-v3", beam_size=8, batch_size=4,
             separator="karaoke", machine=big,
         )
         self.assertEqual(p.tier, "full")
         self.assertEqual(
             (p.whisper_model, p.beam_size, p.batch_size, p.separator, p.demucs_shifts),
-            ("large-v3", 8, 8, "karaoke", 1),
+            ("large-v3", 8, 4, "karaoke", 1),
         )
         self.assertIsNone(p.align_chunk_secs)
         self.assertIsNone(p.mdxc_overlap)
@@ -184,8 +198,8 @@ class SelectProfileTest(unittest.TestCase):
     def test_env_overrides(self):
         os.environ["NIGHTINGALE_RESOURCE_TIER"] = "full"
         os.environ["NIGHTINGALE_THREADS"] = "6"
-        p = resources.select_profile("cpu", model_name="large-v3", batch_size=8, machine=I3_8GB)
-        self.assertEqual((p.tier, p.threads, p.batch_size), ("full", 6, 8))
+        p = resources.select_profile("cpu", model_name="large-v3", batch_size=4, machine=I3_8GB)
+        self.assertEqual((p.tier, p.threads, p.batch_size), ("full", 6, 4))
 
     def test_memory_retry_beats_env_override_on_cpu(self):
         # Retrying an OOM with the overridden tier would repeat the same settings.

@@ -57,6 +57,12 @@ TURBO_WHISPER = "large-v3-turbo"
 # the ~3.1 GB load peak plus the analyzer process itself (~1 GB with torch,
 # whisperx and the VAD model) and some room for the app and Windows.
 LARGE_WHISPER_MIN_AVAILABLE_GB = 6.0
+# Most 30 s windows Whisper gets at once on the CPU. On CPUs with AVX2 but no
+# AVX-512 (most home PCs) MKL keeps about 95 KB per window on the thread's
+# stack: 1.5 MB at 16, close to the 1.9 MB a Windows Python thread has, and
+# batches of 16 there died with a stack overflow (0xC00000FD in
+# ctranslate2.dll). A larger batch is no faster on a CPU either.
+CPU_MAX_BATCH = 4
 
 # Measured peak RSS of the analyzer process on CPU while separating a song
 # (tools/measure_sep.py, low-tier settings).
@@ -343,7 +349,8 @@ def select_profile(
 ) -> ResourceProfile:
     """Resolve the settings to run with on this machine.
 
-    The ``full`` tier returns the requested settings unchanged.
+    The ``full`` tier returns the requested settings unchanged, except for a
+    batch above ``CPU_MAX_BATCH`` on the CPU.
     """
     machine = machine or detect_machine()
     tier = choose_tier(machine, device, memory_retry)
@@ -352,6 +359,9 @@ def select_profile(
     batch_size = max(1, int(batch_size or 1))
 
     if tier == "full":
+        if device == "cpu" and batch_size > CPU_MAX_BATCH:
+            log(f"batch {batch_size} -> {CPU_MAX_BATCH}: the most a CPU gets at once")
+            batch_size = CPU_MAX_BATCH
         return ResourceProfile(
             tier=tier, device=device, threads=threads,
             whisper_model=model_name, beam_size=beam_size, batch_size=batch_size,
