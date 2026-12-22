@@ -92,6 +92,7 @@ below.
 - When the analyzer crashes on a song, the failure log now says so in your language, with the exit code and its last output. “Analyze automatically” no longer tries that song again at every start; choose Analyze on the song to try it again.
 - The log of the previous run is kept as `nightingale.previous.log` next to `nightingale.log`, so a crash can still be looked into after a restart.
 - “Re-run Setup” can be left again: Escape or Cancel closes it when Nightingale is already set up, and it opens on Cancel, so a double press on a remote no longer starts a new setup.
+- Find Songs also recognises a song you already have when only one of the two titles names a featured singer, and a second song of the same title is listed as “봄날” instead of “봄날 (2)”.
 
 ## [1.4.1] - 2026-11-09
 
