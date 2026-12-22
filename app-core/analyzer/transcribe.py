@@ -4,7 +4,7 @@ import re
 
 import cjk
 import resources
-from align import spread_piled_words
+from align import align_segments_qwen, fit_words_to_vocals
 from audio import (
     ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms, vocal_activity,
 )
@@ -409,28 +409,15 @@ def _align_and_build_qwen(raw_segments: list[dict], audio, language: str, pre_al
     groups them into display segments.
     Returns ``None`` on any qwen failure so the caller falls back to wav2vec2.
     """
-    import qwen_align
-
     progress(80, f"Aligning word timestamps with Qwen (lang={language})...")
-    try:
-        result = qwen_align.qwen_align_with_cpu_fallback(
-            raw_segments, audio, language, pre_align_cleanup,
-        )
-    except qwen_align.QwenUnsupportedError as e:
-        print(f"[nightingale:LOG] Qwen aligner unsupported: {e}", flush=True)
-        return None
-    except Exception as e:
-        print(f"[nightingale:LOG] Qwen aligner failed: {e}", flush=True)
+    active = vocal_activity(audio)
+    aligned = align_segments_qwen(raw_segments, audio, language, pre_align_cleanup, active)
+    if aligned is None:
         return None
 
     all_words: list[dict] = []
-    for seg in result.get("segments", []):
-        seg_words: list[dict] = []
-        for w in seg.get("words", []):
-            word_text = w.get("word", "").strip()
-            if not word_text or w.get("start") is None or w.get("end") is None:
-                continue
-            seg_words.append({"word": word_text, "start": w["start"], "end": w["end"]})
+    for seg in aligned:
+        seg_words = [w for w in seg["words"] if w["word"].strip()]
         # Readings come from the original segment's own text, before the
         # timing-based regrouping below can merge or split source lines.
         if seg_words and cjk.is_supported_lang(language):
@@ -440,7 +427,7 @@ def _align_and_build_qwen(raw_segments: list[dict], audio, language: str, pre_al
     if not all_words:
         return None
 
-    spread_piled_words(all_words, vocal_activity(audio), len(audio) / ALIGNMENT_SAMPLE_RATE)
+    fit_words_to_vocals([{"start": all_words[0]["start"], "words": all_words}], audio, active)
     all_words = remove_hallucinated_words(all_words)
     segments = _build_segments(all_words, is_cjk=cjk.is_cjk(language))
     progress(90, f"Transcription complete: {len(segments)} segments, lang={language}")

@@ -86,7 +86,10 @@ below.
 - When the connection drops while a model this analysis needs is downloading, the song now says to connect to the internet once and analyze it again, instead of showing a raw download error.
 - Cancelling a song while it is still looking up its lyrics or TJ video no longer makes the next song restart the analyzer and run with its lightest settings, and pressing Analyze again right after the cancel now queues the song instead of doing nothing.
 - Analysis on PCs without an NVIDIA graphics card no longer crashes with large batch sizes. They are no faster there, so Nightingale uses a smaller one that suits the processor.
-- With Qwen lyric timing, whole lines no longer flash by unseen, mostly around a repeated chorus: those lines and the ones next to them are timed again with WhisperX. PCs with little memory now always use WhisperX, because Qwen needs more than they have. Songs already analyzed need “Realign” once.
+- With Qwen lyric timing, lines now come much closer to when they are sung. In one go over a whole song, Qwen put lines up to 45 seconds off and made others flash by unseen, mostly from a repeated chorus on. WhisperX now finds the lines first, and Qwen times them in parts of up to half a minute, which takes a little longer. PCs with little memory use WhisperX alone, because Qwen needs more than they have. Songs already analyzed need “Realign” once.
+- With Qwen lyric timing and lyrics that come with line times, lines no longer start up to a second early.
+- The last lines of a song are no longer left out when the analyzer times them after the end of the song.
+- For songs without lyrics and with Qwen lyric timing, a word no longer keeps colouring through a long pause.
 - “Previous line” and “next line” no longer get stuck on lyric lines that start at the same moment, with the buttons, the remote and the phone.
 - New Find Songs downloads get cleaner names: words such as “Lyrics / 가사”, “{가사}” or “| K-pop” are left out, and a video called “'title' - singer” no longer swaps the two. For a song saved with the two swapped, its lyrics and TJ karaoke video are now found as well.
 - With a remote or the arrow keys, Enter after an analysis ends now starts the song instead of slowing it down, and the highlight in Settings no longer jumps to another button, such as Restore defaults, when options appear or disappear.
@@ -99,13 +102,13 @@ below.
 - Moving the data folder in setup no longer disconnects paired phones, and a printed QR code keeps working.
 - A song keeps its key, tempo and swapped names when its music folder is moved or copied elsewhere and chosen again.
 - Two files with the same content keep their own titles; analyzing or refreshing one no longer renames the other.
-- - Picking another result for a downloaded song no longer deletes the song first. The old one stays, ready to sing, until the new video has been downloaded and added to the library; if the download fails or is cancelled, nothing is lost.
-- - Find Songs: with “Download the ★ result right away” on, the song is now also downloaded when you leave the page or switch the tab while the search is still running. Pressing “Retry” twice no longer shows an error.
-- - The desktop and playback windows always open at a usable size, completely on the screen. Closing Nightingale while it is minimized or in full screen no longer saves that size as the window size (a minimized one opened as a tiny strip from then on), and a size larger than the screen, also the first one on a screen set to 150 %, is made to fit.
-- - After using the seek bar or a volume slider in the player with the mouse, Escape, Enter and the arrow keys work again at once instead of staying with the slider.
-- - Turning the guide vocals off and on with G brings back the volume you had set instead of 30 %.
-- - Very fast lyric lines stay whole when they fit on the screen, instead of flashing by in halves too short to read.
-- - The phone page also searches for a single Hangul syllable, so songs with a one-syllable title can be found.
+- Picking another result for a downloaded song no longer deletes the song first. The old one stays, ready to sing, until the new video has been downloaded and added to the library; if the download fails or is cancelled, nothing is lost.
+- Find Songs: with “Download the ★ result right away” on, the song is now also downloaded when you leave the page or switch the tab while the search is still running. Pressing “Retry” twice no longer shows an error.
+- The desktop and playback windows always open at a usable size, completely on the screen. Closing Nightingale while it is minimized or in full screen no longer saves that size as the window size (a minimized one opened as a tiny strip from then on), and a size larger than the screen, also the first one on a screen set to 150 %, is made to fit.
+- After using the seek bar or a volume slider in the player with the mouse, Escape, Enter and the arrow keys work again at once instead of staying with the slider.
+- Turning the guide vocals off and on with G brings back the volume you had set instead of 30 %.
+- Very fast lyric lines stay whole when they fit on the screen, instead of flashing by in halves too short to read.
+- The phone page also searches for a single Hangul syllable, so songs with a one-syllable title can be found.
 
 ## [1.4.1] - 2026-11-09
 

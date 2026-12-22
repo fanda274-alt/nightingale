@@ -21,7 +21,7 @@ from _stubs import load, stubbed  # noqa: E402
 align = load("align", fakes={"gpu": {}, "language": {}, "whisper_compat": {}})
 
 import lrc_sync  # noqa: E402
-from audio import ALIGNMENT_SAMPLE_RATE as SR, VOICE_HOP_SECONDS as HOP  # noqa: E402
+from audio import ALIGNMENT_SAMPLE_RATE as SR, VOICE_HOP_SECONDS as HOP, vocal_activity  # noqa: E402
 
 SYLLABLES = "가나다라마바사아자차카타파하고노도로모보소오조초코토포호"
 
@@ -550,17 +550,42 @@ class OverlapTest(unittest.TestCase):
 
 
 class CleanupTest(unittest.TestCase):
-    def test_words_after_the_song_end_are_dropped(self):
+    def keep_inside(self, lines, duration, sung):
         segs = [
-            {"text": "a b", "start": 1.0, "end": 9.0, "words": [
-                {"word": "a", "start": 1.0, "end": 9.0}, {"word": "b", "start": 9.5, "end": 9.8},
-            ]},
-            {"text": "c", "start": 10.0, "end": 11.0, "words": [{"word": "c", "start": 10.0, "end": 11.0}]},
+            {"start": words[0][1], "end": words[-1][2],
+             "words": [{"word": w, "start": s, "end": e} for w, s, e in words]}
+            for words in lines
         ]
-        align._clamp_to_duration(segs, 8.0)
-        self.assertEqual(len(segs), 1)
-        self.assertEqual(segs[0]["words"], [{"word": "a", "start": 1.0, "end": 8.0}])
-        self.assertEqual(segs[0]["end"], 8.0)
+        align._keep_inside_song(segs, duration, vocal_activity(voice(duration, sung)))
+        words = [w for seg in segs for w in seg["words"]]
+        self.assertEqual([w["word"] for w in words], [w for line in lines for w, _, _ in line])
+        self.assertEqual([seg["start"] for seg in segs], [seg["words"][0]["start"] for seg in segs])
+        for word, later in zip(words, words[1:] + [{"start": duration}]):
+            self.assertGreater(word["end"], word["start"], word["word"])
+            self.assertLessEqual(word["end"], later["start"])
+        return words
+
+    def test_words_after_the_song_end_are_sung_before_it(self):
+        words = self.keep_inside(
+            [[("가", 1.0, 2.0), ("나비", 3.0, 3.5)], [("다시", 9.0, 9.5), ("안녕", 12.0, 13.0)]],
+            8.0, [(1.0, 2.0), (3.0, 3.5), (5.0, 7.0)],
+        )
+        self.assertEqual([w["start"] for w in words[:2]], [1.0, 3.0])
+        self.assertAlmostEqual(words[2]["start"], 5.0, delta=0.1)
+        self.assertAlmostEqual(words[3]["end"], 7.0, delta=0.1)
+
+    def test_a_last_word_moved_onto_the_end_shares_the_word_before(self):
+        # Trimming the pause before it left the last word on the last frame.
+        words = self.keep_inside(
+            [[("가", 1.0, 2.0), ("나비야", 5.0, 7.95)], [("안녕", 8.0, 8.0)]], 8.0, [(1.0, 2.0), (5.0, 8.0)],
+        )
+        self.assertEqual(words[0]["start"], 1.0)
+        self.assertAlmostEqual(words[1]["start"], 5.0, delta=0.1)
+        self.assertAlmostEqual(words[2]["end"], 8.0, delta=0.05)
+
+    def test_words_inside_the_song_only_end_with_it(self):
+        words = self.keep_inside([[("가", 1.0, 2.0), ("나", 7.9, 8.3)]], 8.0, [(1.0, 2.0), (7.8, 8.0)])
+        self.assertEqual([(w["start"], w["end"]) for w in words], [(1.0, 2.0), (7.9, 8.0)])
 
     def test_credit_and_section_lines_are_not_sung(self):
         for text in ("작사 : 김이박", "작곡: 누구", "Lyrics by Someone", "[Chorus]", "[Verse 2: RM]",
@@ -746,12 +771,13 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
                 for i, t in enumerate(clean_lines)
             ]
 
-        for lrc, timing in (("windows", "lrc_sync"), ("other_song", "ai"), ("none", "ai")):
+        # Without line times wav2vec2 looks for the lines first; here it finds none.
+        for lrc, timing, heard in (("windows", "lrc_sync", 0), ("other_song", "ai", 1), ("none", "ai", 1)):
             with self.subTest(lrc=lrc):
                 result, _, _, calls = self.run_align(
                     lrc_shift=0.0, lrc=lrc, backend="qwen", patches={"_align_lyrics_qwen": fake_qwen},
                 )
-                self.assertEqual(calls, [], "qwen result used")
+                self.assertEqual(len(calls), heard)
                 self.assertEqual(result["timing"], timing)
         self.assertEqual(seen, [True, False, False])
 
