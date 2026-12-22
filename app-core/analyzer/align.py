@@ -6,6 +6,7 @@ import itertools
 import json
 import math
 import re
+import statistics
 import unicodedata
 
 import cjk
@@ -1315,6 +1316,22 @@ def _split_long_segments(segments: list[dict], joiner: str = " ") -> list[dict]:
     return out
 
 
+def _run_qwen(raw_segments: list[dict], audio, language: str, pre_align_cleanup=None) -> list[dict] | None:
+    """What Qwen3-ForcedAligner hears in every segment, or ``None`` when it cannot run."""
+    import qwen_align
+
+    try:
+        return qwen_align.qwen_align_with_cpu_fallback(
+            raw_segments, audio, language, pre_align_cleanup,
+        )["segments"]
+    except qwen_align.QwenUnsupportedError as e:
+        print(f"[nightingale:LOG] Qwen aligner unsupported: {e}", flush=True)
+        return None
+    except Exception as e:
+        print(f"[nightingale:LOG] Qwen aligner failed: {e}", flush=True)
+        return None
+
+
 def align_segments_qwen(
     raw_segments: list[dict], audio, language: str, pre_align_cleanup=None, active=None,
 ) -> list[dict] | None:
@@ -1323,20 +1340,10 @@ def align_segments_qwen(
     Each segment's words stay inside it, piled ones spread over the time it has
     for them, so a segment that went wrong never moves the next one.
     """
-    import qwen_align
-
-    try:
-        result = qwen_align.qwen_align_with_cpu_fallback(
-            raw_segments, audio, language, pre_align_cleanup,
-        )
-    except qwen_align.QwenUnsupportedError as e:
-        print(f"[nightingale:LOG] Qwen aligner unsupported: {e}", flush=True)
-        return None
-    except Exception as e:
-        print(f"[nightingale:LOG] Qwen aligner failed: {e}", flush=True)
+    segments = _run_qwen(raw_segments, audio, language, pre_align_cleanup)
+    if segments is None:
         return None
     duration = len(audio) / ALIGNMENT_SAMPLE_RATE
-    segments = result["segments"]
     for raw, seg in zip(raw_segments, segments):
         spread_piled_words(seg["words"], active, raw["start"], min(raw["end"], duration))
     return segments
@@ -1391,14 +1398,17 @@ def _align_lyrics_qwen(
 # lines first, and Qwen times them in passages of at most this length.
 PASSAGE_SECONDS = 30.0
 PASSAGE_PAD_SECONDS = 0.3
+# Lines on each side of an interlude Qwen hears in one go to tell which side
+# each of them is sung on, if that is no longer than SIDE_SECONDS.
+SIDE_LINES = 3
+SIDE_SECONDS = 120.0
 
 
 def _sung_spans(segments: list[dict], gaps: list[tuple[float, float]]) -> dict[int, tuple[float, float]]:
     """Where every line wav2vec2 placed is sung, as ``{line: (start, end)}``.
 
     wav2vec2 can leave a part of a line on the other side of an interlude
-    (``gaps``). The line is sung on the side with at least two thirds of its
-    syllables. Without such a side it is the one with room for the whole line.
+    (``gaps``). The line is sung on the side with most of its syllables.
     """
     spans: dict[int, tuple[float, float]] = {}
     for line, segs in _by_line(segments).items():
@@ -1411,15 +1421,74 @@ def _sung_spans(segments: list[dict], gaps: list[tuple[float, float]]) -> dict[i
         for gap_start, gap_end in gaps:
             if end <= gap_start or start >= gap_end:
                 continue
-            share = sum(t < (gap_start + gap_end) / 2 for t in onsets) / len(onsets)
-            if 1 / 3 < share < 2 / 3 and (gap_start - start >= needed) != (end - gap_end >= needed):
-                share = float(gap_start - start >= needed)
-            if share >= 0.5:
+            if statistics.median(onsets) < (gap_start + gap_end) / 2:
                 end = min(end, max(gap_start, start + needed))
             else:
                 start = max(start, min(gap_end, end - needed))
         spans[line] = start, end
     return spans
+
+
+def _settle_sides(
+    spans: dict[int, tuple[float, float]], gaps: list[tuple[float, float]], clean_lines: list[str],
+    audio, language: str, pre_align_cleanup=None,
+) -> bool:
+    """Move the lines in ``spans`` to the side of an interlude (``gaps``) they are sung on.
+
+    wav2vec2 can put the last line before an interlude after it, or the first
+    one after it before. Qwen, hearing the lines on both sides in one go, rarely
+    does. ``False`` when Qwen cannot run.
+    """
+    placed = sorted(spans)
+    duration = len(audio) / ALIGNMENT_SAMPLE_RATE
+    around = []
+    windows = []
+    for start, end in gaps:
+        split = sum(spans[line][0] < (start + end) / 2 for line in placed)
+        if not 0 < split < len(placed):
+            continue
+        lines = placed[max(0, split - SIDE_LINES):split + SIDE_LINES]
+        window = {
+            "text": "\n".join(clean_lines[lines[0]:lines[-1] + 1]),
+            "start": max(0.0, spans[lines[0]][0] - PASSAGE_PAD_SECONDS),
+            "end": min(duration, spans[lines[-1]][1] + PASSAGE_PAD_SECONDS),
+        }
+        if window["end"] - window["start"] <= SIDE_SECONDS:
+            around.append((start, end, lines))
+            windows.append(window)
+    if not windows:
+        return True
+    heard = _run_qwen(windows, audio, language, pre_align_cleanup)
+    if heard is None:
+        return False
+    for (start, end, lines), result in zip(around, heard):
+        texts = clean_lines[lines[0]:lines[-1] + 1]
+        middle = (start + end) / 2
+        moved = 0
+        for index, segs in _by_line(
+            _map_qwen_units_to_lines({"segments": [result]}, texts, [[] for _ in texts], language)
+        ).items():
+            line = lines[0] + index
+            words = [w for seg in segs for w in seg["words"]]
+            # Qwen can leave a word of the line at the edge of the other side; of
+            # two words, the one further into the singing counts.
+            before = statistics.median(w["start"] for w in words) < middle
+            if line not in spans or before == (spans[line][0] < middle):
+                continue
+            side, limit = (min, start) if before else (max, end)
+            spans[line] = side(words[0]["start"], limit), side(words[-1]["end"], limit)
+            moved += 1
+        if not moved:
+            continue
+        print(f"[nightingale:LOG] Moved {moved} lines over the pause {start:.1f}-{end:.1f}s", flush=True)
+        # The singing next to the pause belongs to the lines that are now there.
+        last = max((line for line in lines if spans[line][0] < middle), default=None)
+        first = min((line for line in lines if spans[line][0] >= middle), default=None)
+        if last is not None:
+            spans[last] = min(spans[last][0], start), start
+        if first is not None:
+            spans[first] = end, max(spans[first][1], end)
+    return True
 
 
 def _passages(
@@ -1467,19 +1536,20 @@ def _align_passages_qwen(
     passage. ``None`` when wav2vec2 placed no line to cut the song at.
     """
     _settle_word_ends(segments, audio, active)
-    passages = _passages(
-        _sung_spans(segments, silent_gaps(audio)), len(clean_lines), len(audio) / ALIGNMENT_SAMPLE_RATE,
-    )
-    if not passages:
+    gaps = silent_gaps(audio)
+    spans = _sung_spans(segments, gaps)
+    if not spans:
         return None
-    aligned = align_segments_qwen(
+    settled = _settle_sides(spans, gaps, clean_lines, audio, language, pre_align_cleanup)
+    passages = _passages(spans, len(clean_lines), len(audio) / ALIGNMENT_SAMPLE_RATE)
+    aligned = settled and align_segments_qwen(
         [
             {"text": "\n".join(clean_lines[first:last]), "start": start, "end": end}
             for first, last, start, end in passages
         ],
         audio, language, pre_align_cleanup, active,
     )
-    if aligned is None:
+    if not aligned:
         print("[nightingale:LOG] Keeping the wav2vec2 timing", flush=True)
         return segments
     placed = _by_line(segments)

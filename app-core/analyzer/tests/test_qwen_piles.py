@@ -58,12 +58,14 @@ class QwenAlignerTest(unittest.TestCase):
         self.addCleanup(resources.set_active_profile, None)
         self.calls = []
         self.passages = []
+        self.given = []
 
     def run_align(self, qwen_times, *, lines=LINES, windows=None, machine=FULL, wav2vec2_error=None,
                   wav2vec2_times=PLACED, qwen_error=None, loses=(), audio=None):
         """``align_lyrics`` with the qwen backend. The fake aligners give every
         word its time from the list, whatever part of the song they are given;
-        ``loses`` are the passages the fake Qwen returns nothing for."""
+        ``loses`` are the passages the fake Qwen returns nothing for.
+        ``given`` keeps what each run of Qwen got, ``passages`` that of the last."""
         audio = vocals() if audio is None else audio
 
         def qwen_align(raw_segments, *args):
@@ -71,10 +73,13 @@ class QwenAlignerTest(unittest.TestCase):
             if qwen_error is not None:
                 raise qwen_error
             words = iter(timed_words(qwen_times, lines))
+            of_line = {line: [next(words) for _ in line.split()] for line in lines}
+            self.passages = []
+            self.given.append(self.passages)
             out = []
             for index, part in enumerate(raw_segments):
                 self.passages.append((part["text"].split("\n"), part["start"], part["end"]))
-                found = [next(words) for _ in part["text"].split()]
+                found = [dict(word) for line in part["text"].split("\n") for word in of_line[line]]
                 out.append({"text": part["text"], "words": [] if index in loses else found})
             return {"segments": out}
 
@@ -133,7 +138,8 @@ class QwenAlignerTest(unittest.TestCase):
 
     def test_qwen_times_passages_cut_at_the_widest_pauses(self):
         segments = self.run_long()
-        self.assertEqual(self.calls, ["wav2vec2", "qwen"])
+        # Qwen runs once more before that, to check the lines around the pauses.
+        self.assertEqual(self.calls, ["wav2vec2", "qwen", "qwen"])
         self.assertEqual([lines for lines, _, _ in self.passages],
                          [self.LONG[:2], self.LONG[2:6], self.LONG[6:]])
         for (_, start, end), (first, last) in zip(self.passages, [(2, 8), (22, 45), (64, 72)]):
@@ -171,12 +177,43 @@ class QwenAlignerTest(unittest.TestCase):
             with self.subTest(word=word):
                 heard = list(self.LONG_TIMES)
                 heard[word] = time
-                self.passages.clear()
                 self.run_long(wav2vec2_times=heard)
                 self.assertEqual([lines for lines, _, _ in self.passages],
                                  [self.LONG[:2], self.LONG[2:6], self.LONG[6:]])
                 self.assertAlmostEqual(self.passages[1][2], borders[0], delta=0.2)
                 self.assertAlmostEqual(self.passages[2][1], borders[1], delta=0.2)
+
+    def test_a_line_wav2vec2_puts_on_the_wrong_side_of_an_interlude_is_moved(self):
+        # Line 6 is the last one before the interlude (45-64 s), line 7 the first after it.
+        for line, times in ((5, [(64, 64.2), (64.2, 64.4)]), (6, [(44.4, 44.6), (44.6, 45)])):
+            with self.subTest(line=line):
+                heard = list(self.LONG_TIMES)
+                heard[2 * line:2 * line + 2] = times
+                if line == 5:
+                    heard[12] = (64.4, 65)
+                segments = self.run_long(wav2vec2_times=heard)
+                self.assertEqual([lines for lines, _, _ in self.passages],
+                                 [self.LONG[:2], self.LONG[2:6], self.LONG[6:]])
+                self.assertAlmostEqual(self.passages[1][2], 45.3, delta=0.2)
+                self.assertAlmostEqual(self.passages[2][1], 63.7, delta=0.2)
+                self.assertEqual([s["start"] for s in segments], self.LONG_STARTS)
+
+    def test_a_word_qwen_leaves_across_an_interlude_does_not_move_its_line(self):
+        for word, time in ((11, (64.1, 64.2)), (12, (44.9, 45))):
+            with self.subTest(word=word):
+                qwen = list(self.LONG_TIMES)
+                qwen[word] = time
+                self.run_long(qwen)
+                self.assertEqual([lines for lines, _, _ in self.passages],
+                                 [self.LONG[:2], self.LONG[2:6], self.LONG[6:]])
+
+    def test_a_very_long_interlude_does_not_keep_qwen_from_the_song(self):
+        times = self.LONG_TIMES[:12] + [(s + 300, e + 300) for s, e in self.LONG_TIMES[12:]]
+        audio = vocals(380, tuple((s + 300 * (s > 60), s + 3 + 300 * (s > 60)) for s in self.LONG_STARTS))
+        self.run_align(times, lines=self.LONG, wav2vec2_times=times, audio=audio)
+        self.assertEqual([lines for lines, _, _ in self.passages],
+                         [self.LONG[:2], self.LONG[2:6], self.LONG[6:]])
+        self.assertLess(max(end - start for window in self.given for _, start, end in window), 120)
 
     # Most of the second passage (lines 3-5, sung 22-31) sits on one instant.
     LONG_PILED = LONG_TIMES[:4] + [(22.4, 22.4)] * 6 + LONG_TIMES[10:]
