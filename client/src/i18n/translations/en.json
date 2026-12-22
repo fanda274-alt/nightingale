@@ -580,6 +580,7 @@
   "settings.autoTune": "Set by this PC’s power",
   "settings.autoTuneHint": "Nightingale checks the processor, memory and graphics card and picks the beam and batch size itself. Turn it off to pick them yourself.",
   "settings.autoTunePicked": "Right for this PC ({{hardware}}): beam size {{beam}}, batch size {{batch}}",
+  "settings.autoTunePickedBatch": "Right for this PC ({{hardware}}): batch size {{batch}}",
   "settings.autoTuneCpuThreads": "CPU with {{threads}} threads",
   "settings.autoTuneNoGpu": "no NVIDIA graphics card",
   "settings.batchSizeCpuLimit": "This PC has no NVIDIA graphics card, so it may use a smaller value than the one you pick: larger ones are no faster and can stop the analysis.",

@@ -12,15 +12,23 @@ import { Hint, SettingsButtonGroup } from './settings-controls';
 
 type AutoTuneFieldProps = {
   value: boolean;
+  /** Parakeet has no beam size. */
+  isParakeet: boolean;
   segment: number;
   getFocusClassName: (segment: number, slot?: number) => string;
   onChange: (autoTune: boolean) => void;
 };
 
 /** Leaves the beam and batch size to the app, and shows what suits this PC either way. */
-export function AutoTuneField({ value, segment, getFocusClassName, onChange }: AutoTuneFieldProps) {
+export function AutoTuneField({
+  value,
+  isParakeet,
+  segment,
+  getFocusClassName,
+  onChange,
+}: AutoTuneFieldProps) {
   useTranslation();
-  const { data: tuning } = useQuery({
+  const { data: tuning, isError } = useQuery({
     queryKey: ANALYSIS_TUNING,
     queryFn: analysisTuning,
     staleTime: Infinity,
@@ -38,13 +46,16 @@ export function AutoTuneField({ value, segment, getFocusClassName, onChange }: A
         getFocusClassName={getFocusClassName}
         onChange={onChange}
       />
-      {tuning !== undefined && (
+      {/* The line keeps its place while it loads, so nothing below moves away. */}
+      {!isError && (
         <Hint>
-          {t('settings.autoTunePicked', {
-            hardware: hardwareSummary(tuning),
-            beam: tuning.beam_size,
-            batch: tuning.batch_size,
-          })}
+          {tuning
+            ? t(isParakeet ? 'settings.autoTunePickedBatch' : 'settings.autoTunePicked', {
+                hardware: hardwareSummary(tuning),
+                beam: tuning.beam_size,
+                batch: tuning.batch_size,
+              })
+            : '\u00a0'}
         </Hint>
       )}
     </Field>

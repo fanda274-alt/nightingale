@@ -580,6 +580,7 @@
   "settings.autoTune": "Régler selon la puissance du PC",
   "settings.autoTuneHint": "Nightingale vérifie le processeur, la mémoire et la carte graphique, puis choisit lui-même la taille du faisceau et du lot. Désactivez pour les choisir vous-même.",
   "settings.autoTunePicked": "Adapté à ce PC ({{hardware}}) : faisceau {{beam}}, lot {{batch}}",
+  "settings.autoTunePickedBatch": "Adapté à ce PC ({{hardware}}) : lot {{batch}}",
   "settings.autoTuneCpuThreads": "processeur à {{threads}} threads",
   "settings.autoTuneNoGpu": "pas de carte graphique NVIDIA",
   "settings.batchSizeCpuLimit": "Sans carte graphique NVIDIA, ce PC peut utiliser une valeur plus petite que celle choisie : les plus grandes ne sont pas plus rapides et peuvent interrompre l’analyse.",

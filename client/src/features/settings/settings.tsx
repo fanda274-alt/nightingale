@@ -566,6 +566,7 @@ export const SettingsPage = () => {
 
               <AutoTuneField
                 value={autoTune}
+                isParakeet={isParakeet}
                 segment={analysisNav.autoTune}
                 getFocusClassName={getFocusClassName}
                 onChange={(auto_tune) => mutate({ auto_tune })}

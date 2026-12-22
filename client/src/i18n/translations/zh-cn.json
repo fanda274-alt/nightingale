@@ -580,6 +580,7 @@
   "settings.autoTune": "按电脑性能自动设置",
   "settings.autoTuneHint": "Nightingale 会检查处理器、内存和显卡，自动选择束大小和批大小。关闭后可自行选择。",
   "settings.autoTunePicked": "适合这台电脑（{{hardware}}）的值：束大小 {{beam}}，批大小 {{batch}}",
+  "settings.autoTunePickedBatch": "适合这台电脑（{{hardware}}）的值：批大小 {{batch}}",
   "settings.autoTuneCpuThreads": "{{threads}} 线程 CPU",
   "settings.autoTuneNoGpu": "无 NVIDIA 显卡",
   "settings.batchSizeCpuLimit": "这台电脑没有 NVIDIA 显卡，可能会使用比所选更小的值：更大的值不会更快，还可能导致分析中断。",
