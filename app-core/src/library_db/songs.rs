@@ -452,8 +452,12 @@ pub(crate) fn rekey_song(
 }
 
 fn copy_mutable_fields(target: &mut Song, source: &Song) {
-    target.title = source.title.clone();
-    target.artist = source.artist.clone();
+    // Otherwise the names were swapped after `source` was read: a key change
+    // or a media server's answer takes seconds.
+    if target.names_swapped == source.names_swapped {
+        target.title = source.title.clone();
+        target.artist = source.artist.clone();
+    }
     target.album = source.album.clone();
     target.genre = source.genre.clone();
     target.duration_secs = source.duration_secs;
@@ -504,6 +508,39 @@ pub(crate) fn update_song_fields(file_hash: &str, song: &Song) -> Result<(), Nig
             }
             Ok(())
         })
+    })
+}
+
+/// Swaps title and artist of every row with this hash that is not in the asked
+/// state yet, so asking twice (two presses on a remote) swaps once. `false`
+/// when the library has no such song.
+pub(crate) fn set_names_swapped(file_hash: &str, swapped: bool) -> Result<bool, NightingaleError> {
+    with_conn_mut(|conn| set_names_swapped_on(conn, file_hash, swapped))
+}
+
+fn set_names_swapped_on(
+    conn: &mut SqliteConnection,
+    file_hash: &str,
+    swapped: bool,
+) -> Result<bool, NightingaleError> {
+    conn.immediate_transaction::<_, NightingaleError, _>(|conn| {
+        let rows = songs::table
+            .filter(songs::file_hash.eq(file_hash))
+            .select((songs::id, songs::payload))
+            .load::<(i64, String)>(conn)?;
+        for (id, payload) in &rows {
+            let mut song: Song = serde_json::from_str(payload)?;
+            if song.set_names_swapped(swapped) {
+                diesel::update(songs::table.filter(songs::id.eq(id)))
+                    .set((
+                        songs::title.eq(&song.title),
+                        songs::artist.eq(&song.artist),
+                        songs::payload.eq(song_to_payload(&song)?),
+                    ))
+                    .execute(conn)?;
+            }
+        }
+        Ok(!rows.is_empty())
     })
 }
 
@@ -623,6 +660,66 @@ mod tests {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
+    }
+
+    fn swapped_song(path: &str) -> Song {
+        let mut song = legacy_song(path);
+        song.title = "배치기".into();
+        song.artist = "반갑습니다".into();
+        song
+    }
+
+    fn names(conn: &mut SqliteConnection) -> Vec<(String, String, bool)> {
+        songs::table
+            .order(songs::path)
+            .select((songs::title, songs::artist, songs::payload))
+            .load::<(String, String, String)>(conn)
+            .unwrap()
+            .into_iter()
+            .map(|(title, artist, payload)| {
+                let song: Song = serde_json::from_str(&payload).unwrap();
+                assert_eq!((&song.title, &song.artist), (&title, &artist));
+                (title, artist, song.names_swapped)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn swapping_the_names_twice_in_a_row_swaps_them_once() {
+        let (mut conn, path) = temp_library("swap-names");
+        let row = NewSongRow::from_song(&swapped_song("/m/a.mp3")).unwrap();
+        insert_song_row(&mut conn, &row).unwrap();
+        let fixed = [("반갑습니다".to_string(), "배치기".to_string(), true)];
+
+        assert!(set_names_swapped_on(&mut conn, "/m/a.mp3", true).unwrap());
+        assert_eq!(names(&mut conn), fixed);
+        assert!(set_names_swapped_on(&mut conn, "/m/a.mp3", true).unwrap());
+        assert_eq!(names(&mut conn), fixed);
+
+        assert!(set_names_swapped_on(&mut conn, "/m/a.mp3", false).unwrap());
+        assert_eq!(
+            names(&mut conn),
+            [("배치기".to_string(), "반갑습니다".to_string(), false)]
+        );
+        assert!(!set_names_swapped_on(&mut conn, "/m/gone.mp3", true).unwrap());
+        drop_library(conn, &path);
+    }
+
+    #[test]
+    fn a_key_change_that_was_running_does_not_undo_a_swap() {
+        let mut before = swapped_song("/m/a.mp3");
+        let mut now = before.clone();
+        now.set_names_swapped(true);
+
+        before.key_offset = 2;
+        copy_mutable_fields(&mut now, &before);
+
+        assert_eq!(
+            (now.title.as_str(), now.artist.as_str()),
+            ("반갑습니다", "배치기")
+        );
+        assert!(now.names_swapped);
+        assert_eq!(now.key_offset, 2);
     }
 
     #[test]

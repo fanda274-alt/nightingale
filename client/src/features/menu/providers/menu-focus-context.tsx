@@ -5,8 +5,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
   type RefObject,
   type ReactNode,
+  type SetStateAction,
 } from 'react';
 
 import type { Song } from '@/types/Song';
@@ -48,7 +50,7 @@ export type MenuFocusContextValue = {
   sidebarScrollRef: RefObject<HTMLElement | null>;
   sidebarScrollTopRef: RefObject<number>;
   selectedSong: Song | null;
-  setSelectedSong: (song: Song | null) => void;
+  setSelectedSong: Dispatch<SetStateAction<Song | null>>;
 };
 
 const MenuFocusContext = createContext<MenuFocusContextValue | null>(null);

@@ -927,6 +927,7 @@ fn import_song(
         return Err(invalid("media does not match the song hash"));
     }
     built.source_id = folder.source_id.clone();
+    keep_swapped_names(&mut built, song);
     if library_db::insert_song(&built)? {
         Ok(())
     } else if library_db::load_song_by_hash(&song.file_hash)?
@@ -940,6 +941,14 @@ fn import_song(
             "the library already has a song at this file's path".into(),
         ))
     }
+}
+
+/// A pack names its songs as they were shown on the PC it comes from. The media
+/// file only has its own tags, so a song whose title and artist were swapped
+/// there would arrive the wrong way round again.
+fn keep_swapped_names(built: &mut Song, song: &PackSong) {
+    let swapped = built.title == song.artist && built.artist == song.title;
+    built.set_names_swapped(swapped && built.title != built.artist);
 }
 
 fn extract_entry(
@@ -1040,7 +1049,38 @@ fn available_media_path(
 
 #[cfg(test)]
 mod tests {
-    use super::{avoid_reserved_name, sanitize_file_stem};
+    use super::{PackSong, avoid_reserved_name, keep_swapped_names, sanitize_file_stem};
+    use crate::song::Song;
+
+    #[test]
+    fn a_song_swapped_on_the_other_pc_arrives_swapped() {
+        let imported = |title: &str, artist: &str| -> Song {
+            let mut built: Song = serde_json::from_value(serde_json::json!({
+                "path": "/m/a.mp3", "file_hash": "a", "title": "배치기", "artist": "반갑습니다",
+                "album": "", "duration_secs": 1.0, "album_art_path": null, "is_analyzed": true,
+                "language": null, "is_video": false,
+            }))
+            .unwrap_or_else(|e| panic!("{e}"));
+            let song = PackSong {
+                file_hash: "a".into(),
+                title: title.into(),
+                artist: artist.into(),
+                media_name: "a.mp3".into(),
+                entries: Vec::new(),
+            };
+            keep_swapped_names(&mut built, &song);
+            built
+        };
+
+        let swapped = imported("반갑습니다", "배치기");
+        assert_eq!(
+            (swapped.title.as_str(), swapped.artist.as_str()),
+            ("반갑습니다", "배치기")
+        );
+        assert!(swapped.names_swapped);
+        assert!(!imported("배치기", "반갑습니다").names_swapped);
+        assert!(!imported("반갑습니다", "다른 가수").names_swapped);
+    }
 
     #[test]
     fn reserved_device_names_get_a_mark_after_the_device_part() {

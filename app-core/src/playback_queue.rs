@@ -119,6 +119,28 @@ impl PlaybackQueue {
         Ok(Some(entries.iter().cloned().collect()))
     }
 
+    /// Shows a song whose title and artist were swapped under its new names.
+    /// `None` when that changes nothing in the queue.
+    pub fn set_names_swapped(
+        &self,
+        file_hash: &str,
+        swapped: bool,
+    ) -> Result<Option<Vec<PlaybackQueueEntry>>, String> {
+        let mut entries = self
+            .entries
+            .lock()
+            .map_err(|_| "playback queue lock poisoned".to_string())?;
+
+        let mut changed = false;
+        for entry in entries.iter_mut() {
+            if entry.song.file_hash == file_hash {
+                changed |= entry.song.set_names_swapped(swapped);
+            }
+        }
+
+        Ok(changed.then(|| entries.iter().cloned().collect()))
+    }
+
     pub fn clear(&self) -> Result<Vec<PlaybackQueueEntry>, String> {
         let mut entries = self
             .entries
@@ -154,6 +176,27 @@ mod tests {
             tempo: 1.0,
             key_offset: 0,
         }
+    }
+
+    #[test]
+    fn a_waiting_song_shows_its_swapped_names() {
+        let queue = PlaybackQueue::default();
+        if let Ok(mut entries) = queue.entries.lock() {
+            entries.extend([entry("0"), entry("1")]);
+        }
+
+        let changed = queue.set_names_swapped("1", true).expect("lock");
+        let titles = changed.map(|entries| {
+            entries
+                .into_iter()
+                .map(|entry| (entry.song.title, entry.song.artist))
+                .collect::<Vec<_>>()
+        });
+        let pair = |title: &str, artist: &str| (title.to_string(), artist.to_string());
+        assert_eq!(titles, Some(vec![pair("a", "b"), pair("b", "a")]));
+
+        let again = queue.set_names_swapped("1", true).expect("lock");
+        assert!(again.is_none(), "nothing left to change");
     }
 
     #[test]

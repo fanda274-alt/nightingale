@@ -1286,9 +1286,11 @@ fn refresh_metadata_one(file_hash: &str, cache: &CacheDir) -> Result<bool, Strin
         return Ok(false);
     }
     let source = source_for_song(&song).map_err(|e| e.to_string())?;
+    let swapped = std::mem::take(&mut song.names_swapped);
     source
         .refresh_metadata(&mut song, cache)
         .map_err(|e| e.to_string())?;
+    song.set_names_swapped(swapped);
     library_db::update_song_fields(file_hash, &song).map_err(|e| e.to_string())?;
     Ok(true)
 }
@@ -1300,6 +1302,15 @@ pub fn refresh_metadata(target: SongTarget) -> Result<usize, String> {
         library_db::iter_file_hashes_filtered_refreshable,
         |hash| refresh_metadata_one(hash, &cache),
     )
+}
+
+/// Shows the song with title and artist swapped, or as its source names them.
+pub fn set_names_swapped(file_hash: &str, swapped: bool) -> Result<(), String> {
+    match library_db::set_names_swapped(file_hash, swapped) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("Song not found".into()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn reanalyze(file_hash: &str, full: bool) {

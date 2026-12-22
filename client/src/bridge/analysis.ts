@@ -50,6 +50,11 @@ export const refreshMetadata = async (target: SongTarget): Promise<number> => {
   return await invoke<number>('refresh_metadata', { target });
 };
 
+/** Shows the song with title and artist swapped, or as its source names them. */
+export const setNamesSwapped = async (fileHash: string, swapped: boolean): Promise<void> => {
+  return await invoke<void>('set_names_swapped', { fileHash, swapped });
+};
+
 export const shiftTempo = async (fileHash: string, tempo: number): Promise<void> => {
   return await invoke<void>('shift_tempo', { fileHash, tempo });
 };

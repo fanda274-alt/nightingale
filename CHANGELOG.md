@@ -31,6 +31,7 @@ below.
 - Settings has a new Log tab that shows the application log live, so you can watch what Nightingale is doing while a song is analyzed or an error happens. Self-hosted servers now also write `nightingale.log` to their data folder instead of logging to the container output only.
 - Move songs to another computer in one file. Pick songs in the library and export them as a single song pack, then import it on the other computer: songs arrive already analyzed, with their lyrics, separated vocals, and videos, and are ready to sing without analyzing again. Songs the other computer already has are skipped, songs it has but never analyzed get the analysis from the pack, and a brand-new install can import straight from its empty library.
 - Settings › Analysis can now pick the beam and batch size for you. Nightingale checks the processor, memory and graphics card and shows what suits this PC; turn it off to choose them yourself. New installs start with it on, and values you already chose stay as they are until you turn it on.
+- A song whose title and artist show the wrong way round can be put right with “Swap title and artist” in its details. The names stay that way after a metadata refresh, when the file is moved, and when the song goes to another PC in a song pack.
 
 ### Improvements
 

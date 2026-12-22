@@ -162,11 +162,13 @@ fn read_media_file(
 
 /// A renamed or moved file is pruned at its old path and found again at the
 /// new one. Its analysis follows by content hash, but the key and tempo the
-/// singer set for it lived only on the old row and were reset.
+/// singer set for it lived only on the old row and were reset, and so did
+/// swapped names.
 fn keep_song_settings(song: &mut Song, previous: &Song) {
     song.override_key = previous.override_key.clone();
     song.key_offset = previous.key_offset;
     song.tempo = previous.tempo;
+    song.set_names_swapped(previous.names_swapped);
 }
 
 /// A folder source whose root is gone (USB drive unplugged, not yet mounted
@@ -459,6 +461,30 @@ mod tests {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         assert_eq!(pruned, expected);
+    }
+
+    #[test]
+    fn a_moved_file_keeps_its_swapped_names() {
+        let read: Song = serde_json::from_value(serde_json::json!({
+            "path": "/m/a.mp3", "file_hash": "a", "title": "배치기", "artist": "반갑습니다",
+            "album": "", "duration_secs": 1.0, "album_art_path": null, "is_analyzed": false,
+            "language": null, "is_video": false,
+        }))
+        .unwrap_or_else(|e| panic!("{e}"));
+        let mut previous = read.clone();
+        previous.set_names_swapped(true);
+
+        let mut moved = read.clone();
+        keep_song_settings(&mut moved, &previous);
+        assert_eq!(
+            (moved.title.as_str(), moved.artist.as_str()),
+            ("반갑습니다", "배치기")
+        );
+        assert!(moved.names_swapped);
+
+        let mut untouched = read.clone();
+        keep_song_settings(&mut untouched, &read);
+        assert_eq!(untouched.title, "배치기");
     }
 
     #[test]

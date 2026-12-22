@@ -1005,6 +1005,25 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
                     .map_err(ApiError::internal)?;
             Ok(Value::from(count))
         }
+        "set_names_swapped" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                file_hash: String,
+                swapped: bool,
+            }
+            let args: Args = deserialize(payload)?;
+            app_core::set_names_swapped(&args.file_hash, args.swapped)
+                .map_err(ApiError::internal)?;
+            let queue = state
+                .playback_queue
+                .set_names_swapped(&args.file_hash, args.swapped)
+                .map_err(ApiError::internal)?;
+            if let Some(entries) = queue {
+                events.emit("playback-queue-changed", &entries);
+            }
+            Ok(Value::Null)
+        }
         "shift_key" => shift_key_cmd(events, payload),
         "shift_tempo" => shift_tempo_cmd(events, payload),
 

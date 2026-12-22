@@ -384,6 +384,7 @@ impl JellyfinSource {
                 cover_tag,
             },
             no_stems: false,
+            names_swapped: false,
         })
     }
 

@@ -1,5 +1,6 @@
 import {
   AlignLeftIcon,
+  ArrowLeftRightIcon,
   AudioLinesIcon,
   FilmIcon,
   ImageIcon,
@@ -56,6 +57,7 @@ type BuildActionGroupsParams = {
   analysis: AnalysisHandlers;
   onEditLyrics: () => void;
   onChangeLanguage: () => void;
+  onSwapNames: () => Promise<void>;
   /** Resolves once the export is over, so a second press meanwhile is ignored. */
   onExport: () => Promise<void>;
   onViewLyrics: () => void;
@@ -93,6 +95,46 @@ function realignWithTjItems({
   ];
 }
 
+/** What an untagged file or a server without an artist is stored with. */
+const NO_ARTIST: ReadonlySet<string> = new Set(['', 'Unknown Artist']);
+
+function nameItems({
+  song,
+  supportsAnalysisActions,
+  analysis,
+  onSwapNames,
+  run,
+}: Pick<
+  BuildActionGroupsParams,
+  'song' | 'supportsAnalysisActions' | 'analysis' | 'onSwapNames' | 'run'
+>): ActionItemProps[] {
+  const items: ActionItemProps[] = [];
+
+  if (supportsAnalysisActions && !song.usdx) {
+    items.push({
+      icon: ImageIcon,
+      title: 'library.songDetails.songActions.refreshMetadata',
+      description: 'library.songDetails.songActions.reloadTitleArtistAlbumDurationDescription',
+      onClick: run(
+        t('library.songActions.metadataRefreshed', { title: song.title }),
+        () => analysis.refreshMetadata(song.file_hash),
+        t('library.songActions.nothingToRefresh', { title: song.title }),
+      ),
+    });
+  }
+
+  if (!NO_ARTIST.has(song.artist)) {
+    items.push({
+      icon: ArrowLeftRightIcon,
+      title: 'library.songDetails.songActions.swapNames',
+      description: 'library.songDetails.songActions.swapNamesDescription',
+      onClick: onSwapNames,
+    });
+  }
+
+  return items;
+}
+
 export function buildActionGroups({
   song,
   status,
@@ -102,6 +144,7 @@ export function buildActionGroups({
   analysis,
   onEditLyrics,
   onChangeLanguage,
+  onSwapNames,
   onExport,
   onViewLyrics,
   confirmReset,
@@ -236,22 +279,11 @@ export function buildActionGroups({
         },
       ]);
     }
+  }
 
-    if (!song.usdx) {
-      groups.push([
-        {
-          icon: ImageIcon,
-          title: 'library.songDetails.songActions.refreshMetadata',
-          description: 'library.songDetails.songActions.reloadTitleArtistAlbumDurationDescription',
-          onClick: run(
-            t('library.songActions.metadataRefreshed', { title: song.title }),
-            () => analysis.refreshMetadata(song.file_hash),
-            t('library.songActions.nothingToRefresh', { title: song.title }),
-          ),
-        },
-      ]);
-    }
+  groups.push(nameItems({ song, supportsAnalysisActions, analysis, onSwapNames, run }));
 
+  if (supportsAnalysisActions) {
     groups.push([
       {
         icon: Trash2Icon,
@@ -279,5 +311,5 @@ export function buildActionGroups({
     ]);
   }
 
-  return groups;
+  return groups.filter((group) => group.length > 0);
 }

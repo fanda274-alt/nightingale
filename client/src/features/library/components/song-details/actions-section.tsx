@@ -5,12 +5,14 @@ import { toast } from 'sonner';
 import { exportSongNge } from '@/bridge/playback';
 import { useAnalysis } from '@/features/library/hooks/use-analysis';
 import { useDialog } from '@/features/menu/hooks/use-dialog';
+import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
 import { useProfiles } from '@/features/profiles/queries/use-profiles';
 import { t } from '@/i18n';
 import { Separator } from '@/shared/components/ui/separator';
 import { useConfig } from '@/shared/config/use-config';
 import type { Song } from '@/types/Song';
 
+import { songKey } from '../song/song-key';
 import type { SongStatusInfo } from '../song/song-status';
 import { ActionItem } from './action-item';
 import { buildActionGroups } from './song-actions';
@@ -42,6 +44,7 @@ export const ActionsSection = ({
   supportsAnalysisActions,
 }: ActionsSectionProps) => {
   const { setMode } = useDialog();
+  const { setSelectedSong } = useMenuFocus();
   const analysis = useAnalysis();
   const { data: profiles } = useProfiles();
   const { data: config } = useConfig();
@@ -66,6 +69,22 @@ export const ActionsSection = ({
     }
   };
 
+  const onSwapNames = async (): Promise<void> => {
+    const { title: artist, artist: title } = song;
+    const swapped = !song.names_swapped;
+    if ((await analysis.setNamesSwapped(song.file_hash, swapped)) !== true) {
+      return;
+    }
+    // Under its new names the song can be outside the loaded or filtered list,
+    // which then no longer updates the panel.
+    setSelectedSong((selected) =>
+      selected && songKey(selected) === songKey(song)
+        ? { ...song, title, artist, names_swapped: swapped }
+        : selected,
+    );
+    toast.success(t('library.songActions.namesSwapped', { title, artist }));
+  };
+
   const groups = buildActionGroups({
     song,
     status,
@@ -75,6 +94,7 @@ export const ActionsSection = ({
     analysis,
     onEditLyrics: () => setMode({ mode: 'edit-lyrics', song }),
     onChangeLanguage: () => setMode({ mode: 'language', song }),
+    onSwapNames,
     onExport,
     onViewLyrics: () => setMode({ mode: 'view-lyrics', song }),
     confirmReset: (kind, action) => () =>

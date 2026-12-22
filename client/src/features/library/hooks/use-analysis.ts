@@ -11,6 +11,7 @@ import {
   reanalyzeFull,
   reanalyzeTranscript,
   refreshMetadata,
+  setNamesSwapped,
   songsByFilter,
   songsByHashes,
 } from '@/bridge/analysis';
@@ -168,6 +169,12 @@ export const useAnalysis = () => {
       ),
       refreshMetadata: (fileHash: string) =>
         run(async () => (await refreshMetadata(one(fileHash))) > 0, invalidateSongs),
+      /** Resolves to `true` once swapped, `undefined` after an error it has shown. */
+      setNamesSwapped: (fileHash: string, swapped: boolean) =>
+        run(async () => {
+          await setNamesSwapped(fileHash, swapped);
+          return true;
+        }, invalidateSongs),
       refreshMetadataAll: wrapBulk(
         BulkActionKind.Immediate,
         'library.analysis.actions.metadataRefreshed',

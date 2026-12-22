@@ -131,6 +131,10 @@ pub struct Song {
     /// hidden. Defaults to `false` for stem-separated songs.
     #[serde(default)]
     pub no_stems: bool,
+    /// Title and artist are swapped against what the file or server says, at
+    /// the user's request.
+    #[serde(default)]
+    pub names_swapped: bool,
 }
 
 fn default_tempo() -> f64 {
@@ -235,6 +239,16 @@ fn read_file_derived_fields(path: &Path, is_video: bool, cache: &CacheDir) -> Fi
 }
 
 impl Song {
+    /// Puts title and artist in the asked state; `false` when they already are.
+    pub(crate) fn set_names_swapped(&mut self, swapped: bool) -> bool {
+        if self.names_swapped == swapped {
+            return false;
+        }
+        std::mem::swap(&mut self.title, &mut self.artist);
+        self.names_swapped = swapped;
+        true
+    }
+
     /// Re-reads title/artist/album/duration/album art straight from
     /// `self.path`, overwriting the current values in place. Everything
     /// analysis-derived (key, tempo,
@@ -335,6 +349,7 @@ pub(crate) fn build_song(
         usdx: None,
         origin: SongOrigin::LocalFile,
         no_stems,
+        names_swapped: false,
     })
 }
 
@@ -449,6 +464,7 @@ pub(crate) fn build_nge_song(path: &Path, cache: &CacheDir) -> Result<Song, Nigh
         usdx: None,
         origin: SongOrigin::LocalFile,
         no_stems: meta.no_stems,
+        names_swapped: false,
     })
 }
 

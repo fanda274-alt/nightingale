@@ -29,4 +29,9 @@ export type Song = {
    * hidden. Defaults to `false` for stem-separated songs.
    */
   no_stems: boolean;
+  /**
+   * Title and artist are swapped against what the file or server says, at
+   * the user's request.
+   */
+  names_swapped: boolean;
 };
