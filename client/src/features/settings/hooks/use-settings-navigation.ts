@@ -16,6 +16,7 @@ import {
   VOCAL_THRESHOLD_MIN,
   VOCAL_THRESHOLD_STEP,
   getAnalysisNav,
+  getSettingsStopNames,
   getSettingsStops,
   type SettingsTab,
 } from '@/features/settings/components/constants';
@@ -101,6 +102,10 @@ export function useSettingsNavigation({
     () => getSettingsStops(tab, { isParakeet, autoTune }, hasMultiChannelInput),
     [autoTune, hasMultiChannelInput, isParakeet, tab],
   );
+  const stopNames = useMemo(
+    () => getSettingsStopNames(tab, { isParakeet, autoTune }),
+    [autoTune, isParakeet, tab],
+  );
   const itemCount = useMemo(() => stops.reduce((sum, size) => sum + size, 0), [stops]);
   const footerSegment = stops.length - 1;
 
@@ -108,6 +113,7 @@ export function useSettingsNavigation({
     open: enabled,
     itemCount,
     stops,
+    stopNames,
     onBack,
     containerRef,
     onConfirm: (flatIndex) => {

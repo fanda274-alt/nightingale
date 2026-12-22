@@ -43,9 +43,17 @@ export function getNavigationRows(focusables: HTMLElement[]): NavigationRow[] {
   return rows.length > 0 ? rows : [{ size: 1, horizontal: false }];
 }
 
-export function sameRows(a: readonly NavigationRow[], b: readonly NavigationRow[]): boolean {
-  return (
-    a.length === b.length &&
-    a.every((row, index) => row.size === b[index].size && row.horizontal === b[index].horizontal)
-  );
+/** The row and the place in it of the panel's `index`th control. */
+export function navigationPosition(
+  rows: readonly NavigationRow[],
+  index: number,
+): { segment: number; slot: number } | null {
+  let slot = index;
+  for (const [segment, row] of rows.entries()) {
+    if (slot >= 0 && slot < row.size) {
+      return { segment, slot };
+    }
+    slot -= row.size;
+  }
+  return null;
 }

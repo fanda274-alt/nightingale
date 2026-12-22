@@ -269,3 +269,14 @@ export function getSettingsStops(
 
   return [tabs, ...shownAnalysisControls(analysisView).map(({ stops }) => stops), 2];
 }
+
+/** A name for every row of {@link getSettingsStops}. */
+export function getSettingsStopNames(tab: SettingsTab, analysisView: AnalysisView): string[] {
+  const rows =
+    tab === 'analysis'
+      ? shownAnalysisControls(analysisView).map(({ control }) => control)
+      : getSettingsStops(tab, analysisView, false)
+          .slice(1, -1)
+          .map((_, row) => `${tab}.${row}`);
+  return ['tabs', ...rows, 'footer'];
+}

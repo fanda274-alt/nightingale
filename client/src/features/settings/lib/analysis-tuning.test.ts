@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import {
   NUMBER_PICKER_SIZE,
   getAnalysisNav,
+  getSettingsStopNames,
   getSettingsStops,
 } from '@/features/settings/components/constants';
 import type { AnalysisTuning } from '@/types/AnalysisTuning';
@@ -56,6 +57,9 @@ void test('every analysis control has its own stops, whatever is shown', () => {
         shown.toSorted((a, b) => a - b),
         Array.from({ length: stops.length - 2 }, (_, index) => index + 1),
       );
+      const names = getSettingsStopNames('analysis', view);
+      assert.equal(names.length, stops.length);
+      assert.equal(names[nav.vocalThreshold], 'vocalThreshold');
       assert.equal(stops[nav.autoTune], 2);
       assert.equal(nav.whisperModel === -1, isParakeet);
       assert.equal(nav.beamSize === -1, isParakeet || autoTune);

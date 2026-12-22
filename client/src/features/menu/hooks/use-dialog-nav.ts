@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import type { NavAction } from '@/app/providers/nav-input-context';
 import { useLatestRef } from '@/shared/hooks/use-latest-ref';
 
+import { followStop } from './follow-stop';
 import { dispatchMenuKeyFromNav, isInsideMenuOrListbox } from './menu-nav/dom';
 import { useNavInput } from './use-nav-input';
 
@@ -13,7 +14,8 @@ import { useNavInput } from './use-nav-input';
 export const DIALOG_FOCUSABLE_SELECTOR = [
   'button:not([disabled])',
   'input:not([disabled])',
-  'select:not([disabled])',
+  // Radix mounts a hidden native select beside its trigger for a moment.
+  'select:not([disabled]):not([aria-hidden="true"])',
   'textarea:not([disabled])',
   'a[href]',
   '[role="combobox"]:not([disabled])',
@@ -88,6 +90,12 @@ export type UseDialogNavOptions = {
    * under `containerRef` in DOM order.
    */
   stops?: number[];
+  /**
+   * Names of the `stops`, for a surface whose rows come and go while it is
+   * open: the ring then stays on its row instead of on its number. Keep the
+   * array stable between renders.
+   */
+  stopNames?: readonly string[];
   onBack: () => void;
   /** If set, called on confirm instead of clicking the focused element. */
   onConfirm?: (flatIndex: number) => void;
@@ -126,6 +134,28 @@ function useOpenTransition(
   }
 
   return justOpened;
+}
+
+function useStopNames(
+  stopNames: readonly string[] | undefined,
+  segmentIndex: number,
+  { setSegment, setSlot }: OpenTransitionSetters,
+): void {
+  const [knownNames, setKnownNames] = useState(stopNames);
+
+  if (stopNames === knownNames) {
+    return;
+  }
+  setKnownNames(stopNames);
+  if (!stopNames || !knownNames) {
+    return;
+  }
+  const row = Math.min(segmentIndex, knownNames.length - 1);
+  const next = followStop(knownNames, stopNames, row);
+  setSegment(next);
+  if (stopNames[next] !== knownNames[row]) {
+    setSlot(0);
+  }
 }
 
 const shouldResetDialog = (value: boolean | undefined): boolean => value !== false;
@@ -181,6 +211,7 @@ export function useDialogNav({
   onBack,
   onAction,
   stops,
+  stopNames,
   containerRef,
   resetOnOpen,
 }: UseDialogNavOptions) {
@@ -197,6 +228,10 @@ export function useDialogNav({
   const onActionRef = useLatestRef(onAction);
 
   const justOpened = useOpenTransition(open, shouldResetOnOpen, {
+    setSegment: setSegmentIndex,
+    setSlot: setSlotInSegment,
+  });
+  useStopNames(stopNames, segmentIndex, {
     setSegment: setSegmentIndex,
     setSlot: setSlotInSegment,
   });
@@ -341,7 +376,9 @@ export function useDialogNav({
 
       const handleVertical = (): void => {
         if (action.up || action.down) {
-          setSegmentIndex((prev) => stepSegment(prev, segmentCount, action.up));
+          setSegmentIndex((prev) =>
+            stepSegment(Math.min(prev, segmentCount - 1), segmentCount, action.up),
+          );
           setSlotInSegment(0);
         }
       };

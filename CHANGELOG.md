@@ -88,6 +88,7 @@ below.
 - With Qwen lyric timing, whole lines no longer flash by unseen, mostly around a repeated chorus: such a song is timed with WhisperX instead. PCs with little memory now always use WhisperX, because Qwen needs more than they have. Songs already analyzed need “Realign” once.
 - “Previous line” and “next line” no longer get stuck on lyric lines that start at the same moment, with the buttons, the remote and the phone.
 - New Find Songs downloads get cleaner names: words such as “Lyrics / 가사”, “{가사}” or “| K-pop” are left out, and a video called “'title' - singer” no longer swaps the two. For a song saved with the two swapped, its lyrics and TJ karaoke video are now found as well.
+- With a remote or the arrow keys, Enter after an analysis ends now starts the song instead of slowing it down, and the highlight in Settings no longer jumps to another button, such as Restore defaults, when options appear or disappear.
 
 ## [1.4.1] - 2026-11-09
 

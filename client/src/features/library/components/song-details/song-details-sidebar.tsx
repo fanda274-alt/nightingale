@@ -176,6 +176,7 @@ export const SongDetailsSidebar = ({ song, queueStatus, onClose }: SongDetailsSi
           className="h-8 flex-1 disabled:bg-primary/50 disabled:text-primary-foreground/45 disabled:opacity-100"
           disabled={playbackDisabled}
           aria-busy={preparingPlayback}
+          data-song-details-play
           onClick={() => handlePlay()}
         >
           {preparingPlayback ? (

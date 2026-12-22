@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useDialogNav } from '@/features/menu/hooks/use-dialog-nav';
@@ -9,17 +9,16 @@ import {
   getDetailsFocusables,
   getNavigationRows,
   isModalOpen,
-  sameRows,
-  type NavigationRow,
+  navigationPosition,
 } from './nav-dom';
+import { drawRing, placeRing, sameElements, type Ring } from './ring';
 
 export function useSongDetailsNav(onClose: () => void) {
   const { focus, setFocus, actionsRef } = useMenuFocus();
   const { mode } = useDialog();
   const detailsRef = useRef<HTMLElement>(null);
-  const [navigationRows, setNavigationRows] = useState<NavigationRow[]>([
-    { size: 1, horizontal: false },
-  ]);
+  const [focusables, setFocusables] = useState<HTMLElement[]>([]);
+  const ringRef = useRef<Ring | null>(null);
 
   const closeDetails = () => {
     setFocus((previous) => ({
@@ -32,6 +31,7 @@ export function useSongDetailsNav(onClose: () => void) {
   };
 
   const detailsPanelOpen = mode === null && focus.panel === 'songDetails';
+  const navigationRows = useMemo(() => getNavigationRows(focusables), [focusables]);
   const navigationStops = useMemo(() => navigationRows.map((row) => row.size), [navigationRows]);
   const focusableCount = useMemo(
     () => navigationRows.reduce((total, row) => total + row.size, 0),
@@ -48,7 +48,15 @@ export function useSongDetailsNav(onClose: () => void) {
     // The modal's own navigation handles the press; acting here as well
     // re-clicked the button that opened it (Cancel reopened "clear queue")
     // and back closed the whole panel behind the modal.
-    onAction: (segment, slot, action) => isModalOpen() || panelAction(segment, slot, action),
+    onAction: (segment, slot, action) => {
+      if (isModalOpen()) {
+        return true;
+      }
+      if (ringRef.current) {
+        ringRef.current.home = ringRef.current.control;
+      }
+      return panelAction(segment, slot, action);
+    },
   });
 
   function panelAction(segment: number, slot: number, action: NavAction): boolean {
@@ -95,14 +103,12 @@ export function useSongDetailsNav(onClose: () => void) {
 
   // Buttons appear or get enabled after mount (analysis finishing, the key
   // landing, playback preparing), so keep the gamepad rows in step with the DOM;
-  // rows measured once at mount left new buttons unreachable.
+  // buttons measured once at mount left new ones unreachable.
   useLayoutEffect(() => {
     const container = detailsRef.current;
     const measure = () => {
-      const nextRows = getNavigationRows(getDetailsFocusables(container));
-      setNavigationRows((currentRows) =>
-        sameRows(currentRows, nextRows) ? currentRows : nextRows,
-      );
+      const next = getDetailsFocusables(container);
+      setFocusables((current) => (sameElements(current, next) ? current : next));
     };
 
     measure();
@@ -119,36 +125,40 @@ export function useSongDetailsNav(onClose: () => void) {
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    const focusables = getDetailsFocusables(detailsRef.current);
-    focusables.forEach((element) => delete element.dataset.songDetailsFocused);
-    if (!focus.active || !detailsPanelOpen) {
-      return;
-    }
-
-    const target = focusables.at(focusedIndex);
-    if (!target) {
-      return;
-    }
-    target.dataset.songDetailsFocused = 'true';
-    target.focus({ preventScroll: true });
-    target.scrollIntoView({ block: 'nearest' });
-  }, [detailsPanelOpen, focus.active, focusedIndex]);
-
   /** Moves the panel's focus ring to `element` where it sits in the rows now. */
-  const focusElement = (element: HTMLElement) => {
-    let index = getDetailsFocusables(detailsRef.current).indexOf(element);
-    if (index < 0) {
+  const focusElement = useCallback(
+    (element: HTMLElement) => {
+      const index = getDetailsFocusables(detailsRef.current).indexOf(element);
+      const position = navigationPosition(navigationRows, index);
+      if (position) {
+        focusSegment(position.segment, position.slot);
+      }
+    },
+    [focusSegment, navigationRows],
+  );
+
+  useEffect(() => {
+    const last = ringRef.current;
+    if (last) {
+      delete last.control.dataset.songDetailsFocused;
+    }
+    if (!focus.active || !detailsPanelOpen) {
+      ringRef.current = last && { ...last, shown: false };
       return;
     }
-    for (const [segment, row] of navigationRows.entries()) {
-      if (index < row.size) {
-        focusSegment(segment, index);
-        return;
-      }
-      index -= row.size;
+
+    // Read anew: a queued song moved with the keys lands before the rows follow.
+    const controls = getDetailsFocusables(detailsRef.current);
+    const ring = placeRing(last, controls, focusedIndex);
+    if (!ring) {
+      return;
     }
-  };
+    ringRef.current = ring;
+    if (ring.control !== controls.at(focusedIndex)) {
+      focusElement(ring.control);
+    }
+    drawRing(ring, last, detailsRef.current);
+  }, [detailsPanelOpen, focus.active, focusedIndex, focusElement]);
 
   return { detailsRef, closeDetails, focusElement };
 }
