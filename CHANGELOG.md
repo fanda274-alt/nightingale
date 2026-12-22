@@ -94,6 +94,7 @@ below.
 - The log of the previous run is kept as `nightingale.previous.log` next to `nightingale.log`, so a crash can still be looked into after a restart.
 - “Re-run Setup” can be left again: Escape or Cancel closes it when Nightingale is already set up, and it opens on Cancel, so a double press on a remote no longer starts a new setup.
 - Find Songs also recognises a song you already have when only one of the two titles names a featured singer, and a second song of the same title is listed as “봄날” instead of “봄날 (2)”.
+- On Windows, cancelling a song now stops the analyzer at once. It used to work on for up to two minutes, so the next song and “Re-run Setup” had to wait, and a song whose lyrics were being timed again looked unanalyzed until then.
 
 ## [1.4.1] - 2026-11-09
 

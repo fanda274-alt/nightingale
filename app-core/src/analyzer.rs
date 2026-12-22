@@ -312,9 +312,7 @@ impl Drop for SetupPause {
 pub(crate) fn pause_for_setup() -> SetupPause {
     SETUP_RUNS.fetch_add(1, Ordering::SeqCst);
     let pause = SetupPause(());
-    if let Some(stream) = lock_unpoisoned(&SERVER_INTERRUPT).as_ref() {
-        let _ = stream.shutdown(Shutdown::Both);
-    }
+    cut_off_request();
     // A starting server sees `setup_running` within `STARTUP_POLL`, and a
     // request cut off above returns, so this wait is short.
     if let Some(pid) = lock_unpoisoned(&ANALYZER_SERVER)
@@ -327,7 +325,25 @@ pub(crate) fn pause_for_setup() -> SetupPause {
 }
 
 static ANALYZER_SERVER: LazyLock<Mutex<Option<ServerProcess>>> = LazyLock::new(|| Mutex::new(None));
-static SERVER_INTERRUPT: LazyLock<Mutex<Option<TcpStream>>> = LazyLock::new(|| Mutex::new(None));
+static SERVER_INTERRUPT: LazyLock<Mutex<Option<Interrupt>>> = LazyLock::new(|| Mutex::new(None));
+
+/// What ends the running request from another thread.
+struct Interrupt {
+    stream: TcpStream,
+    tree: ChildTree,
+}
+
+/// Ends the running request, and the analyzer with it. On Windows shutting a
+/// socket down does not wake a thread that already waits in a read on it: the
+/// request went on until the next heartbeat, up to two minutes later. The end
+/// of the process does wake it. (On Unix `ChildTree` does nothing, and the
+/// shutdown is enough.)
+fn cut_off_request() {
+    if let Some(interrupt) = lock_unpoisoned(&SERVER_INTERRUPT).as_ref() {
+        let _ = interrupt.stream.shutdown(Shutdown::Both);
+        interrupt.tree.kill();
+    }
+}
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -649,7 +665,10 @@ fn spawn_server(should_stop: &dyn Fn() -> bool) -> Result<ServerProcess, Nightin
             return Err(error.into());
         }
     };
-    *lock_unpoisoned(&SERVER_INTERRUPT) = Some(interrupt);
+    *lock_unpoisoned(&SERVER_INTERRUPT) = Some(Interrupt {
+        stream: interrupt,
+        tree: tree.clone(),
+    });
 
     Ok(ServerProcess {
         child,
@@ -1109,8 +1128,8 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
     }
     // Cut while the state is locked: the request is still marked as sent, so
     // the worker sees the cancel once it ends and drops the cut connection.
-    if interrupt && let Some(stream) = lock_unpoisoned(&SERVER_INTERRUPT).as_ref() {
-        let _ = stream.shutdown(Shutdown::Both);
+    if interrupt {
+        cut_off_request();
     }
     drop(state);
 
@@ -1351,14 +1370,14 @@ pub(crate) fn set_transcript_aside(cache: &CacheDir, file_hash: &str) {
 }
 
 /// After a re-timing of `file_hash` ended: drops the transcript set aside for
-/// it once a new one was written, or puts it back when none was. Returns
+/// it when the re-timing `finished`, or puts it back when it did not. Returns
 /// whether the previous transcript was put back.
-fn put_back_set_aside_transcript(cache: &CacheDir, file_hash: &str) -> bool {
+fn put_back_set_aside_transcript(cache: &CacheDir, file_hash: &str, finished: bool) -> bool {
     let previous = cache.previous_transcript_path(file_hash);
     if !previous.is_file() {
         return false;
     }
-    if cache.transcript_path(file_hash).is_file() {
+    if finished {
         let _ = std::fs::remove_file(&previous);
         return false;
     }
@@ -1374,7 +1393,11 @@ fn put_back_set_aside_transcript(cache: &CacheDir, file_hash: &str) -> bool {
 /// [`put_back_set_aside_transcript`], marking the song ready again with the
 /// timing it had before when it was put back.
 pub(crate) fn settle_set_aside_transcript(cache: &CacheDir, file_hash: &str) {
-    if !put_back_set_aside_transcript(cache, file_hash) {
+    let finished = library_db::load_song_by_hash(file_hash)
+        .ok()
+        .flatten()
+        .is_some_and(|song| song.is_analyzed);
+    if !put_back_set_aside_transcript(cache, file_hash, finished) {
         return;
     }
     let meta = read_transcript_meta(cache, file_hash);
@@ -2825,20 +2848,56 @@ mod tests {
         assert!(matches!(result_for("generic"), Ok(SongResult::Error(_))));
     }
 
+    /// Stands in for an analyzer busy with a song: connects to the port it is
+    /// given and says nothing. Run on its own it has no port and does nothing.
+    #[test]
+    fn silent_analyzer() {
+        let Ok(port) = std::env::var(SILENT_ANALYZER_PORT) else {
+            return;
+        };
+        let addr = format!("127.0.0.1:{port}");
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        let _ = stream.read(&mut [0]);
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    const SILENT_ANALYZER_PORT: &str = "NG_TEST_SILENT_ANALYZER_PORT";
+
     #[test]
     fn setup_cutting_a_song_off_is_not_a_memory_crash() {
-        use std::net::{TcpListener, TcpStream};
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
-        let (_server_side, _) = listener.accept().expect("accept");
-        *lock_unpoisoned(&SERVER_INTERRUPT) = Some(client.try_clone().expect("clone"));
-        let mut reader = BufReader::new(client);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let mut command = silent_command(std::env::current_exe().expect("test program"));
+        command
+            .args(["--exact", "analyzer::tests::silent_analyzer"])
+            .env(SILENT_ANALYZER_PORT, port.to_string())
+            .stdout(Stdio::null());
+        crate::process_tree::run_in_background(&mut command);
+        let mut child = command.spawn().expect("spawn");
+        let tree = ChildTree::attach(&child);
+        let (stream, _) = listener.accept().expect("accept");
+        *lock_unpoisoned(&SERVER_INTERRUPT) = Some(Interrupt {
+            stream: stream.try_clone().expect("clone"),
+            tree: tree.clone(),
+        });
+        let (sender, receiver) = sync_channel(1);
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stream);
+            let result = monitor_events(&mut reader, NO_PROGRESS_LIMIT, || false, |_| {});
+            let _ = sender.send(result.is_err());
+        });
+        // Long enough for the thread above to be waiting in its read.
+        std::thread::sleep(Duration::from_millis(500));
 
         // Setup starts while the song is analyzed: the request is cut off.
         let pause = pause_for_setup();
-        let result = monitor_events(&mut reader, NO_PROGRESS_LIMIT, || false, |_| {});
-        assert!(result.is_err(), "the cut-off reads as a broken connection");
+        let cut_off = receiver.recv_timeout(Duration::from_secs(10));
+        kill_child(&mut child, &tree);
+        assert_eq!(
+            cut_off,
+            Ok(true),
+            "the cut-off reads as a broken connection"
+        );
         assert_eq!(
             after_broken_connection(setup_running(), false),
             AfterBrokenConnection::WaitForSetup
@@ -3007,17 +3066,27 @@ mod tests {
         assert!(cache.previous_transcript_path("h").is_file());
 
         // The re-timing failed or was cancelled: the old timing comes back.
-        assert!(put_back_set_aside_transcript(&cache, "h"));
+        assert!(put_back_set_aside_transcript(&cache, "h", false));
         assert_eq!(
             std::fs::read_to_string(cache.transcript_path("h")).expect("transcript"),
             old
         );
         assert!(!cache.previous_transcript_path("h").exists());
 
-        // The re-timing wrote a new transcript: that one stays.
+        // Cancelled just after its new transcript was written: the old timing
+        // comes back all the same, or the song would stay unplayable.
         set_transcript_aside(&cache, "h");
         std::fs::write(cache.transcript_path("h"), "{}").expect("new transcript");
-        assert!(!put_back_set_aside_transcript(&cache, "h"));
+        assert!(put_back_set_aside_transcript(&cache, "h", false));
+        assert_eq!(
+            std::fs::read_to_string(cache.transcript_path("h")).expect("transcript"),
+            old
+        );
+
+        // The re-timing finished: its new transcript stays.
+        set_transcript_aside(&cache, "h");
+        std::fs::write(cache.transcript_path("h"), "{}").expect("new transcript");
+        assert!(!put_back_set_aside_transcript(&cache, "h", true));
         assert_eq!(
             std::fs::read_to_string(cache.transcript_path("h")).expect("transcript"),
             "{}"

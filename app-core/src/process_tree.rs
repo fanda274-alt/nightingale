@@ -154,6 +154,7 @@ pub(crate) fn output_ending_with_app(command: &mut Command) -> std::io::Result<O
     child.wait_with_output()
 }
 
+#[derive(Clone)]
 pub(crate) struct ChildTree {
     #[cfg(windows)]
     tree: std::sync::Arc<windows::Tree>,
