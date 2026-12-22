@@ -315,11 +315,17 @@ def _windowed_rms(audio, sr: int, win_secs: float) -> list[float]:
     ]
 
 
+SILENT_GAP_SECONDS = 3.0
+"""A pause in the vocal stem at least this long is an interlude, not a breath."""
+
+
 def detect_vocal_region(audio, sr: int = ALIGNMENT_SAMPLE_RATE, win_secs: float = 0.5,
                         threshold_pct=None, min_consecutive: int = 4,
                         padding: float = 1.0) -> tuple[float, float]:
     """Detect where vocals start and end using RMS energy analysis.
 
+    From the first to the last sustained singing, and the short phrases around
+    it that no silent gap cuts off ("사랑해", a breath, the rest of the line).
     Returns (vocal_start, vocal_end) in seconds. When ``threshold_pct`` is
     ``None`` the module-level configurable threshold is used.
     """
@@ -356,6 +362,9 @@ def detect_vocal_region(audio, sr: int = ALIGNMENT_SAMPLE_RATE, win_secs: float 
             vocal_end_win = i
             break
 
+    vocal_start_win = _reach_out(active, vocal_start_win, -1, int(SILENT_GAP_SECONDS / win_secs))
+    vocal_end_win = _reach_out(active, vocal_end_win, 1, int(SILENT_GAP_SECONDS / win_secs))
+
     vocal_start = vocal_start_win * win_secs
     vocal_end = min((vocal_end_win + 1) * win_secs, duration_secs)
     print(f"[nightingale:LOG] Sustained activity (>={min_consecutive} consecutive): first at win={vocal_start_win} ({vocal_start:.1f}s), last at win={vocal_end_win} ({vocal_end:.1f}s)", flush=True)
@@ -365,6 +374,17 @@ def detect_vocal_region(audio, sr: int = ALIGNMENT_SAMPLE_RATE, win_secs: float 
     print(f"[nightingale:LOG] Vocal region (with {padding}s padding): {vocal_start:.1f}s - {vocal_end:.1f}s (song duration: {duration_secs:.1f}s)", flush=True)
 
     return vocal_start, vocal_end
+
+
+def _reach_out(active: list[bool], window: int, step: int, most: int) -> int:
+    """The last active window from ``window`` on, going by ``step``, with less
+    than ``most`` silent ones in a row on the way."""
+    reached = window
+    while 0 <= window < len(active) and abs(window - reached) <= most:
+        if active[window]:
+            reached = window
+        window += step
+    return reached
 
 
 def detect_pause_chunks(audio, vocal_start: float, vocal_end: float, sr: int = ALIGNMENT_SAMPLE_RATE,
@@ -427,7 +447,7 @@ def detect_pause_chunks(audio, vocal_start: float, vocal_end: float, sr: int = A
 
 
 def silent_gaps(audio, sr: int = ALIGNMENT_SAMPLE_RATE, win_secs: float = 0.5,
-                min_gap_secs: float = 3.0, threshold_pct=None) -> list[tuple[float, float]]:
+                min_gap_secs: float = SILENT_GAP_SECONDS, threshold_pct=None) -> list[tuple[float, float]]:
     """Return ``(start, end)`` seconds of stretches of at least ``min_gap_secs``
     where the vocal stem's RMS stays under the vocal-detection threshold."""
     if threshold_pct is None:

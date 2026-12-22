@@ -19,7 +19,7 @@ from _stubs import load  # noqa: E402
 align = load("align", fakes={"gpu": {}, "language": {}, "whisper_compat": {}})
 
 import cjk  # noqa: E402
-from audio import ALIGNMENT_SAMPLE_RATE as SR, vocal_activity  # noqa: E402
+from audio import ALIGNMENT_SAMPLE_RATE as SR, detect_vocal_region, vocal_activity  # noqa: E402
 
 
 def voice(duration: float, sung: list[tuple[float, float]], level: float = 0.3) -> np.ndarray:
@@ -47,6 +47,16 @@ class VocalActivityTest(unittest.TestCase):
 
     def test_silent_audio(self):
         self.assertFalse(vocal_activity(np.zeros(SR, dtype=np.float32)).any())
+
+
+class VocalRegionTest(unittest.TestCase):
+    def test_a_short_phrase_before_or_after_a_breath_is_inside(self):
+        audio = voice(40.0, [(5.0, 6.0), (8.0, 20.0), (22.0, 23.0), (25.0, 25.5)])
+        self.assertEqual(detect_vocal_region(audio), (4.0, 26.5))
+
+    def test_a_sound_a_silent_gap_away_is_not(self):
+        audio = voice(40.0, [(2.0, 3.0), (8.0, 20.0), (24.0, 25.0)])
+        self.assertEqual(detect_vocal_region(audio), (7.0, 21.0))
 
 
 class SettleWordEndsTest(unittest.TestCase):

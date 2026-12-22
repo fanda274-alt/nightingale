@@ -89,6 +89,7 @@ below.
 - With Qwen lyric timing, lines now come much closer to when they are sung. In one go over a whole song, Qwen put lines up to 45 seconds off and made others flash by unseen, mostly from a repeated chorus on. WhisperX now finds the lines first, and Qwen times them in parts of up to half a minute, which takes a little longer. PCs with little memory use WhisperX alone, because Qwen needs more than they have. Songs already analyzed need “Realign” once.
 - With Qwen lyric timing and lyrics that come with line times, lines no longer start up to a second early.
 - The last lines of a song are no longer left out when the analyzer times them after the end of the song.
+- The first and last words of a song are no longer cut off or squeezed together when the singer takes a breath between them and the rest.
 - For songs without lyrics, a phrase the speech recognition got stuck on is written only as often as it can be sung there and no longer moves the lines after it, and with Qwen lyric timing a word no longer keeps colouring through a long pause.
 - The analyzer no longer sends anonymous usage data to the makers of its voice detection.
 - “Previous line” and “next line” no longer get stuck on lyric lines that start at the same moment, with the buttons, the remote and the phone.
