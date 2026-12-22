@@ -11,6 +11,11 @@ import {
   usePlaybackTransportActions,
   usePlaybackTransportState,
 } from '@/features/playback/providers';
+import {
+  rememberGuideVolume,
+  steppedVolume,
+  toggledGuideVolume,
+} from '@/features/playback/utils/guide-volume';
 import { lineJumpTarget } from '@/features/playback/utils/lyrics-gap';
 import { useLatestRef } from '@/shared/hooks/use-latest-ref';
 import type { AppConfig } from '@/types/AppConfig';
@@ -37,11 +42,11 @@ type KeyboardActions = {
 function handleGuideKey(key: string, actions: KeyboardActions): boolean {
   let next: number;
   if (key === 'g' || key === 'G') {
-    next = actions.guideVolume > 0 ? 0 : 0.3;
+    next = toggledGuideVolume(actions.guideVolume);
   } else if (key === '=' || key === '+') {
-    next = Math.min(1, actions.guideVolume + 0.1);
+    next = steppedVolume(actions.guideVolume, 0.1);
   } else if (key === '-') {
-    next = Math.max(0, actions.guideVolume - 0.1);
+    next = steppedVolume(actions.guideVolume, -0.1);
   } else {
     return false;
   }
@@ -58,7 +63,7 @@ function handleMasterKey(key: string, actions: KeyboardActions): boolean {
     return false;
   }
 
-  const next = Math.max(0, Math.min(1, actions.masterVolume + (key === ']' ? 0.1 : -0.1)));
+  const next = steppedVolume(actions.masterVolume, key === ']' ? 0.1 : -0.1);
   actions.setMasterVolume(next);
   actions.persistConfig({ master_volume: next, guide_volume: actions.guideVolume });
   return true;
@@ -197,6 +202,10 @@ export function usePlaybackInput(config: AppConfig | null, enabled = true) {
       ],
     ),
   );
+
+  // The saved volume, not the live one: a slider dragged to 0 passes 1 %.
+  const savedGuideVolume = config?.guide_volume ?? 0;
+  useEffect(() => rememberGuideVolume(savedGuideVolume), [savedGuideVolume]);
 
   // Keyboard-only shortcuts (G, T, F, M, N, R, +/-, [, ], Space)
   useEffect(() => {

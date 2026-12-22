@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import { usePlaybackTransportActions } from '@/features/playback/providers';
 import { lineJumpTarget } from '@/features/playback/utils/lyrics-gap';
+import { releaseKeyboard } from '@/features/playback/utils/release-keyboard';
 import { t } from '@/i18n';
 import { cn } from '@/shared/utils/cn';
 import { formatSeconds } from '@/shared/utils/format-duration';
@@ -187,7 +188,11 @@ export function TransportControls({
         defaultValue={0}
         aria-label={t('playback.playbackTransportControls.seekThroughTrack')}
         onInput={previewSeek}
-        onPointerUp={commitSeek}
+        onPointerUp={(event) => {
+          commitSeek();
+          releaseKeyboard(event);
+        }}
+        onClick={releaseKeyboard}
         onPointerCancel={commitSeek}
         onKeyDown={(event) => {
           if (isSeekKey(event.key)) {

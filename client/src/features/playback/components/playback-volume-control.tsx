@@ -6,6 +6,7 @@ import {
   usePlaybackTransportActions,
   usePlaybackTransportState,
 } from '@/features/playback/providers';
+import { releaseKeyboard } from '@/features/playback/utils/release-keyboard';
 import { t } from '@/i18n';
 import type { AppConfig } from '@/types/AppConfig';
 
@@ -48,7 +49,11 @@ function VolumeSlider({
           aria-label={label}
           aria-valuetext={`${percent}%`}
           onInput={(event) => onVolumeChange(Number(event.currentTarget.value) / 100)}
-          onPointerUp={(event) => commit(event.currentTarget.value)}
+          onPointerUp={(event) => {
+            commit(event.currentTarget.value);
+            releaseKeyboard(event);
+          }}
+          onClick={releaseKeyboard}
           onPointerCancel={(event) => commit(event.currentTarget.value)}
           onKeyUp={(event) => commit(event.currentTarget.value)}
           onBlur={(event) => commit(event.currentTarget.value)}
