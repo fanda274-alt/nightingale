@@ -19,7 +19,7 @@ const CLINIC_PC: AnalysisTuning = {
   gpu_name: null,
   gpu_memory_gib: null,
   beam_size: 5,
-  batch_size: 4,
+  batch_size: 2,
 };
 
 void test('the hardware line names the CPU, the memory and the graphics card', () => {

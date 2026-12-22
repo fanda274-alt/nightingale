@@ -57,12 +57,15 @@ TURBO_WHISPER = "large-v3-turbo"
 # the ~3.1 GB load peak plus the analyzer process itself (~1 GB with torch,
 # whisperx and the VAD model) and some room for the app and Windows.
 LARGE_WHISPER_MIN_AVAILABLE_GB = 6.0
-# Most 30 s windows Whisper gets at once on the CPU. On CPUs with AVX2 but no
-# AVX-512 (most home PCs) MKL keeps about 95 KB per window on the thread's
-# stack: 1.5 MB at 16, close to the 1.9 MB a Windows Python thread has, and
-# batches of 16 there died with a stack overflow (0xC00000FD in
-# ctranslate2.dll). A larger batch is no faster on a CPU either.
+# Most 30 s windows Whisper gets at once on the CPU, and most windows x
+# threads. On CPUs with AVX2 but no AVX-512 (most home PCs) MKL keeps about
+# 24 KB + 23.4 KB x windows x threads on one thread's stack, and a Windows
+# Python thread has 1953 KB: a batch of 16 on 16 threads died with a stack
+# overflow (0xC00000FD in ctranslate2.dll). 48 takes about 1.15 MB, and a
+# larger batch is no faster on a CPU.
 CPU_MAX_BATCH = 4
+CPU_MAX_BATCH_THREADS = 48
+WHISPERX_DEFAULT_THREADS = 4
 
 # Measured peak RSS of the analyzer process on CPU while separating a song
 # (tools/measure_sep.py, low-tier settings).
@@ -349,8 +352,7 @@ def select_profile(
 ) -> ResourceProfile:
     """Resolve the settings to run with on this machine.
 
-    The ``full`` tier returns the requested settings unchanged, except for a
-    batch above ``CPU_MAX_BATCH`` on the CPU.
+    The ``full`` tier returns the requested settings unchanged.
     """
     machine = machine or detect_machine()
     tier = choose_tier(machine, device, memory_retry)
@@ -359,9 +361,6 @@ def select_profile(
     batch_size = max(1, int(batch_size or 1))
 
     if tier == "full":
-        if device == "cpu" and batch_size > CPU_MAX_BATCH:
-            log(f"batch {batch_size} -> {CPU_MAX_BATCH}: the most a CPU gets at once")
-            batch_size = CPU_MAX_BATCH
         return ResourceProfile(
             tier=tier, device=device, threads=threads,
             whisper_model=model_name, beam_size=beam_size, batch_size=batch_size,
@@ -479,6 +478,16 @@ def qwen_batch(default: int) -> int:
 
 def whisper_threads() -> int | None:
     return _active.threads if _active else None
+
+
+def cpu_whisper_batch(requested: int) -> int:
+    """``requested``, or the largest batch Whisper can run on these CPU threads."""
+    threads = whisper_threads() or WHISPERX_DEFAULT_THREADS
+    most = max(1, min(CPU_MAX_BATCH, CPU_MAX_BATCH_THREADS // threads))
+    if requested <= most:
+        return requested
+    log(f"batch {requested} -> {most}: the most Whisper gets at once on {threads} CPU threads")
+    return most
 
 
 # ─── Threads / process setup ─────────────────────────────────────────

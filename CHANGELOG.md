@@ -84,7 +84,7 @@ below.
 - The playback queue can now be reordered with a remote or the arrow keys: Enter on a song's handle picks it up, Up and Down move it, Enter puts it down and Escape puts it back. Trying this no longer removes a song from the queue.
 - When the connection drops while a model this analysis needs is downloading, the song now says to connect to the internet once and analyze it again, instead of showing a raw download error.
 - Cancelling a song while it is still looking up its lyrics or TJ video no longer makes the next song restart the analyzer and run with its lightest settings, and pressing Analyze again right after the cancel now queues the song instead of doing nothing.
-- Analysis on PCs without an NVIDIA graphics card no longer crashes with large batch sizes. They were no faster there, so values above 4 now count as 4.
+- Analysis on PCs without an NVIDIA graphics card no longer crashes with large batch sizes. They are no faster there, so Nightingale uses a smaller one that suits the processor.
 
 ## [1.4.1] - 2026-11-09
 

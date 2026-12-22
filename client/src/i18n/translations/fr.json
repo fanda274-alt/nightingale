@@ -582,7 +582,7 @@
   "settings.autoTunePicked": "Adapté à ce PC ({{hardware}}) : faisceau {{beam}}, lot {{batch}}",
   "settings.autoTuneCpuThreads": "processeur à {{threads}} threads",
   "settings.autoTuneNoGpu": "pas de carte graphique NVIDIA",
-  "settings.batchSizeCpuLimit": "Sur ce PC (sans carte graphique), les valeurs supérieures à 4 comptent comme 4 : elles ne sont pas plus rapides et peuvent interrompre l’analyse.",
+  "settings.batchSizeCpuLimit": "Sans carte graphique NVIDIA, ce PC peut utiliser une valeur plus petite que celle choisie : les plus grandes ne sont pas plus rapides et peuvent interrompre l’analyse.",
   "settings.batchSize": "Taille du lot",
   "settings.beamSize": "Taille du faisceau",
   "settings.chooseWhetherPlaybackReplacesTheDescription": "Choisissez si la lecture remplace le menu ou s'exécute à côté de celui-ci",

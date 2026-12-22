@@ -13,7 +13,7 @@ import os
 import sys
 import types
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from unittest import mock
 
 import numpy as np
@@ -74,19 +74,24 @@ class SelectProfileTest(unittest.TestCase):
         p = resources.select_profile("cpu", model_name="medium", machine=I3_8GB)
         self.assertEqual(p.whisper_model, "medium")
 
-    def test_cpu_batch_is_capped_where_memory_is_plentiful(self):
-        # i7-13700, 32 GB, no NVIDIA card, saved beam 16 / batch 16: Whisper's
-        # threads ran out of stack on Windows (0xC00000FD in ctranslate2.dll).
+    def test_cpu_batch_shrinks_as_threads_grow(self):
+        # Whisper's threads ran out of stack on Windows (0xC00000FD in
+        # ctranslate2.dll) on an i7-13700 (16 cores) with batch 16.
+        for cores, most in ((2, 4), (4, 4), (8, 4), (12, 4), (16, 3), (24, 2), (32, 1), (96, 1)):
+            machine = MachineInfo(total_gb=31.75, available_gb=16.6, physical_cores=cores, logical_cores=cores)
+            profile = resources.select_profile("cpu", batch_size=16, machine=machine)
+            with self.subTest(cores=cores), resources.using_profile(profile):
+                self.assertEqual(resources.cpu_whisper_batch(16), most)
+                self.assertEqual(resources.cpu_whisper_batch(1), 1)
+
+    def test_full_tier_keeps_the_saved_beam_and_batch(self):
         i7 = MachineInfo(total_gb=31.75, available_gb=16.6, physical_cores=16, logical_cores=24)
-        p = resources.select_profile(
-            "cpu", model_name="large-v3", beam_size=16, batch_size=16, machine=i7,
-        )
-        self.assertEqual((p.tier, p.whisper_model), ("full", "large-v3"))
-        self.assertEqual((p.beam_size, p.batch_size), (16, 4))
-        small = resources.select_profile("cpu", batch_size=3, machine=i7)
-        self.assertEqual(small.batch_size, 3)
-        cuda = resources.select_profile("cuda", batch_size=16, machine=i7)
-        self.assertEqual(cuda.batch_size, 16)
+        for device in ("cpu", "cuda"):
+            p = resources.select_profile(
+                device, model_name="large-v3", beam_size=16, batch_size=16, machine=i7,
+            )
+            self.assertEqual((p.tier, p.whisper_model), ("full", "large-v3"))
+            self.assertEqual((p.beam_size, p.batch_size), (16, 16))
 
     def test_light_defaults_are_kept(self):
         p = resources.select_profile(
@@ -479,6 +484,53 @@ class AlignRetryTest(unittest.TestCase):
                 self.wc.load_whisper_model("large-v3", "cpu", "int8")
         self.assertEqual(calls["threads"], 4)
         self.assertEqual(calls["compute_type"], "int8")
+
+
+class WhisperBatchTest(unittest.TestCase):
+    """The batch cap follows the device Whisper really runs on."""
+
+    I7 = MachineInfo(total_gb=31.75, available_gb=16.6, physical_cores=16, logical_cores=24)
+
+    def batch_sent(self, device, ct2_cuda_devices=0):
+        sent = []
+
+        class Pipeline:
+            def __init__(self, device):
+                self.device = device
+
+            def transcribe(self, audio, batch_size, **kwargs):
+                sent.append((self.device, batch_size))
+                return {"segments": []}
+
+        whisperx = {
+            "load_audio": lambda path: np.zeros(16000 * 60, dtype=np.float32),
+            "load_model": lambda name, device, compute_type=None, **kwargs: Pipeline(device),
+        }
+        cuda = types.SimpleNamespace(get_device_capability=lambda: (8, 6))
+        fakes = {
+            "torch": {"load": lambda *a, **k: None, "cuda": cuda},
+            "gpu": {**_gpu_stub(), "gpu_model": lambda name: nullcontext([])},
+            "language": {},
+            "whisperx": whisperx,
+            "ctranslate2": {"get_cuda_device_count": lambda: ct2_cuda_devices},
+        }
+        profile = resources.select_profile(device, batch_size=16, machine=self.I7)
+        with stubbed(fakes, fresh=("whisper_compat", "transcribe")), resources.using_profile(profile):
+            transcribe = importlib.import_module("transcribe")
+            with mock.patch.object(transcribe, "highpass_filter", lambda audio: audio):
+                transcribe.transcribe_vocals(
+                    "vocals.wav", "song.mp3", device,
+                    batch_size=profile.batch_size, language_override="ko",
+                )
+        return sent
+
+    def test_every_way_to_the_cpu_is_capped(self):
+        for device in ("cpu", "mps", "cuda"):
+            with self.subTest(device=device):
+                self.assertEqual(self.batch_sent(device), [("cpu", 3)])
+
+    def test_an_nvidia_card_gets_the_whole_batch(self):
+        self.assertEqual(self.batch_sent("cuda", ct2_cuda_devices=1), [("cuda", 16)])
 
 
 class ServerRetryTest(unittest.TestCase):

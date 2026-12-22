@@ -3,11 +3,14 @@
 import re
 
 import cjk
+import resources
 from audio import ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms
 from gpu import gpu_model, hard_free_gpu
 from hallucination import is_hallucination, remove_hallucinated_words
 from language import detect_language_multiwindow
-from whisper_compat import progress, align_with_fallback, get_align_backend, load_whisper_model
+from whisper_compat import (
+    progress, align_with_fallback, get_align_backend, load_whisper_model, whisper_device_for,
+)
 
 
 def transcribe_vocals(
@@ -180,6 +183,8 @@ def _transcribe_whisper(
     import whisperx
 
     _, no_vad_asr = _whisper_asr_options(beam_size)
+    if whisper_device_for(device) == "cpu":
+        batch_size = resources.cpu_whisper_batch(batch_size)
 
     with gpu_model(f"whisper:{model_name}") as held:
         if language_override:

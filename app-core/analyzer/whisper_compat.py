@@ -87,23 +87,31 @@ def compute_type_for(device: str) -> str:
     return "int8"
 
 
-def load_whisper_model(model_name, device, compute_type, **kwargs):
-    """whisperx.load_model, falling back to CPU when CTranslate2 lacks CUDA.
+def whisper_device_for(device: str) -> str:
+    """The device Whisper runs on when the analyzer uses ``device``.
 
-    CTranslate2's PyPI wheels on aarch64 are CPU-only, so asking for "cuda"
-    raises "not compiled with CUDA support" even when torch itself has CUDA.
+    CTranslate2 has no MPS backend, and its PyPI wheels on aarch64 are
+    CPU-only, so asking for "cuda" raises "not compiled with CUDA support"
+    even when torch itself has CUDA.
     """
-    import whisperx
-
     if device == "cuda":
         import ctranslate2
 
-        if ctranslate2.get_cuda_device_count() == 0:
-            print(
-                "[nightingale:LOG] CTranslate2 has no CUDA support; running Whisper on CPU (int8)",
-                flush=True,
-            )
-            device, compute_type = "cpu", "int8"
+        if ctranslate2.get_cuda_device_count() > 0:
+            return "cuda"
+    return "cpu"
+
+
+def load_whisper_model(model_name, device, compute_type, **kwargs):
+    """whisperx.load_model, falling back to CPU when CTranslate2 lacks CUDA."""
+    import whisperx
+
+    if device == "cuda" and whisper_device_for(device) == "cpu":
+        print(
+            "[nightingale:LOG] CTranslate2 has no CUDA support; running Whisper on CPU (int8)",
+            flush=True,
+        )
+        device, compute_type = "cpu", "int8"
     if device == "cpu" and "threads" not in kwargs:
         threads = resources.whisper_threads()
         if threads and _accepts_kwarg(whisperx.load_model, "threads"):

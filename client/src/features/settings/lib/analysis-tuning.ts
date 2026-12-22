@@ -15,6 +15,6 @@ export const hardwareSummary = (tuning: AnalysisTuning): string => {
   return [cpu, memory, `${gpu}${gpuMemory}`].filter((part) => part !== null).join(' · ');
 };
 
-/** What the batch size does here: without a GPU the analyzer stops at 4. */
+/** What the batch size does here: without a GPU the analyzer may run a smaller one. */
 export const batchSizeHint = (cpuOnly: boolean): string =>
   cpuOnly ? t('settings.batchSizeCpuLimit') : t('settings.higherValuesUseMoreMemoryDescription');

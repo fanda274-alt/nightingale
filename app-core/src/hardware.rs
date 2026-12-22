@@ -71,18 +71,16 @@ impl Hardware {
     /// Whisper on the CPU, where memory is what runs out. Beam 5 took about
     /// as long as beam 2 there. A larger batch was no faster on 4 threads (a
     /// 4-minute song took 31 s with batches of 1, 4 and 8) and adds about
-    /// 0.2 GB per step, so only many-core PCs with memory to spare get one;
-    /// `resources.py` caps it at 4 on the CPU.
+    /// 0.2 GB per step, so only PCs with more threads and memory to spare get
+    /// one, never above what `resources.py` allows on that many threads.
     fn cpu_load(&self) -> WhisperLoad {
         let memory_gib = self.memory_gib.unwrap_or_default();
         if !self.cpu_has_fast_vectors || memory_gib < 15.0 {
             LIGHTEST
-        } else if self.cpu_threads < 6 {
-            (5, 1)
-        } else if self.cpu_threads < 16 || memory_gib < 23.0 {
+        } else if (6..=24).contains(&self.cpu_threads) {
             (5, 2)
         } else {
-            (5, 4)
+            (5, 1)
         }
     }
 
@@ -228,7 +226,7 @@ mod tests {
         // i3-12100 with 8 GB (the car PC), i5-12400 with 16 GB, i7-13700 with 32 GB.
         assert_eq!(cpu_pc(8, Some(7.7)).whisper_load(), (2, 1));
         assert_eq!(cpu_pc(12, Some(15.7)).whisper_load(), (5, 2));
-        assert_eq!(cpu_pc(24, Some(31.75)).whisper_load(), (5, 4));
+        assert_eq!(cpu_pc(24, Some(31.75)).whisper_load(), (5, 2));
         // Plenty of cores do not make up for little memory, nor the reverse.
         assert_eq!(cpu_pc(24, Some(7.7)).whisper_load(), (2, 1));
         assert_eq!(cpu_pc(4, Some(31.75)).whisper_load(), (5, 1));
@@ -261,11 +259,13 @@ mod tests {
 
     #[test]
     fn a_batch_no_larger_than_the_analyzer_runs_on_a_cpu() {
-        // `resources.py` caps a CPU batch at 4.
         for threads in 1..=128 {
+            // `cpu_whisper_batch` in `resources.py`, on a CPU without
+            // hyper-threading, where the analyzer uses every thread.
+            let most = (48 / threads).clamp(1, 4);
             for memory_gib in [2.0, 7.7, 15.7, 31.7, 63.7, 255.0] {
-                let (beam, batch) = cpu_pc(threads, Some(memory_gib)).whisper_load();
-                assert!((1..=16).contains(&beam) && (1..=4).contains(&batch));
+                let (_, batch) = cpu_pc(threads, Some(memory_gib)).whisper_load();
+                assert!((1..=most).contains(&batch), "{threads} threads: {batch}");
             }
         }
     }

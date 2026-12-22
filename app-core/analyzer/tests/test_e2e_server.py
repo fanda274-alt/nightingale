@@ -419,11 +419,12 @@ class AnalyzeTest(E2EBase):
         self.assertEqual(transcript["language"], "en")
         text = " ".join(seg["text"] for seg in transcript["segments"])
         self.assertIn("Morning light", text)
-        # Full tier: the requested settings reach Whisper unchanged.
+        # Full tier: the requested settings reach Whisper, the batch no larger
+        # than its CPU threads can take.
         load = server.calls("whisperx.load_model")
         self.assertEqual({c["model"] for c in load}, {"large-v3"})
         self.assertTrue(all(c["beam_size"] == 8 for c in load), load)
-        self.assertEqual({c["batch_size"] for c in server.calls("whisper.transcribe")}, {8})
+        self.assertEqual({c["batch_size"] for c in server.calls("whisper.transcribe")}, {4})
         self.assertEqual(len(server.calls("Separator.separate")), 1)
         self.assert_no_temp_dirs(server)
 

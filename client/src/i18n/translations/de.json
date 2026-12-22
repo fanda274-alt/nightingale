@@ -582,7 +582,7 @@
   "settings.autoTunePicked": "Passend für diesen PC ({{hardware}}): Beam-Größe {{beam}}, Batch-Größe {{batch}}",
   "settings.autoTuneCpuThreads": "CPU mit {{threads}} Threads",
   "settings.autoTuneNoGpu": "keine NVIDIA-Grafikkarte",
-  "settings.batchSizeCpuLimit": "Auf diesem PC (ohne Grafikkarte) zählen Werte über 4 als 4: Sie sind nicht schneller und können die Analyse abbrechen.",
+  "settings.batchSizeCpuLimit": "Dieser PC hat keine NVIDIA-Grafikkarte und nutzt daher eventuell einen kleineren Wert als den gewählten: Größere sind nicht schneller und können die Analyse abbrechen.",
   "settings.batchSize": "Batch-Größe",
   "settings.beamSize": "Beam-Größe",
   "settings.chooseWhetherPlaybackReplacesTheDescription": "Wähle, ob die Wiedergabe das Menü ersetzt oder daneben läuft",
