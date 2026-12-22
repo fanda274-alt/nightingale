@@ -16,6 +16,16 @@ const line = (count: number): Segment => {
   return { text: '', start: 0, end: count, words };
 };
 
+/** `count` words, one every `step` seconds. */
+const fastLine = (count: number, step: number, text = 'w'): Segment => {
+  const words: Word[] = Array.from({ length: count }, (_, i) => ({
+    word: text,
+    start: i * step,
+    end: (i + 1) * step,
+  }));
+  return { text: '', start: 0, end: count * step, words };
+};
+
 const sizes = (segments: Segment[]) => segments.map((segment) => segment.words.length);
 
 void test('long lines split into even chunks without a lone last word', () => {
@@ -57,4 +67,13 @@ void test('a short line keeps a pause inside it', () => {
   const words = [...timed('사랑해 너를', 0), ...timed('정말로', 10)];
   const seg: Segment = { text: '사랑해 너를 정말로', start: 0, end: 10.5, words };
   assert.deepEqual(splitLongSegments([seg]), [seg]);
+});
+
+void test('a line sung too fast to read in halves stays whole if it fits the screen', () => {
+  assert.deepEqual(sizes(splitLongSegments([fastLine(9, 0.11, '노래')])), [9]);
+  // Slow enough to read each half.
+  assert.deepEqual(sizes(splitLongSegments([fastLine(9, 0.3, '노래')])), [5, 4]);
+  // Too long for the screen.
+  assert.deepEqual(sizes(splitLongSegments([fastLine(20, 0.05, '노래')])), [7, 7, 6]);
+  assert.deepEqual(sizes(splitLongSegments([fastLine(9, 0.11, '노래노래노래')])), [5, 4]);
 });
