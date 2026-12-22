@@ -89,6 +89,7 @@ below.
 - “Previous line” and “next line” no longer get stuck on lyric lines that start at the same moment, with the buttons, the remote and the phone.
 - New Find Songs downloads get cleaner names: words such as “Lyrics / 가사”, “{가사}” or “| K-pop” are left out, and a video called “'title' - singer” no longer swaps the two. For a song saved with the two swapped, its lyrics and TJ karaoke video are now found as well.
 - With a remote or the arrow keys, Enter after an analysis ends now starts the song instead of slowing it down, and the highlight in Settings no longer jumps to another button, such as Restore defaults, when options appear or disappear.
+- When the analyzer crashes on a song, the failure log now says so in your language, with the exit code and its last output. “Analyze automatically” no longer tries that song again at every start; choose Analyze on the song to try it again.
 
 ## [1.4.1] - 2026-11-09
 

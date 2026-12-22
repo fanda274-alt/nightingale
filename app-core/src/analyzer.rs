@@ -86,6 +86,9 @@ impl AnalysisQueue {
     /// queued, until they are queued again; only the others are removed. The
     /// queue used to be emptied here, so a power cut before the songs were
     /// queued again (the car PC starts with the engine) lost every one.
+    ///
+    /// Songs that crashed the analyzer stay marked as failed. Without the mark
+    /// "analyze automatically" crashed it with them again at every start.
     pub(crate) fn take_interrupted() -> Vec<String> {
         let pending = Self::load().interrupted(|hash| {
             library_db::load_song_by_hash(hash)
@@ -94,21 +97,32 @@ impl AnalysisQueue {
                 .map(|song| song.is_analyzed)
         });
         pending.save();
-        let mut hashes: Vec<String> = pending.entries.into_keys().collect();
+        let mut hashes: Vec<String> = pending
+            .entries
+            .into_iter()
+            .filter(|(_, status)| *status == QueuedStatus::Queued)
+            .map(|(hash, _)| hash)
+            .collect();
         hashes.sort();
         hashes
     }
 
     /// Queued and analyzing entries whose song is still in the library and not
     /// analyzed (`is_analyzed` gives `None` for a song that is gone), all
-    /// queued. Failed entries are dropped, as a restart always did.
+    /// queued. Failed entries are dropped, as a restart always did, except
+    /// those of a crash.
     fn interrupted(&self, is_analyzed: impl Fn(&str) -> Option<bool>) -> Self {
         let entries = self
             .entries
             .iter()
-            .filter(|(_, status)| !matches!(status, QueuedStatus::Failed(_)))
+            .filter_map(|(hash, status)| match status {
+                QueuedStatus::Failed(reason) if !reason.starts_with(CRASHED) => None,
+                QueuedStatus::Failed(_) => Some((hash.clone(), status.clone())),
+                QueuedStatus::Queued | QueuedStatus::Analyzing(_) => {
+                    Some((hash.clone(), QueuedStatus::Queued))
+                }
+            })
             .filter(|(hash, _)| is_analyzed(hash) == Some(false))
-            .map(|(hash, _)| (hash.clone(), QueuedStatus::Queued))
             .collect();
         Self { entries }
     }
@@ -178,12 +192,35 @@ const SERVER_IDLE_POLL: Duration = Duration::from_secs(30);
 /// stalled.
 const SERVER_EVENT_TIMEOUT: Duration = Duration::from_secs(3600);
 
+/// How long a server whose connection broke may take to end.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
+
 struct ServerProcess {
     child: Child,
     /// The analyzer's ffmpeg children die with it (see `process_tree`).
     tree: ChildTree,
     reader: BufReader<TcpStream>,
     writer: BufWriter<TcpStream>,
+    stderr_reader: Option<std::thread::JoinHandle<()>>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+}
+
+impl ServerProcess {
+    /// The exit code of a server that crashed, or `None` when it still runs.
+    fn exit_code(&mut self) -> Option<String> {
+        let waited = Instant::now();
+        while waited.elapsed() < EXIT_WAIT {
+            if let Some(status) = self.child.try_wait().ok()? {
+                return Some(
+                    status
+                        .code()
+                        .map_or_else(|| status.to_string(), exit_code_label),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
 }
 
 impl Drop for ServerProcess {
@@ -202,6 +239,32 @@ fn kill_child(child: &mut Child, tree: &ChildTree) {
     tree.kill();
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Windows names a crash by a code such as 0xC00000FD (stack overflow), which
+/// arrives here as a negative number.
+fn exit_code_label(code: i32) -> String {
+    if code < 0 {
+        format!("0x{code:08X}")
+    } else {
+        code.to_string()
+    }
+}
+
+/// How the reason of a song that crashed the analyzer begins.
+const CRASHED: &str = "The analyzer crashed twice on this song";
+
+fn crash_message(exit_code: Option<&str>) -> String {
+    let (english, korean) = exit_code.map_or_else(Default::default, |code| {
+        (
+            format!(" (exit code {code})"),
+            format!(" (종료 코드 {code})"),
+        )
+    });
+    format!(
+        "{CRASHED}, even with the lightest settings{english}. / \
+         이 곡을 분석하다가 분석기가 두 번 멈췄습니다. 가장 가벼운 설정으로도 같았습니다{korean}."
+    )
 }
 
 /// Set when the app is closing; a server still starting gives up.
@@ -509,6 +572,9 @@ fn spawn_server(should_stop: &dyn Fn() -> bool) -> Result<ServerProcess, Nightin
         .env("FFMPEG_PATH", &ffmpeg)
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONWARNINGS", "ignore")
+        // A crash in native code says nothing by itself. With this, Python
+        // writes to stderr, and so to the log, where it happened.
+        .env("PYTHONFAULTHANDLER", "1")
         .env("PYTORCH_ENABLE_MPS_FALLBACK", "1")
         .env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         .env("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
@@ -590,6 +656,8 @@ fn spawn_server(should_stop: &dyn Fn() -> bool) -> Result<ServerProcess, Nightin
         tree,
         reader,
         writer,
+        stderr_reader,
+        stderr_tail,
     })
 }
 
@@ -1730,29 +1798,41 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     return;
                 }
 
-                *guard = None;
-
-                match after_broken_connection(setup_running(), retried) {
-                    AfterBrokenConnection::WaitForSetup => {
-                        info!("[analyzer] Setup stopped the analyzer; analyzing again after it");
-                        update_queue_status(file_hash, QueuedStatus::Analyzing(0));
-                        continue;
-                    }
-                    AfterBrokenConnection::RetryLighter => {
-                        warn!("[analyzer] Server crashed: {e}");
-                        retried = true;
-                        info!("[analyzer] Respawning server and retrying");
-                        json_str = with_memory_retry(&mut cmd_json, json_str);
-                        update_queue_status(file_hash, QueuedStatus::Analyzing(0));
-                        continue;
-                    }
-                    AfterBrokenConnection::Fail => {
-                        warn!("[analyzer] Server crashed: {e}");
-                        let failure = oom_message.unwrap_or_else(|| format!("Server crashed: {e}"));
-                        update_queue_status(file_hash, QueuedStatus::Failed(failure));
-                        return;
-                    }
+                let next = after_broken_connection(setup_running(), retried);
+                if next == AfterBrokenConnection::WaitForSetup {
+                    *guard = None;
+                    info!("[analyzer] Setup stopped the analyzer; analyzing again after it");
+                    update_queue_status(file_hash, QueuedStatus::Analyzing(0));
+                    continue;
                 }
+
+                let exit_code = server.exit_code();
+                warn!(
+                    "[analyzer] Server crashed: {e} (exit code {})",
+                    exit_code.as_deref().unwrap_or("unknown")
+                );
+                if next == AfterBrokenConnection::RetryLighter {
+                    *guard = None;
+                    retried = true;
+                    info!("[analyzer] Respawning server and retrying");
+                    json_str = with_memory_retry(&mut cmd_json, json_str);
+                    update_queue_status(file_hash, QueuedStatus::Analyzing(0));
+                    continue;
+                }
+
+                let failure = oom_message.unwrap_or_else(|| {
+                    with_stderr_tail(
+                        NightingaleError::Other(crash_message(exit_code.as_deref())),
+                        server.stderr_reader.as_ref(),
+                        &server.stderr_tail,
+                    )
+                    .to_string()
+                });
+                *guard = None;
+                if !discard_cancelled_job(initial_hash, file_hash) {
+                    update_queue_status(file_hash, QueuedStatus::Failed(failure));
+                }
+                return;
             }
         }
     }
@@ -2349,6 +2429,7 @@ mod tests {
                 ("queued", QueuedStatus::Queued),
                 ("cut_off", QueuedStatus::Analyzing(40)),
                 ("failed", QueuedStatus::Failed("boom".to_string())),
+                ("crashed", QueuedStatus::Failed(crash_message(Some("1")))),
                 ("gone", QueuedStatus::Queued),
                 ("done_since", QueuedStatus::Queued),
             ]
@@ -2361,7 +2442,12 @@ mod tests {
             "done_since" => Some(true),
             _ => Some(false),
         };
-        let kept = queue.interrupted(is_analyzed).entries;
+        let mut kept = queue.interrupted(is_analyzed).entries;
+        // Still marked as failed, so "analyze automatically" leaves it alone.
+        assert_eq!(
+            kept.remove("crashed"),
+            Some(QueuedStatus::Failed(crash_message(Some("1"))))
+        );
         assert_eq!(
             kept,
             HashMap::from(
@@ -2369,6 +2455,18 @@ mod tests {
             ),
             "failed, removed and analyzed songs are not queued again"
         );
+    }
+
+    #[test]
+    fn a_crash_is_named_in_both_languages_with_its_exit_code() {
+        assert_eq!(exit_code_label(-1_073_741_571), "0xC00000FD");
+        assert_eq!(exit_code_label(1), "1");
+
+        let message = crash_message(Some("0xC00000FD"));
+        let (english, korean) = message.split_once(" / ").expect("both languages");
+        assert!(english.contains("(exit code 0xC00000FD)"), "{english}");
+        assert!(korean.contains("(종료 코드 0xC00000FD)"), "{korean}");
+        assert!(!crash_message(None).contains('('));
     }
 
     #[test]
