@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use diesel::connection::{AnsiTransactionManager, TransactionManager};
+use diesel::connection::{AnsiTransactionManager, SimpleConnection, TransactionManager};
 use diesel::prelude::*;
 use diesel::result::Error as DieselError;
 use diesel::sqlite::SqliteConnection;
@@ -98,16 +98,29 @@ pub(super) fn open_connection(path: &Path) -> Result<SqliteConnection, Nightinga
     Ok(conn)
 }
 
-/// Like [`open_connection`], but a `songs.db` that SQLite says is not a
+/// [`open_connection`] for the start of the app. A `songs.db` that SQLite says is not a
 /// database or is malformed (a power cut on a disk that ignored the flush, a
 /// file cut short by a copy) is moved aside with its `-wal`/`-shm` files and a
 /// new, empty one is made. The app used to fail to start at all; now it
 /// starts, the song files and analysis caches are untouched, and a rescan of
 /// the library folder (kept in `config.json`) brings the songs back. The old
 /// file stays next to it as `songs.db.corrupt-<time>` for recovery.
+///
+/// The `-wal` file is then written into `songs.db`. SQLite does that by itself
+/// only once the file reaches 4 MB or the connection is closed cleanly, so a
+/// small library lived in `songs.db-wal` alone: a copy of `songs.db` was empty,
+/// and one damaged block in the `-wal` lost every song.
 pub(super) fn open_connection_recovering(
     path: &Path,
 ) -> Result<SqliteConnection, NightingaleError> {
+    let mut conn = open_or_replace(path)?;
+    if let Err(error) = conn.batch_execute("PRAGMA wal_checkpoint(TRUNCATE)") {
+        tracing::warn!("[library_db] could not write the -wal file into songs.db: {error}");
+    }
+    Ok(conn)
+}
+
+fn open_or_replace(path: &Path) -> Result<SqliteConnection, NightingaleError> {
     match open_connection(path) {
         Err(error) if is_corrupt_database(&error) && path.is_file() => {
             tracing::warn!(
@@ -210,8 +223,6 @@ pub(crate) fn with_conn_mut<T>(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use diesel::connection::SimpleConnection;
-
     use super::*;
 
     fn scratch_dir(name: &str) -> std::path::PathBuf {
@@ -272,6 +283,41 @@ mod tests {
 
         let mut conn = open_connection_recovering(&path).unwrap();
         conn.batch_execute("SELECT COUNT(*) FROM songs").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The app is killed or the PC switched off, never closed cleanly: every
+    /// change of a small library stayed in `songs.db-wal` for good, so a copy
+    /// of `songs.db` alone, or a damaged `-wal`, was an empty library.
+    #[test]
+    fn a_start_moves_the_library_from_the_wal_into_songs_db() {
+        #[derive(QueryableByName)]
+        struct Folder {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            folder: String,
+        }
+
+        let dir = scratch_dir("wal");
+        let path = dir.join("songs.db");
+        let mut killed = open_connection(&path).unwrap();
+        killed
+            .batch_execute("UPDATE library_meta SET folder = 'songs folder'")
+            .unwrap();
+        std::mem::forget(killed);
+        let wal_len = || std::fs::metadata(dir.join("songs.db-wal")).unwrap().len();
+        assert!(wal_len() > 0);
+
+        let mut started = open_connection_recovering(&path).unwrap();
+        assert_eq!(wal_len(), 0);
+        let copy = dir.join("copy.db");
+        std::fs::copy(&path, &copy).unwrap();
+        for conn in [&mut started, &mut open_connection(&copy).unwrap()] {
+            let folder = diesel::sql_query("SELECT folder FROM library_meta")
+                .get_result::<Folder>(conn)
+                .unwrap()
+                .folder;
+            assert_eq!(folder, "songs folder");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
