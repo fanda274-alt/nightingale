@@ -164,15 +164,20 @@ drive or the temp folder): the bare traceback ends in ``[Errno 28]`` or an
 ffmpeg error that does not say what to do."""
 
 # Class names (anywhere in the exception's MRO) of the errors that
-# huggingface_hub, requests/urllib3, urllib and sockets raise when the network
-# is down or too slow. Names, so no library has to be imported to check.
+# huggingface_hub, requests/urllib3, httpx, urllib and sockets raise when the
+# network is down or too slow. Names, so no library has to be imported to check.
 _NETWORK_ERROR_NAMES = frozenset({
     "ConnectionError",  # builtin (resets, refused) and requests'
     "TimeoutError", "timeout", "gaierror", "URLError",
     "ConnectTimeout", "ReadTimeout", "MaxRetryError", "NewConnectionError",
     "NameResolutionError", "ProtocolError",
+    "NetworkError", "TimeoutException",  # httpx
     "LocalEntryNotFoundError", "OfflineModeIsEnabled",
 })
+
+# hf_xet, huggingface_hub's default download path, reports a dropped
+# connection as a bare RuntimeError carrying its Rust HTTP client's text.
+_NETWORK_ERROR_TEXTS = ("CAS Client Error", "error sending request")
 
 
 def is_network_error(err):
@@ -181,6 +186,8 @@ def is_network_error(err):
     while err is not None and id(err) not in seen:
         seen.add(id(err))
         if any(cls.__name__ in _NETWORK_ERROR_NAMES for cls in type(err).__mro__):
+            return True
+        if isinstance(err, RuntimeError) and any(text in str(err) for text in _NETWORK_ERROR_TEXTS):
             return True
         err = err.__cause__ or err.__context__
     return False

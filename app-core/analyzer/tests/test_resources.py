@@ -576,6 +576,37 @@ class ServerRetryTest(unittest.TestCase):
         self.assertEqual(payload(ValueError("bad lyrics"))["msg"], "Traceback ...\nboom")
         self.assertEqual(payload(FileNotFoundError("song.mp3"))["msg"], "Traceback ...\nboom")
 
+    def test_a_model_download_cut_off_gets_the_no_internet_line(self):
+        def payload(err):
+            return self.server._error_payload(err, "cpu", "Traceback ...\nboom")
+
+        # httpx (huggingface_hub 1.x and later): a dropped hotspot mid-download.
+        class NetworkError(Exception):
+            pass
+
+        class ReadError(NetworkError):
+            pass
+
+        class TimeoutException(Exception):
+            pass
+
+        class WriteTimeout(TimeoutException):
+            pass
+
+        for err in (
+            # hf_xet, the default download path, raises a bare RuntimeError.
+            RuntimeError(
+                "Task error: File reconstruction error: CAS Client Error: Request middleware "
+                "error: error sending request for url (https://cas-server.xethub.hf.co/v1/x)"
+            ),
+            ReadError("[Errno 104] Connection reset by peer"),
+            WriteTimeout("timed out"),
+        ):
+            sent = payload(err)
+            self.assertEqual(sent["kind"], "generic")
+            self.assertTrue(sent["msg"].startswith(self.server.NETWORK_ERROR_MESSAGE), err)
+        self.assertEqual(payload(RuntimeError("CUDA error: invalid argument"))["msg"], "Traceback ...\nboom")
+
     def test_full_drive_gets_a_readable_line(self):
         import audio
 
