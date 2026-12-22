@@ -250,7 +250,8 @@ pub fn startup() -> Result<(), String> {
 
     // Before the queue is read: a re-timing cut off by the app closing gets
     // its previous timing back (and its song marked analyzed), so it is not
-    // resumed as a song with no timing at all.
+    // resumed as a song with no timing at all, unless it still has lyrics to
+    // time.
     analyzer::settle_interrupted_retimings(&CacheDir::new());
     let interrupted_analysis = AnalysisQueue::take_interrupted();
 

@@ -123,18 +123,19 @@ impl AnalysisQueue {
 /// queues the song), which an in-memory mark said; a full analysis would
 /// overwrite the provided timing, so the mark is set again.
 pub(crate) fn resume_interrupted_analysis(hashes: Vec<String>) -> usize {
+    let cache = CacheDir::new();
     // Without a finished setup every song would only fail to start; a row
     // left queued would make "analyze all" skip its song.
     if !crate::vendor::is_ready() {
         for hash in &hashes {
             remove_from_queue(hash);
+            settle_set_aside_transcript(&cache, hash);
         }
         return 0;
     }
     if hashes.is_empty() {
         return 0;
     }
-    let cache = CacheDir::new();
     for hash in &hashes {
         if cache.transcript_path(hash).is_file() {
             mark_stems_only(hash);
@@ -1309,15 +1310,25 @@ pub(crate) fn settle_set_aside_transcript(cache: &CacheDir, file_hash: &str) {
 }
 
 /// Puts back the timing of songs whose re-timing was cut off by the app
-/// closing.
+/// closing. A re-timing of lyrics still in the queue (saved lyrics, realign)
+/// is left to run again: put back, its song counted as analyzed and its
+/// queue row was dropped, so the lyrics the user saved were never timed.
 pub(crate) fn settle_interrupted_retimings(cache: &CacheDir) {
     const SUFFIX: &str = "_previous_transcript.json";
     let Ok(entries) = std::fs::read_dir(&cache.path) else {
         return;
     };
+    let queue = AnalysisQueue::load();
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if let Some(hash) = name.to_str().and_then(|name| name.strip_suffix(SUFFIX)) {
+        let Some(hash) = name.to_str().and_then(|name| name.strip_suffix(SUFFIX)) else {
+            continue;
+        };
+        let waiting = matches!(
+            queue.entries.get(hash),
+            Some(QueuedStatus::Queued | QueuedStatus::Analyzing(_))
+        );
+        if !(waiting && cache.lyrics_path(hash).is_file()) {
             settle_set_aside_transcript(cache, hash);
         }
     }

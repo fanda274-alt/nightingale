@@ -63,7 +63,7 @@ below.
 - A Korean title written with spaces is also searched with them removed, so "눈물 샤워" finds lyrics listed as "눈물샤워".
 - Correct line timings from LRCLIB are no longer thrown away as "another version of the song" when a repeated chorus also fits a few seconds off; the whole-song alignment that followed left lines squeezed or missing (often around the first chorus) and up to tens of seconds off.
 - The sentence data word alignment needs (NLTK punkt_tab) is downloaded during setup and checked before alignment, so a song analysed while offline no longer fails at the very end with a bare "LookupError". A copy cut short by a power cut is downloaded again instead of failing every song.
-- Songs waiting to be analyzed are no longer dropped from the queue when the power goes off just as Nightingale starts.
+- Songs waiting to be analyzed are no longer dropped from the queue when the power goes off just as Nightingale starts. Lyrics you saved, or a realign you asked for, that were still waiting behind another song are now timed after the next start instead of being forgotten.
 - A full disk or a briefly locked file at startup can no longer leave a broken analyzer file behind that makes every analysis fail.
 - A song downloaded or imported while the library folder is being scanned is no longer removed by that scan, and no longer keeps the other new songs of that scan out of the library.
 - The Find Songs download list is no longer wiped when a virus scanner or backup tool briefly locks its file at startup.
