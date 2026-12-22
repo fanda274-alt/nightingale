@@ -4,6 +4,14 @@ import type { Song } from '@/types/Song';
 
 export type ClearCacheTarget = 'all' | 'videos' | 'models';
 
+/** An action that deletes song analyses, waiting for the user to confirm it. */
+export type AnalysisReset = {
+  kind: 'full-reanalysis' | 'delete-cache';
+  /** The song it is for; without one, every analyzed song in the filtered list. */
+  songTitle?: string;
+  run: () => void;
+};
+
 export type DialogMode =
   | 'exit'
   | 'create-profile'
@@ -22,6 +30,7 @@ export type DialogMode =
   | { mode: 'view-lyrics'; song: Song }
   | { mode: 'song-leaderboard'; song: Song }
   | { mode: 'clear-cache'; target: ClearCacheTarget }
+  | { mode: 'reset-analysis'; reset: AnalysisReset }
   | null;
 
 const dialogAtom = atom<DialogMode>(null);

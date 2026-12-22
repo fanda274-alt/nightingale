@@ -12,6 +12,7 @@ import { useEffect, useState } from 'react';
 
 import { useAnalysis } from '@/features/library/hooks/use-analysis';
 import { useSongs } from '@/features/library/queries/use-songs';
+import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
@@ -60,6 +61,7 @@ export const BulkActionsMenu = () => {
 
   const [open, setOpen] = useState(false);
   const { focus, actionsRef } = useMenuFocus();
+  const { setMode } = useDialog();
 
   useEffect(() => {
     const actions = actionsRef.current;
@@ -125,11 +127,26 @@ export const BulkActionsMenu = () => {
               <MicIcon />
               {t('library.bulkActionsMenu.forceTranscribe')}
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => void reanalyzeAllFull()}>
+            <DropdownMenuItem
+              onClick={() =>
+                setMode({
+                  mode: 'reset-analysis',
+                  reset: { kind: 'full-reanalysis', run: () => void reanalyzeAllFull() },
+                })
+              }
+            >
               <AudioLinesIcon />
               {t('library.bulkActionsMenu.fullReanalysis')}
             </DropdownMenuItem>
-            <DropdownMenuItem variant="destructive" onClick={() => void deleteSongCacheAll()}>
+            <DropdownMenuItem
+              variant="destructive"
+              onClick={() =>
+                setMode({
+                  mode: 'reset-analysis',
+                  reset: { kind: 'delete-cache', run: () => void deleteSongCacheAll() },
+                })
+              }
+            >
               <Trash2Icon />
               {t('library.bulkActionsMenu.deleteCache')}
             </DropdownMenuItem>

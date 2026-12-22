@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { Outlet, useLocation } from 'react-router';
 
 import { EXIT_SUPPORTED } from '@/bridge/exit';
+import { ResetAnalysisDialog } from '@/features/library/components/reset-analysis-dialog';
 import { EditLyricsDialog } from '@/features/lyrics/components';
 import { SelectLanguageDialog } from '@/features/lyrics/components/language';
 import { ViewLyricsDialog } from '@/features/lyrics/components/view-lyrics';
@@ -70,6 +71,7 @@ export const MenuLayout = () => {
       <EditLyricsDialog />
       <ViewLyricsDialog />
       <ClearCacheDialog />
+      <ResetAnalysisDialog />
       <LightAnalysisSettingsDialog />
       <SourceDialogs mode={mode} />
       <QueuePlaybackListener />

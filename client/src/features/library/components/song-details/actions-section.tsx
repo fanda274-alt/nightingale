@@ -77,6 +77,11 @@ export const ActionsSection = ({
     onChangeLanguage: () => setMode({ mode: 'language', song }),
     onExport,
     onViewLyrics: () => setMode({ mode: 'view-lyrics', song }),
+    confirmReset: (kind, action) => () =>
+      setMode({
+        mode: 'reset-analysis',
+        reset: { kind, songTitle: song.title, run: () => void action() },
+      }),
     run,
   });
 

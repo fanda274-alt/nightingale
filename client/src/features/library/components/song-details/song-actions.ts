@@ -13,6 +13,7 @@ import {
   XCircleIcon,
 } from 'lucide-react';
 
+import type { AnalysisReset } from '@/features/menu/hooks/use-dialog';
 import { t } from '@/i18n';
 import type { Song } from '@/types/Song';
 
@@ -58,6 +59,8 @@ type BuildActionGroupsParams = {
   /** Resolves once the export is over, so a second press meanwhile is ignored. */
   onExport: () => Promise<void>;
   onViewLyrics: () => void;
+  /** Asks first, then runs an action that deletes the song's analysis. */
+  confirmReset: (kind: AnalysisReset['kind'], action: () => Promise<void>) => () => void;
   run: (
     message: string,
     action: () => void | boolean | undefined | Promise<void | boolean | undefined>,
@@ -101,6 +104,7 @@ export function buildActionGroups({
   onChangeLanguage,
   onExport,
   onViewLyrics,
+  confirmReset,
   run,
 }: BuildActionGroupsParams): ActionItemProps[][] {
   const groups: ActionItemProps[][] = [];
@@ -169,8 +173,11 @@ export function buildActionGroups({
           icon: AudioLinesIcon,
           title: 'library.songDetails.songActions.analyzeWithAi',
           description: 'library.songDetails.songActions.replaceTheLrcWithAiDescription',
-          onClick: run(t('library.songActions.analyzingWithAi', { title: song.title }), () =>
-            analysis.reanalyzeFull(song.file_hash),
+          onClick: confirmReset(
+            'full-reanalysis',
+            run(t('library.songActions.analyzingWithAi', { title: song.title }), () =>
+              analysis.reanalyzeFull(song.file_hash),
+            ),
           ),
         },
       ]);
@@ -205,8 +212,11 @@ export function buildActionGroups({
           icon: AudioLinesIcon,
           title: 'library.songDetails.songActions.fullReanalysis',
           description: 'library.songDetails.songActions.recreateStemsLyricsTimingKeyAndTempo',
-          onClick: run(t('library.songActions.fullReanalysis', { title: song.title }), () =>
-            analysis.reanalyzeFull(song.file_hash),
+          onClick: confirmReset(
+            'full-reanalysis',
+            run(t('library.songActions.fullReanalysis', { title: song.title }), () =>
+              analysis.reanalyzeFull(song.file_hash),
+            ),
           ),
         },
       ]);
@@ -248,8 +258,11 @@ export function buildActionGroups({
         title: 'library.songDetails.songActions.deleteCache',
         description: 'library.songDetails.songActions.removeEveryGeneratedFileForThisSong',
         destructive: true,
-        onClick: run(t('library.songActions.cacheDeleted', { title: song.title }), () =>
-          analysis.deleteSongCache(song.file_hash),
+        onClick: confirmReset(
+          'delete-cache',
+          run(t('library.songActions.cacheDeleted', { title: song.title }), () =>
+            analysis.deleteSongCache(song.file_hash),
+          ),
         ),
       },
     ]);
