@@ -171,6 +171,28 @@ pub(crate) fn delete_songs_for_source(source_id: &str) -> Result<(), Nightingale
     })
 }
 
+/// Hands the songs of a source to another one, which the next scan then prunes
+/// and fills like its own.
+pub(crate) fn move_songs_to_source(from: &str, to: &str) -> Result<(), NightingaleError> {
+    with_conn_mut(|conn| move_songs_to_source_on(conn, from, to))
+}
+
+fn move_songs_to_source_on(
+    conn: &mut SqliteConnection,
+    from: &str,
+    to: &str,
+) -> Result<(), NightingaleError> {
+    diesel::sql_query(
+        "UPDATE songs SET source_id = ?, payload = CASE WHEN json_valid(payload) \
+         THEN json_set(payload, '$.source_id', ?) ELSE payload END WHERE source_id = ?",
+    )
+    .bind::<diesel::sql_types::Text, _>(to)
+    .bind::<diesel::sql_types::Text, _>(to)
+    .bind::<diesel::sql_types::Text, _>(from)
+    .execute(conn)?;
+    Ok(())
+}
+
 /// Imports the legacy `songs.json` rows in ONE transaction, so a migration
 /// cut off by a power cut or a kill leaves no rows behind. Committing per
 /// batch used to leave a partial library that the next launch (which saw rows
@@ -452,16 +474,20 @@ pub(crate) fn rekey_song(
 }
 
 fn copy_mutable_fields(target: &mut Song, source: &Song) {
-    // Otherwise the names were swapped after `source` was read: a key change
-    // or a media server's answer takes seconds.
-    if target.names_swapped == source.names_swapped {
-        target.title = source.title.clone();
-        target.artist = source.artist.clone();
+    // Another file with the same content keeps what its own name and folder
+    // say: without tags, the title is the file name.
+    if target.path == source.path {
+        // Otherwise the names were swapped after `source` was read: a key
+        // change or a media server's answer takes seconds.
+        if target.names_swapped == source.names_swapped {
+            target.title = source.title.clone();
+            target.artist = source.artist.clone();
+        }
+        target.album = source.album.clone();
+        target.genre = source.genre.clone();
+        target.album_art_path = source.album_art_path.clone();
     }
-    target.album = source.album.clone();
-    target.genre = source.genre.clone();
     target.duration_secs = source.duration_secs;
-    target.album_art_path = source.album_art_path.clone();
     target.is_analyzed = source.is_analyzed;
     target.language = source.language.clone();
     target.transcript_source = source.transcript_source;
@@ -475,39 +501,45 @@ fn copy_mutable_fields(target: &mut Song, source: &Song) {
 }
 
 /// Update shared, content-derived fields for every row with this hash while
-/// preserving each row's own path, origin, and source id. Duplicate audio from
+/// preserving each row's own path, names, origin, and source id. Duplicate audio from
 /// two libraries therefore stays two independently routable entries.
 pub(crate) fn update_song_fields(file_hash: &str, song: &Song) -> Result<(), NightingaleError> {
-    with_conn_mut(|conn| {
-        let rows = songs::table
-            .filter(songs::file_hash.eq(file_hash))
-            .select((songs::id, songs::payload))
-            .load::<(i64, String)>(conn)?;
-        conn.transaction::<_, NightingaleError, _>(|conn| {
-            for (id, payload) in rows {
-                let Ok(mut existing) = serde_json::from_str::<Song>(&payload) else {
-                    continue;
-                };
-                copy_mutable_fields(&mut existing, song);
-                let row = NewSongRow::from_song(&existing)?;
-                diesel::update(songs::table.filter(songs::id.eq(id)))
-                    .set((
-                        songs::title.eq(&row.title),
-                        songs::artist.eq(&row.artist),
-                        songs::album.eq(&row.album),
-                        songs::genre.eq(&row.genre),
-                        songs::duration_secs.eq(row.duration_secs),
-                        songs::album_art_path.eq(&row.album_art_path),
-                        songs::is_analyzed.eq(row.is_analyzed),
-                        songs::language.eq(&row.language),
-                        songs::transcript_source.eq(&row.transcript_source),
-                        songs::is_video.eq(row.is_video),
-                        songs::payload.eq(&row.payload),
-                    ))
-                    .execute(conn)?;
-            }
-            Ok(())
-        })
+    with_conn_mut(|conn| update_song_fields_on(conn, file_hash, song))
+}
+
+fn update_song_fields_on(
+    conn: &mut SqliteConnection,
+    file_hash: &str,
+    song: &Song,
+) -> Result<(), NightingaleError> {
+    let rows = songs::table
+        .filter(songs::file_hash.eq(file_hash))
+        .select((songs::id, songs::payload))
+        .load::<(i64, String)>(conn)?;
+    conn.transaction::<_, NightingaleError, _>(|conn| {
+        for (id, payload) in rows {
+            let Ok(mut existing) = serde_json::from_str::<Song>(&payload) else {
+                continue;
+            };
+            copy_mutable_fields(&mut existing, song);
+            let row = NewSongRow::from_song(&existing)?;
+            diesel::update(songs::table.filter(songs::id.eq(id)))
+                .set((
+                    songs::title.eq(&row.title),
+                    songs::artist.eq(&row.artist),
+                    songs::album.eq(&row.album),
+                    songs::genre.eq(&row.genre),
+                    songs::duration_secs.eq(row.duration_secs),
+                    songs::album_art_path.eq(&row.album_art_path),
+                    songs::is_analyzed.eq(row.is_analyzed),
+                    songs::language.eq(&row.language),
+                    songs::transcript_source.eq(&row.transcript_source),
+                    songs::is_video.eq(row.is_video),
+                    songs::payload.eq(&row.payload),
+                ))
+                .execute(conn)?;
+        }
+        Ok(())
     })
 }
 
@@ -702,6 +734,52 @@ mod tests {
             [("배치기".to_string(), "반갑습니다".to_string(), false)]
         );
         assert!(!set_names_swapped_on(&mut conn, "/m/gone.mp3", true).unwrap());
+        drop_library(conn, &path);
+    }
+
+    #[test]
+    fn two_files_with_the_same_content_keep_their_own_titles() {
+        let (mut conn, path) = temp_library("same-content");
+        for name in ["노래", "노래 사본"] {
+            let mut song = legacy_song(&format!("/m/{name}.mp3"));
+            song.file_hash = "same".into();
+            song.title = name.into();
+            insert_song_row(&mut conn, &NewSongRow::from_song(&song).unwrap()).unwrap();
+        }
+        let mut analyzed = legacy_song("/m/노래 사본.mp3");
+        analyzed.title = "노래 사본".into();
+        analyzed.is_analyzed = true;
+        analyzed.key = Some("Am".into());
+
+        update_song_fields_on(&mut conn, "same", &analyzed).unwrap();
+
+        let titles: Vec<String> = names(&mut conn).into_iter().map(|row| row.0).collect();
+        assert_eq!(titles, ["노래 사본", "노래"]);
+        let analyzed_rows = songs::table
+            .filter(songs::is_analyzed.eq(true))
+            .count()
+            .get_result::<i64>(&mut conn)
+            .unwrap();
+        assert_eq!(analyzed_rows, 2, "the analysis belongs to the content");
+        drop_library(conn, &path);
+    }
+
+    #[test]
+    fn songs_keep_their_settings_when_their_folder_is_moved() {
+        let (mut conn, path) = temp_library("moved-folder");
+        let mut song = legacy_song("/old/a.mp3");
+        song.source_id = Some("old".into());
+        song.key_offset = -2;
+        insert_song_row(&mut conn, &NewSongRow::from_song(&song).unwrap()).unwrap();
+
+        // The new folder's scan now finds the file elsewhere and prunes this
+        // row, as after a move inside one folder.
+        move_songs_to_source_on(&mut conn, "old", "new").unwrap();
+        let removed = delete_songs_at_paths_on(&mut conn, "new", &["/old/a.mp3".into()]).unwrap();
+
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].source_id.as_deref(), Some("new"));
+        assert_eq!(removed[0].key_offset, -2);
         drop_library(conn, &path);
     }
 

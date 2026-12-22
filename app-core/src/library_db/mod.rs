@@ -52,8 +52,8 @@ pub(crate) use songs::{
     append_songs_for_scan, backfill_source_ids, count_songs, delete_song_by_path,
     delete_songs_at_paths, delete_songs_for_source, insert_song, load_all_songs,
     load_original_mix_songs, load_song_by_hash, load_song_by_hash_and_source,
-    load_song_path_strings, load_songs_by_hashes, read_library_meta, rekey_song,
-    replace_all_songs_sorted, set_names_swapped, song_path_exists, update_library_meta,
+    load_song_path_strings, load_songs_by_hashes, move_songs_to_source, read_library_meta,
+    rekey_song, replace_all_songs_sorted, set_names_swapped, song_path_exists, update_library_meta,
     update_song_fields, update_source_scan_meta,
 };
 

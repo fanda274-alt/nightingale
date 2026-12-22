@@ -1297,10 +1297,16 @@ pub fn reanalyze_force_transcribe(target: SongTarget) -> Result<usize, String> {
 
 // Refresh metadata such as artist and cover art without touching analysis-derived fields.
 fn refresh_metadata_one(file_hash: &str, cache: &CacheDir) -> Result<bool, String> {
-    let Some(mut song) = library_db::load_song_by_hash(file_hash).map_err(|e| e.to_string())?
-    else {
-        return Ok(false);
-    };
+    let songs =
+        library_db::load_songs_by_hashes(&[file_hash.to_string()]).map_err(|e| e.to_string())?;
+    let mut refreshed = false;
+    for song in songs {
+        refreshed |= refresh_file_metadata(song, cache)?;
+    }
+    Ok(refreshed)
+}
+
+fn refresh_file_metadata(mut song: Song, cache: &CacheDir) -> Result<bool, String> {
     if song.usdx.is_some() || crate::playback::song_is_nge(&song) {
         return Ok(false);
     }
@@ -1310,7 +1316,7 @@ fn refresh_metadata_one(file_hash: &str, cache: &CacheDir) -> Result<bool, Strin
         .refresh_metadata(&mut song, cache)
         .map_err(|e| e.to_string())?;
     song.set_names_swapped(swapped);
-    library_db::update_song_fields(file_hash, &song).map_err(|e| e.to_string())?;
+    library_db::update_song_fields(&song.file_hash, &song).map_err(|e| e.to_string())?;
     Ok(true)
 }
 

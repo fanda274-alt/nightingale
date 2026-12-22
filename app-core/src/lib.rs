@@ -171,7 +171,15 @@ pub fn set_library_source(source: LibrarySource) -> Result<AppConfig, String> {
         && previous != entry.id
     {
         library_db::bump_scan_generation();
-        library_db::delete_songs_for_source(&previous).map_err(|error| error.to_string())?;
+        // The scan of the new folder removes the songs it does not find there.
+        // Those it finds (the folder was moved, or copied to another drive)
+        // keep the singer's key and tempo and their swapped names.
+        if matches!(entry.source, LibrarySource::Folder { .. }) {
+            library_db::move_songs_to_source(&previous, &entry.id)
+        } else {
+            library_db::delete_songs_for_source(&previous)
+        }
+        .map_err(|error| error.to_string())?;
         library_db::delete_playlists_for_source(&previous).map_err(|error| error.to_string())?;
         library_db::analysis_queue_prune_orphans().map_err(|error| error.to_string())?;
         sync_library_meta(&config)?;

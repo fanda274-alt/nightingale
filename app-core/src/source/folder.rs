@@ -112,6 +112,10 @@ impl MediaSource for FolderSource {
         flush_batch(&mut batch, generation);
 
         if library_db::scan_generation_is_current(generation) {
+            // Not at the prune: a moved file's place in the queue would go too.
+            if !stale.is_empty() {
+                let _ = library_db::analysis_queue_prune_orphans();
+            }
             sync_folder_playlists(&self.id, &self.root);
         }
         Ok(())
