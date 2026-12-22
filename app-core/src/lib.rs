@@ -49,7 +49,7 @@ pub use cache::{
 };
 pub use config::{
     AnalysisDefaults, AppConfig, ConfigNotSaved, LibrarySource, LibrarySourceEntry,
-    LightAnalysisSuggestion, WindowState,
+    LightAnalysisSuggestion, WindowState, position_on_screen,
 };
 pub use hardware::{AnalysisTuning, analysis_tuning};
 pub use library_db::{init_library, library_db_path};

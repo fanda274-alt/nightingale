@@ -101,6 +101,7 @@ below.
 - Two files with the same content keep their own titles; analyzing or refreshing one no longer renames the other.
 - - Picking another result for a downloaded song no longer deletes the song first. The old one stays, ready to sing, until the new video has been downloaded and added to the library; if the download fails or is cancelled, nothing is lost.
 - - Find Songs: with “Download the ★ result right away” on, the song is now also downloaded when you leave the page or switch the tab while the search is still running. Pressing “Retry” twice no longer shows an error.
+- - The desktop and playback windows always open at a usable size, completely on the screen. Closing Nightingale while it is minimized or in full screen no longer saves that size as the window size (a minimized one opened as a tiny strip from then on), and a size larger than the screen, also the first one on a screen set to 150 %, is made to fit.
 
 ## [1.4.1] - 2026-11-09
 

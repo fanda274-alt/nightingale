@@ -475,6 +475,46 @@ pub struct WindowState {
     pub maximized: bool,
 }
 
+/// A saved size below this was a minimized window's, not one the user chose.
+const SMALLEST_WINDOW: (u32, u32) = (320, 240);
+
+impl WindowState {
+    /// The content size to open the window with, in physical pixels: the saved
+    /// one if it is usable, else `default`, made to fit into `room`.
+    pub fn content_size(&self, default: (u32, u32), room: (u32, u32)) -> (u32, u32) {
+        let usable = |size: &(u32, u32)| size.0 >= SMALLEST_WINDOW.0 && size.1 >= SMALLEST_WINDOW.1;
+        let size = self
+            .width
+            .zip(self.height)
+            .filter(usable)
+            .unwrap_or(default);
+        if usable(&room) {
+            (size.0.min(room.0), size.1.min(room.1))
+        } else {
+            size
+        }
+    }
+}
+
+/// Moves a window that sticks out of the screen's work area back into it.
+pub fn position_on_screen(
+    at: (i32, i32),
+    size: (u32, u32),
+    area_at: (i32, i32),
+    area_size: (u32, u32),
+) -> (i32, i32) {
+    let inside = |at: i32, size: u32, area_at: i32, area_size: u32| {
+        let last = area_at
+            .saturating_add_unsigned(area_size)
+            .saturating_sub_unsigned(size);
+        at.min(last).max(area_at)
+    };
+    (
+        inside(at.0, size.0, area_at.0, area_size.0),
+        inside(at.1, size.1, area_at.1, area_size.1),
+    )
+}
+
 impl AppConfig {
     pub fn default_data_path() -> PathBuf {
         crate::cache::default_nightingale_dir()
@@ -1374,7 +1414,8 @@ mod page_save_tests {
     use serde_json::json;
 
     use super::{
-        AnalysisDefaults, AppConfig, LibrarySource, LightAnalysisSuggestion, salvage_config,
+        AnalysisDefaults, AppConfig, LibrarySource, LightAnalysisSuggestion, WindowState,
+        position_on_screen, salvage_config,
     };
 
     fn object(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
@@ -1716,6 +1757,50 @@ mod page_save_tests {
         let mut answered = separator_only.clone();
         answered.light_settings_notice_dismissed = Some(true);
         assert_eq!(answered.light_analysis_suggestion(false, CAR_PC), None);
+    }
+
+    #[test]
+    fn a_window_opens_with_a_size_that_fits_the_screen() {
+        let saved = |width, height| WindowState {
+            width: Some(width),
+            height: Some(height),
+            maximized: false,
+        };
+        let default = (1280, 720);
+        let room = (1904, 1023);
+        assert_eq!(saved(1400, 800).content_size(default, room), (1400, 800));
+        assert_eq!(WindowState::default().content_size(default, room), default);
+
+        // Saved while the window was minimized.
+        assert_eq!(saved(144, 22).content_size(default, room), default);
+        assert_eq!(saved(0, 0).content_size(default, room), default);
+        // Larger than the screen.
+        assert_eq!(saved(1936, 1088).content_size(default, room), room);
+        assert_eq!(saved(1000, 1080).content_size(default, room), (1000, 1023));
+        // 1280x720 at 150 %.
+        assert_eq!(
+            WindowState::default().content_size((1920, 1080), room),
+            room
+        );
+        // No monitor gave a size.
+        assert_eq!(saved(1400, 800).content_size(default, (0, 0)), (1400, 800));
+    }
+
+    #[test]
+    fn a_window_that_sticks_out_is_moved_onto_the_screen() {
+        let screen = (1920, 1032);
+        let put = |at, size| position_on_screen(at, size, (0, 0), screen);
+        assert_eq!(put((26, 26), (1296, 729)), (26, 26));
+        assert_eq!(put((26, 26), (1920, 1032)), (0, 0));
+        assert_eq!(put((900, 500), (1296, 729)), (624, 303));
+        assert_eq!(put((-8, -300), (1296, 729)), (0, 0));
+        // A second monitor to the left, with its taskbar at the top.
+        assert_eq!(
+            position_on_screen((-1900, 0), (1296, 729), (-1920, 40), (1920, 1040)),
+            (-1900, 40)
+        );
+        // Larger than the screen: the title bar stays reachable.
+        assert_eq!(put((50, 50), (2000, 1100)), (0, 0));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::{
 };
 
 use app_api::{CommandRuntime, CommandState};
-use app_core::{AppConfig, SongsStore, WindowState};
+use app_core::{AppConfig, SongsStore, WindowState, position_on_screen};
 use backgrounds::import_custom_background;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use microphones::{
@@ -18,8 +18,8 @@ use microphones::{
 use serde_json::Value;
 use server::{AppState as RemoteAppState, EventBus};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalSize, RunEvent, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 
 #[derive(Clone)]
@@ -126,14 +126,8 @@ async fn serve_remote(listener: tokio::net::TcpListener, state: RemoteAppState) 
     }
 }
 
-#[derive(Clone)]
-struct TrackedWindowState {
-    state: WindowState,
-    latest_size: Option<PhysicalSize<u32>>,
-}
-
 #[derive(Default)]
-struct WindowStates(Arc<Mutex<HashMap<String, TrackedWindowState>>>);
+struct WindowStates(Arc<Mutex<HashMap<String, WindowState>>>);
 
 fn saved_window_state(config: &AppConfig, label: &str) -> WindowState {
     match label {
@@ -158,51 +152,52 @@ fn save_window_state(label: &str, state: WindowState) {
     });
 }
 
-fn snapshot_window_state(
-    states: &Arc<Mutex<HashMap<String, TrackedWindowState>>>,
-    label: &str,
-    maximized: bool,
-) -> Option<WindowState> {
-    let mut states = states.lock().ok()?;
-    let tracked = states.get_mut(label)?;
-    tracked.state.maximized = maximized;
-    if !maximized {
-        if let Some(size) = tracked.latest_size {
-            tracked.state.width = Some(size.width);
-            tracked.state.height = Some(size.height);
+/// Keeps the size the window has on its own. A minimized or fullscreen window
+/// reports one it must not come back with, so what was known before stays.
+fn track_window_size(window: &WebviewWindow, state: &mut WindowState) {
+    if window.is_minimized().unwrap_or(false) || window_immersive(window.clone()).unwrap_or(false) {
+        return;
+    }
+    state.maximized = window.is_maximized().unwrap_or(false);
+    if !state.maximized {
+        if let Ok(size) = window.inner_size() {
+            state.width = Some(size.width);
+            state.height = Some(size.height);
         }
     }
-    Some(tracked.state.clone())
+}
+
+fn save_tracked_window(window: &WebviewWindow) {
+    let states = window.state::<WindowStates>().inner().0.clone();
+    let state = states.lock().ok().and_then(|mut states| {
+        let state = states.get_mut(window.label())?;
+        track_window_size(window, state);
+        Some(state.clone())
+    });
+    if let Some(state) = state {
+        save_window_state(window.label(), state);
+    }
 }
 
 fn register_window_state(window: &WebviewWindow, state: WindowState) {
     let label = window.label().to_string();
     let states = window.state::<WindowStates>().inner().0.clone();
     if let Ok(mut states) = states.lock() {
-        states.insert(
-            label.clone(),
-            TrackedWindowState {
-                state,
-                latest_size: None,
-            },
-        );
+        states.insert(label.clone(), state);
     }
     let app = window.app_handle().clone();
     let tracked_window = window.clone();
     window.on_window_event(move |event| match event {
-        WindowEvent::Resized(size) => {
+        // Asking the window for its state would slow a drag down on macOS; there
+        // the size is only taken when the window closes.
+        WindowEvent::Resized(_) if !cfg!(target_os = "macos") => {
             if let Ok(mut states) = states.lock() {
                 if let Some(state) = states.get_mut(&label) {
-                    state.latest_size = Some(*size);
+                    track_window_size(&tracked_window, state);
                 }
             }
         }
-        WindowEvent::CloseRequested { .. } => {
-            let maximized = tracked_window.is_maximized().unwrap_or(false);
-            if let Some(state) = snapshot_window_state(&states, &label, maximized) {
-                save_window_state(&label, state);
-            }
-        }
+        WindowEvent::CloseRequested { .. } => save_tracked_window(&tracked_window),
         WindowEvent::Destroyed if label == "main" => app.exit(0),
         // Normally the playback window publishes "no song" before it closes;
         // if it went without, the analyzer would stay at idle priority.
@@ -213,9 +208,11 @@ fn register_window_state(window: &WebviewWindow, state: WindowState) {
     });
 }
 
+/// Gives a new window its saved size, or its default one, so that all of it is
+/// on the screen, and keeps track of it from then on.
 fn configure_window_state(window: &WebviewWindow, state: WindowState) {
-    if let (Some(width), Some(height)) = (state.width, state.height) {
-        let _ = window.set_size(PhysicalSize::new(width, height));
+    if let Err(error) = place_window(window, &state) {
+        tracing::warn!("could not place the {} window: {error}", window.label());
     }
     if state.maximized {
         let _ = window.maximize();
@@ -223,13 +220,43 @@ fn configure_window_state(window: &WebviewWindow, state: WindowState) {
     register_window_state(window, state);
 }
 
-fn save_open_window_states(app: &AppHandle) {
-    let states = app.state::<WindowStates>().inner().0.clone();
-    for (label, window) in app.webview_windows() {
-        let maximized = window.is_maximized().unwrap_or(false);
-        if let Some(state) = snapshot_window_state(&states, &label, maximized) {
-            save_window_state(&label, state);
+fn place_window(window: &WebviewWindow, state: &WindowState) -> tauri::Result<()> {
+    let (inner, outer) = (window.inner_size()?, window.outer_size()?);
+    let frame = (
+        outer.width.saturating_sub(inner.width),
+        outer.height.saturating_sub(inner.height),
+    );
+    let monitor = match window.current_monitor()? {
+        Some(monitor) => Some(monitor),
+        None => window.primary_monitor()?,
+    };
+    let area = monitor.as_ref().map(|monitor| *monitor.work_area());
+    let room = area.map_or((0, 0), |area| {
+        (
+            area.size.width.saturating_sub(frame.0),
+            area.size.height.saturating_sub(frame.1),
+        )
+    });
+    let (width, height) = state.content_size((inner.width, inner.height), room);
+    window.set_size(PhysicalSize::new(width, height))?;
+    if let Some(area) = area {
+        let at = window.outer_position()?;
+        let (x, y) = position_on_screen(
+            (at.x, at.y),
+            (width + frame.0, height + frame.1),
+            (area.position.x, area.position.y),
+            (area.size.width, area.size.height),
+        );
+        if (x, y) != (at.x, at.y) {
+            window.set_position(PhysicalPosition::new(x, y))?;
         }
+    }
+    Ok(())
+}
+
+fn save_open_window_states(app: &AppHandle) {
+    for window in app.webview_windows().values() {
+        save_tracked_window(window);
     }
 }
 
@@ -309,23 +336,16 @@ fn minimize_window(window: WebviewWindow) -> Result<(), String> {
     window.minimize().map_err(|e| e.to_string())
 }
 
+/// Sizes a window the page opened as it was last time and keeps track of it.
 #[tauri::command]
-fn load_window_state(label: String) -> Result<WindowState, String> {
-    match label.as_str() {
-        "main" | "playback" => Ok(saved_window_state(&AppConfig::load(), &label)),
-        _ => Err("unsupported window label".into()),
-    }
-}
-
-#[tauri::command]
-fn track_window_state(app: AppHandle, label: String) -> Result<(), String> {
+fn restore_window_state(app: AppHandle, label: String) -> Result<(), String> {
     if label != "main" && label != "playback" {
         return Err("unsupported window label".into());
     }
     let window = app
         .get_webview_window(&label)
         .ok_or_else(|| "window not found".to_string())?;
-    register_window_state(&window, saved_window_state(&AppConfig::load(), &label));
+    configure_window_state(&window, saved_window_state(&AppConfig::load(), &label));
     Ok(())
 }
 
@@ -351,8 +371,7 @@ pub fn run() {
             frontend_ready,
             window_immersive,
             minimize_window,
-            load_window_state,
-            track_window_state,
+            restore_window_state,
             import_custom_background,
             get_media_endpoint,
             remote_control_info,
