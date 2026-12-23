@@ -227,6 +227,9 @@ class FakeAlignModel:
     def to(self, _device):
         return self
 
+    def modules(self):
+        return ()
+
 
 def load_align_model(language_code, device, model_name=None, model_dir=None):
     record("whisperx.load_align_model", language=language_code, device=device, model_name=model_name)

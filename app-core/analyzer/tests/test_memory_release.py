@@ -40,6 +40,9 @@ class CyclicModel:
         self.weights = np.ones(MODEL_MB * 1024 * 1024 // 8, dtype=np.float64)
         self.me = self  # a cycle: refcounting alone never frees it
 
+    def modules(self):
+        return ()
+
 
 def _rss_mib():
     return resources.process_memory().get("rss")
@@ -107,6 +110,14 @@ class RunAlignReleaseTest(unittest.TestCase):
         with GcDisabled(), resources.using_profile(profile):
             self.wc._run_align([], np.zeros(16000, np.float32), "en", "cpu")
             self.assertIsNone(self.loaded[0](), "align model still alive after _run_align")
+
+
+    def test_only_the_cpu_runs_the_first_stage_in_windows(self):
+        bounded = []
+        enter(self, mock.patch.object(self.wc, "bound_feature_encoder", bounded.append))
+        for device in ("cpu", "cuda"):
+            self.wc._run_align([], np.zeros(16000, np.float32), "en", device)
+        self.assertEqual(len(bounded), 1)
 
 
 class SeparatorReleaseTest(unittest.TestCase):

@@ -3,7 +3,7 @@
 import torch
 
 import resources
-from chunked_emissions import maybe_chunk
+from chunked_emissions import bound_feature_encoder, maybe_chunk
 from gpu import hard_free_gpu, log_vram, reset_peak_stats, vram_snapshot, gpu_model
 
 _original_torch_load = torch.load
@@ -172,11 +172,10 @@ def _align_with_loaded_model(held, raw_segments, audio, language, device, model_
         language_code=language, device=device, model_name=model_name,
     )
     held.append(align_model)
-    # On low-memory machines, bound the audio per forward pass: a
-    # whole-song segment otherwise needs several GB (chunked_emissions.py).
-    chunk_secs = resources.align_chunk_secs()
-    if device == "cpu" and chunk_secs:
-        align_model = maybe_chunk(align_model, metadata.get("type"), chunk_secs)
+    # A whole-song segment otherwise needs many GB (chunked_emissions.py).
+    if device == "cpu":
+        bound_feature_encoder(align_model)
+        align_model = maybe_chunk(align_model, metadata.get("type"), resources.align_chunk_secs())
 
     if get_align_backend() == "ctc":
         try:

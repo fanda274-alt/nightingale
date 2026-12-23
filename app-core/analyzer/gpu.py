@@ -125,8 +125,9 @@ def _load_heap_trim():
         malloc_trim.restype = ctypes.c_int
         return lambda: malloc_trim(0)
     if sys.platform == "win32":
-        # Python and torch share the UCRT heap; _heapmin is HeapCompact on it,
-        # which decommits free ranges the heap keeps after large frees.
+        # _heapmin is HeapCompact on the UCRT heap, which decommits free ranges
+        # the heap keeps after large frees. Torch for Windows has an allocator
+        # of its own that this does not reach.
         heapmin = ctypes.CDLL("ucrtbase")._heapmin
         heapmin.argtypes = ()
         heapmin.restype = ctypes.c_int

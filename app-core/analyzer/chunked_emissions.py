@@ -2,12 +2,19 @@
 
 ``whisperx.align`` and ``ctc_align`` run the align model on each segment's
 whole waveform in one forward pass. When lyrics come without line timings the
-segment is the entire vocal region (3-4 minutes), and on CPU a single pass of
-wav2vec2 needs several GB: the first conv layer alone outputs 512 x (samples/5)
-floats (~1.4 GB for 3.5 minutes) and the transformer attends over ~10k frames.
-That is far beyond what an 8 GB PC has left.
+segment is the entire vocal region (3-4 minutes), and nearly all the memory of
+such a pass goes to the feature encoder: its first conv layer alone outputs
+512 x (samples/5) floats (~1.4 GB for 3.5 minutes), and each step on it makes
+another copy. Torch for Windows keeps most of such large blocks once they are
+freed, so one 3.5-minute song took 14 GB there and held 13 GB until the
+analyzer ended.
 
-:class:`ChunkedEmissionModel` wraps the model so long inputs are run in
+:func:`bound_feature_encoder` runs the feature encoder in windows. Each of its
+frames depends on 25 ms of audio only, so the emissions stay the same. Every
+CPU machine uses it.
+
+:class:`ChunkedEmissionModel` runs the whole model in windows, for PCs with
+little memory. It wraps the model so long inputs are run in
 windows with some context on each side, keeping only each window's centre
 frames. wav2vec2's feature encoder has a 400-sample receptive field and a
 320-sample stride, so with window starts on a 320-sample grid the stitched
@@ -34,6 +41,7 @@ from types import SimpleNamespace
 
 FRAME_STRIDE = 320  # samples per wav2vec2 output frame at 16 kHz
 RECEPTIVE_FIELD = 400
+ENCODER_WINDOW_FRAMES = 500  # 10 s
 
 
 def frame_seconds(n_samples: int, num_frames: int, sample_rate: int = 16000) -> float:
@@ -57,6 +65,70 @@ def _cat(pieces, dim: int):
     import torch
 
     return torch.cat(pieces, dim=dim)
+
+
+def _song_wide_norm(encoder, waveform):
+    """The first conv layer's GroupNorm (one group per channel, normalised over
+    time) with its statistics fixed to those of the whole ``waveform``."""
+    import torch
+
+    conv, norm = encoder.conv_layers[0].conv, encoder.conv_layers[0].layer_norm
+    kernel, stride = conv.kernel_size[0], conv.stride[0]
+    window = ENCODER_WINDOW_FRAMES * FRAME_STRIDE
+    count, total, squares = 0, 0.0, 0.0
+    for start in range(0, waveform.shape[-1] - kernel + 1, window):
+        out = conv(waveform[:, None, start:start + window + kernel - stride])[0]
+        n, mean = out.shape[1], out.mean(dim=1).double()
+        count += n
+        total = total + n * mean
+        squares = squares + n * (out.var(dim=1, correction=0).double() + mean ** 2)
+    mean = total / count
+    fixed = torch.nn.BatchNorm1d(norm.num_channels, eps=norm.eps).eval()
+    fixed.running_mean = mean.to(waveform.dtype)
+    fixed.running_var = (squares / count - mean ** 2).to(waveform.dtype)
+    fixed.weight, fixed.bias = norm.weight, norm.bias
+    return fixed
+
+
+def _windowed_forward(encoder):
+    import torch
+
+    whole = encoder.forward
+    first = encoder.conv_layers[0]
+
+    # torchaudio passes the padded lengths too and returns (frames, lengths)
+    # with the frames in dim 1; transformers has them in dim 2.
+    def forward(waveform, *lengths):
+        frames = (waveform.shape[-1] - RECEPTIVE_FIELD) // FRAME_STRIDE + 1
+        if frames <= ENCODER_WINDOW_FRAMES or any(x is not None for x in lengths):
+            return whole(waveform, *lengths)
+
+        norm = getattr(first, "layer_norm", None)
+        over_time = isinstance(norm, torch.nn.GroupNorm)
+        if over_time:
+            first.layer_norm = _song_wide_norm(encoder, waveform)
+        try:
+            pieces = []
+            for start in range(0, frames, ENCODER_WINDOW_FRAMES):
+                end = min(frames, start + ENCODER_WINDOW_FRAMES)
+                last = (end - 1) * FRAME_STRIDE + RECEPTIVE_FIELD
+                pieces.append(whole(waveform[:, start * FRAME_STRIDE:last], *lengths))
+        finally:
+            if over_time:
+                first.layer_norm = norm
+        if lengths:
+            return _cat([features for features, _ in pieces], dim=1), None
+        return _cat(pieces, dim=2)
+
+    return forward
+
+
+def bound_feature_encoder(model) -> None:
+    """Make ``model`` (transformers or torchaudio wav2vec2) run its feature
+    encoder over long audio in windows, with the frames of a single pass."""
+    for module in model.modules():
+        if hasattr(module, "conv_layers"):
+            module.forward = _windowed_forward(module)
 
 
 class ChunkedEmissionModel:
