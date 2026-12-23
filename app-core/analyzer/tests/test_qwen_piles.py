@@ -10,6 +10,7 @@ numpy is needed; whisperx and the aligners are replaced by fakes.
 """
 
 import contextlib
+import itertools
 import json
 import os
 import sys
@@ -54,6 +55,21 @@ def timed_words(times, lines=LINES):
     return [{"word": w, "start": float(s), "end": float(e)} for w, (s, e) in zip(words, times, strict=True)]
 
 
+def wav2vec2_segment(text, words):
+    chars = []
+    for word in words:
+        if word["end"] <= word["start"]:
+            del word["start"], word["end"]
+        if chars:
+            chars.append({"char": " "})
+        size = len(word["word"])
+        for i, char in enumerate(word["word"]):
+            chars.append({"char": char})
+            if "start" in word:
+                chars[-1]["start"] = word["start"] + (word["end"] - word["start"]) * i / size
+    return {"text": text, "words": words, "chars": chars}
+
+
 class QwenAlignerTest(unittest.TestCase):
     def setUp(self):
         self.addCleanup(resources.set_active_profile, None)
@@ -88,19 +104,11 @@ class QwenAlignerTest(unittest.TestCase):
             self.calls.append("wav2vec2")
             if wav2vec2_error is not None:
                 raise wav2vec2_error
-            words = timed_words(wav2vec2_times, lines) if wav2vec2_times else []
-            chars = []
-            for word in words:
-                if word["end"] <= word["start"]:
-                    del word["start"], word["end"]
-                if chars:
-                    chars.append({"char": " "})
-                size = len(word["word"])
-                for i, char in enumerate(word["word"]):
-                    chars.append({"char": char})
-                    if "start" in word:
-                        chars[-1]["start"] = word["start"] + (word["end"] - word["start"]) * i / size
-            return {"segments": [{"text": " ".join(lines), "words": words, "chars": chars}]}
+            words = iter(timed_words(wav2vec2_times, lines) if wav2vec2_times else [])
+            return {"segments": [
+                wav2vec2_segment(part["text"], list(itertools.islice(words, len(part["text"].split()))))
+                for part in raw_segments
+            ]}
 
         qwen = types.ModuleType("qwen_align")
         qwen.QwenUnsupportedError = type("QwenUnsupportedError", (Exception,), {})
@@ -309,14 +317,57 @@ class QwenAlignerTest(unittest.TestCase):
         self.assertEqual([part[0] for part in self.passages], [LINES])
         self.assert_every_line_is_readable(segments)
 
-    def test_with_line_times_piled_words_stay_in_their_line(self):
+    def run_with_line_times(self, qwen_times=LONG_TIMES, **kwargs):
         windows = [{"start": s, "end": e} for s, e in zip(self.LONG_STARTS, self.LONG_STARTS[1:] + [73])]
+        heard = [(s + 0.1, e) for s, e in self.LONG_TIMES]
+        result = self.run_align(qwen_times, lines=self.LONG, windows=windows,
+                                **{"wav2vec2_times": heard, "audio": self.long_vocals(), **kwargs})
+        self.assertEqual((self.calls, result["timing"]), (["qwen", "wav2vec2"], "lrc_sync"))
+        self.assert_every_line_is_readable(result["segments"], self.LONG)
+        return result["segments"]
+
+    def test_with_line_times_piled_words_stay_in_their_line(self):
         qwen = list(self.LONG_TIMES)
         qwen[4] = qwen[5] = (22.1, 22.1)
-        result = self.run_align(qwen, lines=self.LONG, windows=windows, audio=self.long_vocals())
-        self.assertEqual((self.calls, result["timing"]), (["qwen"], "lrc_sync"))
-        self.assert_every_line_is_readable(result["segments"], self.LONG)
-        self.assertEqual([s["start"] for s in result["segments"]], [2, 5, 22.1, 25, 28, 42, 64, 69])
+        segments = self.run_with_line_times(qwen)
+        self.assertEqual([s["start"] for s in segments], [2, 5, 22.1, 25, 28, 42, 64, 69])
+
+    def test_with_line_times_syllables_keep_the_times_wav2vec2_heard(self):
+        segments = self.run_with_line_times()
+        self.assertEqual([s["start"] for s in segments], self.LONG_STARTS)
+        words = [w for s in segments for w in s["words"]]
+        self.assertEqual(words[0]["fill"], [[0.4, 0.333], [0.7, 0.667]])
+        self.assertTrue(all("fill" in w for w in words))
+
+    # The second line, sung from 5 s on, is piled up on its last syllable.
+    LATE = [*LONG_TIMES[:2], (7.8, 7.8), (7.8, 7.8), *LONG_TIMES[4:]]
+
+    def test_with_line_times_a_line_qwen_piles_up_keeps_the_wav2vec2_timing(self):
+        # Its five syllables are held for four seconds.
+        audio = vocals(80, ((2, 9), *((s, s + 3) for s in self.LONG_STARTS[2:])))
+        heard = [*self.LONG_TIMES[:2], (5.1, 7), (7, 9), *self.LONG_TIMES[4:]]
+        segments = self.run_with_line_times(self.LATE, wav2vec2_times=heard, audio=audio)
+        self.assertEqual([s["start"] for s in segments], [2, 5.1, 22, 25, 28, 42, 64, 69])
+
+    def test_with_line_times_a_line_wav2vec2_stretches_over_a_pause_stays(self):
+        heard = [*self.LONG_TIMES[:2], (5.1, 6), (11, 11.5), *self.LONG_TIMES[4:]]
+        segments = self.run_with_line_times(self.LATE, wav2vec2_times=heard)
+        self.assertEqual([s["start"] for s in segments], [2, 7.8, 22, 25, 28, 42, 64, 69])
+
+    def test_with_line_times_a_piled_line_never_runs_into_the_ones_around_it(self):
+        for heard in ([(1.5, 5), (6, 8)], [(5.1, 7), (22.5, 24)]):
+            with self.subTest(heard=heard):
+                self.calls.clear()
+                segments = self.run_with_line_times(
+                    self.LATE, wav2vec2_times=[*self.LONG_TIMES[:2], *heard, *self.LONG_TIMES[4:]])
+                self.assertEqual([s["start"] for s in segments], [2, 7.8, 22, 25, 28, 42, 64, 69])
+
+    def test_with_line_times_qwen_is_enough_when_wav2vec2_fails(self):
+        for error in (OSError("We couldn't connect to 'https://huggingface.co'"), MemoryError()):
+            with self.subTest(error=error):
+                self.calls.clear()
+                segments = self.run_with_line_times(wav2vec2_error=error)
+                self.assertEqual([s["start"] for s in segments], self.LONG_STARTS)
 
     def test_little_memory_uses_wav2vec2(self):
         self.run_align(PLACED, machine=LOW)

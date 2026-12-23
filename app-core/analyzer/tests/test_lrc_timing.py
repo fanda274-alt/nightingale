@@ -807,7 +807,8 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
             ]
 
         # Without line times wav2vec2 looks for the lines first; here it finds none.
-        for lrc, timing, heard in (("windows", "lrc_sync", 0), ("other_song", "ai", 1), ("none", "ai", 1)):
+        # With them it is asked for the syllables after Qwen.
+        for lrc, timing, heard in (("windows", "lrc_sync", 1), ("other_song", "ai", 1), ("none", "ai", 1)):
             with self.subTest(lrc=lrc):
                 result, _, _, calls = self.run_align(
                     lrc_shift=0.0, lrc=lrc, backend="qwen", patches={"_align_lyrics_qwen": fake_qwen},

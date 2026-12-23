@@ -123,6 +123,10 @@ def align_lyrics(
             "[nightingale:LOG] Qwen lyrics alignment unavailable; falling back to wav2vec2 path",
             flush=True,
         )
+    if qwen_first and segments:
+        segments = _check_with_wav2vec2(
+            segments, clean_lines, line_spans, line_windows, audio, language, a_device, pre_align_cleanup, active,
+        )
 
     if get_align_backend() == "wav2vec2_bert_2pass":
         import wav2vec2_bert_2pass
@@ -1609,8 +1613,40 @@ def _keep_syllables(timed: dict[int, list[dict]], placed: dict[int, list[dict]])
                 word["_syl"] = later
 
 
+def _check_with_wav2vec2(
+    segments: list[dict],
+    clean_lines: list[str],
+    line_spans: list[list[tuple[int, int, str]]],
+    line_windows: list[tuple[float, float]],
+    audio,
+    language: str,
+    device: str,
+    pre_align_cleanup,
+    active,
+) -> list[dict]:
+    """The lines Qwen timed within their windows (``segments``), with what
+    wav2vec2 hears in the same windows: the syllables of Korean words, and the
+    lines Qwen piled up."""
+    timed = _by_line(segments)
+    if not cjk.is_korean(language) and not any(_is_piled(line) for line in timed.values()):
+        return segments
+    duration = len(audio) / ALIGNMENT_SAMPLE_RATE
+    try:
+        placed = _by_line(_align_lyrics_wav2vec2(
+            clean_lines, line_spans, audio, language, 0.0, duration, device, pre_align_cleanup, line_windows, active,
+        ))
+    except Exception as e:
+        print(f"[nightingale:LOG] wav2vec2 alignment failed ({e}); Qwen's timing alone", flush=True)
+        return segments
+    _keep_syllables(timed, placed)
+    return _fill_piled_lines(
+        timed, {n: line for n, line in placed.items() if n in timed}, 0.0, duration, WINDOW_SECONDS_PER_UNIT,
+    )
+
+
 def _fill_piled_lines(
     timed: dict[int, list[dict]], placed: dict[int, list[dict]], start: float, end: float,
+    seconds_per_unit: float = MAX_SECONDS_PER_UNIT,
 ) -> list[dict]:
     """The segments of a passage: Qwen's (``timed``), with wav2vec2's (``placed``)
     for lines Qwen piled up, where these fit between the lines around them.
@@ -1626,7 +1662,7 @@ def _fill_piled_lines(
             following = timed.get(lines[-1] + 1)
             before = out[-1]["words"][-1] if out else None
             limit = following[0]["start"] if following else end
-            if _fits([placed[n] for n in lines], before["start"] if before else start, limit):
+            if _fits([placed[n] for n in lines], before["start"] if before else start, limit, seconds_per_unit):
                 out.extend(seg for n in lines for seg in placed[n])
                 if before:
                     before["end"] = min(before["end"], placed[lines[0]][0]["start"])
@@ -1641,9 +1677,9 @@ def _is_piled(line: list[dict]) -> bool:
     return all(w.get("estimated") for seg in line for w in seg["words"])
 
 
-def _fits(lines: list[list[dict]], start: float, end: float) -> bool:
-    """Whether ``lines`` were each placed in one go, after ``start`` and with
-    room to sing them before ``end``."""
+def _fits(lines: list[list[dict]], start: float, end: float, seconds_per_unit: float) -> bool:
+    """Whether ``lines`` were each placed in one go (``seconds_per_unit`` per
+    syllable at most), after ``start`` and with room to sing them before ``end``."""
     for line, following in zip(lines, [*lines[1:], None]):
         words = [w for seg in line for w in seg["words"]]
         units = sum(_units(w["word"]) for w in words)
@@ -1654,7 +1690,7 @@ def _fits(lines: list[list[dict]], start: float, end: float) -> bool:
             or first <= start
             or limit - first < units * MIN_GAP_SECONDS_PER_UNIT
             or words[-1]["start"] >= limit
-            or words[-1]["end"] - first > units * MAX_SECONDS_PER_UNIT
+            or words[-1]["end"] - first > units * seconds_per_unit
         ):
             return False
         start = first
