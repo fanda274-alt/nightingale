@@ -47,8 +47,10 @@ MAX_SEGMENT_SECONDS = 285.0
 # phonemes that whisper's segment bounds may clip.
 SLICE_PAD_SECONDS = 0.2
 
-# Bound peak memory: align at most this many segments per forward pass.
+# Bound peak memory: align at most this many segments per forward pass. The CPU
+# gains no speed from more than two, which only need more memory.
 INFERENCE_BATCH = 8
+CPU_INFERENCE_BATCH = 2
 
 _MIN_SAMPLES = 400
 
@@ -137,6 +139,8 @@ def qwen_align(raw_segments, audio, language: str, device: str) -> dict:
             import resources
 
             batch = max(1, resources.qwen_batch(INFERENCE_BATCH))
+            if device == "cpu":
+                batch = min(batch, CPU_INFERENCE_BATCH)
             for b in range(0, len(todo), batch):
                 chunk = todo[b:b + batch]
                 audios = [prepared[i]["arr"] for i in chunk]

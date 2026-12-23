@@ -9,6 +9,7 @@ Run from ``app-core/analyzer``: ``python -m unittest discover tests``. Only
 numpy is needed; whisperx and the aligners are replaced by fakes.
 """
 
+import contextlib
 import json
 import os
 import sys
@@ -332,6 +333,45 @@ class QwenAlignerTest(unittest.TestCase):
             with self.subTest(machine=machine), self.assertRaises(MemoryError):
                 self.run_align(PLACED, machine=machine, wav2vec2_error=MemoryError())
         self.assertEqual(self.calls, ["wav2vec2"] * 2)
+
+
+class QwenBatchTest(unittest.TestCase):
+    def batches(self, device, profile):
+        """How many of ten segments every pass of the model gets."""
+        sizes = []
+
+        class Processor:
+            def prepare_forced_aligner_inputs(self, audio, transcript, language):
+                sizes.append(len(audio))
+                return mock.MagicMock(), transcript
+
+            def decode_forced_alignment(self, word_lists, **_):
+                return [[{"text": text, "start_time": 0.1, "end_time": 0.5}] for text in word_lists]
+
+        model = mock.MagicMock()
+        model.to.return_value = model
+        transformers = {
+            "AutoProcessor": mock.Mock(from_pretrained=lambda *a, **k: Processor()),
+            "AutoModelForTokenClassification": mock.Mock(from_pretrained=lambda *a, **k: model),
+        }
+        torch = {"is_tensor": lambda x: False, "inference_mode": contextlib.nullcontext,
+                 "bfloat16": "bfloat16", "float32": "float32"}
+        gpu = {"gpu_model": lambda label: contextlib.nullcontext([])}
+        with stubbed({"transformers": transformers, "torch": torch, "gpu": gpu, "whisper_compat": {"detect_device": None}},
+                     fresh=["qwen_align"]), \
+                resources.using_profile(resources.select_profile(device, machine=profile)):
+            import qwen_align
+            result = qwen_align.qwen_align(
+                [{"text": str(i), "start": i, "end": i + 1} for i in range(10)],
+                np.zeros(10 * SR, np.float32), "ko", device,
+            )
+        self.assertEqual([w["word"] for w in result["word_segments"]], [str(i) for i in range(10)])
+        return sizes
+
+    def test_the_cpu_takes_two_segments_at_a_time(self):
+        # A larger batch only needs more memory there.
+        self.assertEqual(self.batches("cpu", FULL), [2] * 5)
+        self.assertEqual(self.batches("cuda", FULL), [8, 2])
 
 
 class QwenTranscriptionTest(unittest.TestCase):

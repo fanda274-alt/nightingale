@@ -87,7 +87,7 @@ below.
 - Cancelling a song while it is still looking up its lyrics or TJ video no longer makes the next song restart the analyzer and run with its lightest settings, and pressing Analyze again right after the cancel now queues the song instead of doing nothing.
 - Analysis on PCs without an NVIDIA graphics card no longer crashes with large batch sizes. They are no faster there, so Nightingale uses a smaller one that suits the processor.
 - With Qwen lyric timing, lines now come much closer to when they are sung. In one go over a whole song, Qwen put lines up to 45 seconds off and made others flash by unseen, mostly from a repeated chorus on. WhisperX now finds the lines first, and Qwen times them in parts of up to half a minute, which takes a little longer. PCs with little memory use WhisperX alone, because Qwen needs more than they have. Korean words still colour syllable by syllable where the two agree on when a word is sung. Songs already analyzed need “Realign” once.
-- Timing the lyrics of a whole song without an NVIDIA graphics card now needs about 3 GB of memory instead of up to 14 GB, which could leave a Windows PC with 32 GB almost none. The timing stays the same.
+- Timing the lyrics of a whole song on a PC without an NVIDIA graphics card now needs less than half the memory. It could take up to 19 GB, leaving a Windows PC with 32 GB almost none. The timing stays the same.
 - With Qwen lyric timing and lyrics that come with line times, lines no longer start up to a second early.
 - The last lines of a song are no longer left out when the analyzer times them after the end of the song.
 - The first and last words of a song are no longer cut off or squeezed together when the singer takes a breath between them and the rest.
