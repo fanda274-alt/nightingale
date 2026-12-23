@@ -1028,8 +1028,12 @@ def _settle_word_ends(segments: list[dict], audio, active=None) -> None:
         # A Korean word's syllables are timed (``_syl``): it is still being
         # sung until its last syllable starts, so a pause before then (a
         # breath between 사랑 and 해) must not end it -- the colour would
-        # reach the last syllable before it is sung.
-        sung_from = max([start] + [t for t, _ in word.get("_syl") or () if t < limit])
+        # reach the last syllable before it is sung. A syllable timed in silence
+        # is not sung there.
+        sung_from = max([start] + [
+            t for t, _ in word.get("_syl") or ()
+            if t < limit and active[int(t / hop):int(t / hop) + min_silence].any()
+        ])
         first = int(sung_from / hop)
         last = min(frames, int(math.ceil(limit / hop)))
         voiced = next((f for f in range(first, last) if active[f]), None)
@@ -1403,6 +1407,10 @@ PASSAGE_PAD_SECONDS = 0.3
 SIDE_LINES = 3
 SIDE_SECONDS = 120.0
 
+# wav2vec2's syllable times are used for a word Qwen timed when the two start it
+# within this of each other (on test songs six words in ten do).
+SYLLABLE_AGREEMENT_SECONDS = 0.2
+
 
 def _sung_spans(segments: list[dict], gaps: list[tuple[float, float]]) -> dict[int, tuple[float, float]]:
     """Where every line wav2vec2 placed is sung, as ``{line: (start, end)}``.
@@ -1560,8 +1568,10 @@ def _align_passages_qwen(
         )
         for seg in timed:
             seg["line"] += first
+        lines = _by_line(timed)
+        _keep_syllables(lines, placed)
         out.extend(_fill_piled_lines(
-            _by_line(timed), {n: placed[n] for n in range(first, last) if n in placed}, start, end,
+            lines, {n: placed[n] for n in range(first, last) if n in placed}, start, end,
         ))
     _resolve_line_overlaps(out)
     print(f"[nightingale:LOG] Qwen aligned {len(passages)} passages", flush=True)
@@ -1574,6 +1584,29 @@ def _by_line(segments: list[dict]) -> dict[int, list[dict]]:
     for seg in segments:
         lines.setdefault(seg["line"], []).append(seg)
     return lines
+
+
+def _keep_syllables(timed: dict[int, list[dict]], placed: dict[int, list[dict]]) -> None:
+    """Give Qwen's Korean words (``timed``) the syllable times wav2vec2 heard
+    (``placed``) where the two agree on when the word is sung. Qwen times whole
+    words only."""
+    for line in timed.keys() & placed.keys():
+        words, heard = (
+            [w for seg in lines[line] for w in seg["words"]] for lines in (timed, placed)
+        )
+        if [w["word"] for w in words] != [w["word"] for w in heard]:
+            continue
+        for word, other in zip(words, heard):
+            # The first syllable starts with the word, when Qwen says.
+            later = [(t, fill) for t, fill in other.get("_syl") or () if fill > 0]
+            if (
+                later
+                and not word.get("estimated")
+                and abs(word["start"] - other["start"]) <= SYLLABLE_AGREEMENT_SECONDS
+                and word["start"] < later[0][0]
+                and later[-1][0] < word["end"]
+            ):
+                word["_syl"] = later
 
 
 def _fill_piled_lines(

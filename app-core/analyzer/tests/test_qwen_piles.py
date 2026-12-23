@@ -88,10 +88,18 @@ class QwenAlignerTest(unittest.TestCase):
             if wav2vec2_error is not None:
                 raise wav2vec2_error
             words = timed_words(wav2vec2_times, lines) if wav2vec2_times else []
+            chars = []
             for word in words:
                 if word["end"] <= word["start"]:
                     del word["start"], word["end"]
-            return {"segments": [{"text": " ".join(lines), "words": words}]}
+                if chars:
+                    chars.append({"char": " "})
+                size = len(word["word"])
+                for i, char in enumerate(word["word"]):
+                    chars.append({"char": char})
+                    if "start" in word:
+                        chars[-1]["start"] = word["start"] + (word["end"] - word["start"]) * i / size
+            return {"segments": [{"text": " ".join(lines), "words": words, "chars": chars}]}
 
         qwen = types.ModuleType("qwen_align")
         qwen.QwenUnsupportedError = type("QwenUnsupportedError", (Exception,), {})
@@ -148,6 +156,18 @@ class QwenAlignerTest(unittest.TestCase):
         self.assertEqual([s["text"] for s in segments], self.LONG)
         self.assertEqual([s["start"] for s in segments], self.LONG_STARTS)
         self.assertEqual({key for s in segments for key in s}, {"text", "start", "end", "words"})
+
+    def test_syllables_keep_the_times_wav2vec2_heard(self):
+        # "바람이" is sung from 2 to 3 s for Qwen and from 2.1 s for wav2vec2.
+        heard = [(s + 0.1, e) for s, e in self.LONG_TIMES]
+        # The two disagree on when "불어요" (3-5 s) starts and "져요" (6-8 s) ends.
+        heard[1], heard[3] = (3.6, 5), (6.1, 11)
+        words = [w for s in self.run_long(wav2vec2_times=heard) for w in s["words"]]
+        self.assertEqual(words[0]["fill"], [[0.4, 0.333], [0.7, 0.667]])
+        self.assertNotIn("fill", words[1])
+        self.assertNotIn("fill", words[3])
+        self.assertTrue(all("fill" in w for w in words[4:]))
+        self.assertFalse(any("_syl" in w for w in words))
 
     def test_a_line_wav2vec2_did_not_place_goes_with_the_one_before(self):
         heard = list(self.LONG_TIMES)

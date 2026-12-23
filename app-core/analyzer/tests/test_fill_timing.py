@@ -97,6 +97,13 @@ class SettleWordEndsTest(unittest.TestCase):
             align._settle_word_ends(segments, voice(4.0, [(1.0, 2.0), (3.0, 3.5)]))
             self.assertEqual(segments[0]["words"][0]["end"], 2.4, start)
 
+    def test_a_syllable_timed_after_the_singing_does_not_keep_the_word_going(self):
+        # Sung from 1.0 to 1.7 s and again from 3.0 s; the aligner put 해 at 1.8.
+        word = {"word": "사랑해", "start": 1.0, "end": 1.9, "_syl": [(1.0, 0.0), (1.25, 1 / 3), (1.8, 2 / 3)]}
+        segments = [{"text": "사랑해", "start": 1.0, "end": 1.9, "words": [word]}, seg(("너를", 3.4, 3.9))]
+        align._settle_word_ends(segments, voice(5.0, [(1.0, 1.7), (3.0, 4.0)]))
+        self.assertAlmostEqual(word["end"], 1.7, delta=0.03)
+
     def test_breath_inside_a_timed_word_does_not_end_it_before_its_last_syllable(self):
         # "사랑해" with a breath between 랑 and 해: 해 is sung from 1.8, so the
         # word must not end (fill completely) at the breath at 1.5.
