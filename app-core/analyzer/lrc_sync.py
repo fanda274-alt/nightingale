@@ -38,17 +38,21 @@ MAX_SHIFT_SECONDS = 25.0
 SCALES = tuple(round(1.0 + 0.0025 * k, 4) for k in range(-12, 13))
 # Below this correlation the LRC pattern does not describe these vocals.
 MIN_FIT_R = 0.35
-# A shift/tempo change is applied only when it fits clearly better than the
-# LRC as written (moved at most NEAR_AS_IS_EARLY_SECONDS earlier, for stamps
-# tapped late, or NEAR_AS_IS_LATE_SECONDS later); otherwise the
-# LRC is kept as it is.
+# A shift or tempo change is applied only when it fits clearly better than the
+# LRC at its own tempo, or as written (moved at most NEAR_AS_IS_EARLY_SECONDS
+# earlier, for stamps tapped late, or NEAR_AS_IS_LATE_SECONDS later); otherwise
+# the LRC is kept as it is.
 MIN_GAIN_R = 0.03
 NEAR_AS_IS_EARLY_SECONDS = 0.6
 NEAR_AS_IS_LATE_SECONDS = 0.2
 # A larger shift or a tempo change must stand out from the fits at all other
-# shifts (distance above their median in standard deviations)...
+# shifts (distance above their median in standard deviations), or, for a shift
+# at the LRC's own tempo, beat every fit more than AMBIGUOUS_SECONDS away by
+# CLEAR_LEAD_R: the regular lines of a slow song fit fairly well at many
+# shifts, so the best one can't stand that far above the median...
 MIN_PEAK_Z = 3.5
-# ...and beat every fit more than AMBIGUOUS_SECONDS away by AMBIGUITY_R...
+CLEAR_LEAD_R = 0.2
+# ...and always beat those by AMBIGUITY_R...
 AMBIGUITY_R = 0.03
 AMBIGUOUS_SECONDS = 2.0
 # ...and every run of SECTION_LINES lines must agree with it: its own best
@@ -83,6 +87,11 @@ PART_GAIN_R = 0.05
 PART_SEARCH_SECONDS = 40.0
 # A line is roughly this long per sung syllable, for the expected-voice mask.
 SECONDS_PER_UNIT = 0.3
+# A slow song holds its notes up to twice as long. Its lines then fit nowhere
+# clearly, and are tried once more at the pace the LRC gives them: the syllables
+# take about SUNG_SHARE of a line's time, the rest is a breath.
+HELD_SECONDS_PER_UNIT = 0.6
+SUNG_SHARE = 0.9
 MIN_SUNG_SECONDS = 0.6
 # Lines starting this close to (or after) the end of the audio are not sung in it.
 END_MARGIN_SECONDS = 0.3
@@ -111,6 +120,8 @@ class LrcFit:
     part_lines: int = 0
     # How well that part fits at its own shift.
     part_r: float = 0.0
+    # Rejected because the lines fit nowhere clearly, not because they disagree.
+    unclear: bool = False
 
 
 _HANGUL = re.compile(r"[가-힣]")
@@ -129,12 +140,12 @@ def sung_units(text: str) -> int:
 
 
 def _expected_voice(
-    windows: list[tuple[float, float]], units: list[int], scale: float, frames: int, hop: float,
+    windows: list[tuple[float, float]], lengths: list[float], scale: float, frames: int, hop: float,
 ) -> np.ndarray:
     """1.0 where the LRC says singing is heard (on the audio grid, shift 0)."""
     x = np.zeros(frames, dtype=np.float64)
-    for (start, end), n in zip(windows, units):
-        sung = min(end - start, max(MIN_SUNG_SECONDS, n * SECONDS_PER_UNIT))
+    for (start, end), length in zip(windows, lengths):
+        sung = min(end - start, max(MIN_SUNG_SECONDS, length))
         a = int(round(start * scale / hop))
         b = int(round((start + sung) * scale / hop))
         a, b = max(0, a), min(frames, max(b, a + 1))
@@ -223,7 +234,24 @@ def fit_line_windows(
     if a.size < 20 or a.std() <= 1e-9:
         return LrcFit(None, reason="no usable vocal activity")
     units = [sung_units(t) for t in texts]
+    fit = _fit_lengths(windows, [n * SECONDS_PER_UNIT for n in units], a, active, hop, duration)
+    if not fit.unclear:
+        return fit
+    given = float(np.median([(end - start) / n for (start, end), n in zip(windows, units)]))
+    pace = min(HELD_SECONDS_PER_UNIT, SUNG_SHARE * given)
+    if pace <= SECONDS_PER_UNIT:
+        return fit
+    return _fit_lengths(windows, [n * pace for n in units], a, active, hop, duration)
 
+
+def _fit_lengths(
+    windows: list[tuple[float, float]], lengths: list[float], a: np.ndarray, active: np.ndarray, hop: float,
+    duration: float,
+) -> LrcFit:
+    """:func:`fit_line_windows` for lines sung for ``lengths`` seconds each.
+
+    ``a`` is ``active`` on the coarse grid.
+    """
     first = min(s for s, _ in windows)
     last = max(e for _, e in windows)
     max_lag = int(MAX_SHIFT_SECONDS / FIT_HOP)
@@ -239,7 +267,7 @@ def fit_line_windows(
     scored: dict[float, np.ndarray] = {}
     for scale in SCALES:
         lo, hi = region(scale)
-        x = _expected_voice(windows, units, scale, hi + 1, FIT_HOP)
+        x = _expected_voice(windows, lengths, scale, hi + 1, FIT_HOP)
         rs = _r_curve(x, a, lags, lo, hi)
         scored[scale] = rs
         k = int(np.argmax(rs))
@@ -247,6 +275,9 @@ def fit_line_windows(
             best = (float(rs[k]), scale, int(lags[k]))
 
     r_best, scale, lag = best
+    k = int(np.argmax(scored[1.0]))
+    if scored[1.0][k] >= r_best - MIN_GAIN_R:
+        r_best, scale, lag = float(scored[1.0][k]), 1.0, int(lags[k])
     # The LRC as written, give or take the lag of hand-tapped stamps, is the
     # usual case (the lyrics search already matched title, artist and length).
     near = (lags * FIT_HOP >= -NEAR_AS_IS_EARLY_SECONDS - 1e-9) & (lags * FIT_HOP <= NEAR_AS_IS_LATE_SECONDS + 1e-9)
@@ -256,7 +287,7 @@ def fit_line_windows(
     if r_near >= r_best - MIN_GAIN_R and r_near >= MIN_FIT_R:
         scale, lag, r_fit = 1.0, lag_near, r_near
     elif r_best < MIN_FIT_R:
-        return LrcFit(None, r=r_best, reason=f"line timings don't follow the vocals (r={r_best:.2f})")
+        return LrcFit(None, r=r_best, unclear=True, reason=f"line timings don't follow the vocals (r={r_best:.2f})")
     else:
         # Moving or re-timing the LRC needs more: the fit must stand out from
         # the fits at all other shifts, and clearly beat those far from it (in
@@ -264,14 +295,15 @@ def fit_line_windows(
         # and a tempo change can absorb an extra bar or two).
         rs_s = scored[scale]
         far = np.abs(lags - lag) * FIT_HOP > AMBIGUOUS_SECONDS
-        if far.any() and rs_s[far].max() >= r_best - AMBIGUITY_R:
-            return LrcFit(None, r=r_best, reason="line timings fit the vocals at several shifts")
+        lead = r_best - float(rs_s[far].max())
+        if lead <= AMBIGUITY_R:
+            return LrcFit(None, r=r_best, unclear=True, reason="line timings fit the vocals at several shifts")
         valid = rs_s[rs_s > -1.0]
         spread = float(valid.std()) if valid.size > 2 else 0.0
         z_best = (r_best - float(np.median(valid))) / spread if spread > 1e-9 else 0.0
-        if z_best < MIN_PEAK_Z:
-            return LrcFit(None, r=r_best, reason=f"no clear shift fits the vocals (z={z_best:.1f})")
-        off = _section_off(windows, units, a, scale, lag)
+        if z_best < MIN_PEAK_Z and not (scale == 1.0 and lead >= CLEAR_LEAD_R):
+            return LrcFit(None, r=r_best, unclear=True, reason=f"no clear shift fits the vocals (z={z_best:.1f})")
+        off = _section_off(windows, lengths, a, scale, lag)
         if off is not None:
             return LrcFit(
                 None, scale=scale, shift=lag * FIT_HOP, r=r_best,
@@ -284,7 +316,7 @@ def fit_line_windows(
     # with an extra or missing part fits at one shift early and another later.
     lo_all, hi_all = region(scale)
     part_lags = lag + np.arange(-int(PART_SEARCH_SECONDS / FIT_HOP), int(PART_SEARCH_SECONDS / FIT_HOP) + 1)
-    part_gain, part_d, part_lines, part_r = _worst_part(windows, units, a, scale, lag, part_lags, hi_all)
+    part_gain, part_d, part_lines, part_r = _worst_part(windows, lengths, a, scale, lag, part_lags, hi_all)
     if part_gain > PART_GAIN_R and part_r >= r_fit:
         return LrcFit(
             None, scale=scale, shift=shift, r=r_fit,
@@ -295,7 +327,7 @@ def fit_line_windows(
             ),
         )
 
-    shift = _refine_shift(windows, units, np.asarray(active), hop, scale, shift, lo_all, hi_all)
+    shift = _refine_shift(windows, lengths, np.asarray(active), hop, scale, shift, lo_all, hi_all)
 
     fitted: list[tuple[float, float] | None] = []
     dropped = 0
@@ -319,7 +351,7 @@ def fit_line_windows(
 
 
 def _section_off(
-    windows: list[tuple[float, float]], units: list[int], a: np.ndarray, scale: float, lag: int,
+    windows: list[tuple[float, float]], lengths: list[float], a: np.ndarray, scale: float, lag: int,
 ) -> float | None:
     """How far (s) a run of lines is off from a moved or re-timed fit, if any is."""
     order = sorted(range(len(windows)), key=lambda i: windows[i][0])
@@ -327,7 +359,7 @@ def _section_off(
     if n_sections < 2:
         return None
     hi_all = int(math.ceil((max(e for _, e in windows) + 1.0) * scale / FIT_HOP))
-    x = _expected_voice(windows, units, scale, hi_all + 1, FIT_HOP)
+    x = _expected_voice(windows, lengths, scale, hi_all + 1, FIT_HOP)
     span = int(SECTION_SEARCH_SECONDS / FIT_HOP)
     ds = np.arange(-span, span + 1)
     for part in np.array_split(np.array(order), n_sections):
@@ -347,7 +379,7 @@ def _section_off(
 
 
 def _worst_part(
-    windows: list[tuple[float, float]], units: list[int], a: np.ndarray, scale: float, lag: int,
+    windows: list[tuple[float, float]], lengths: list[float], a: np.ndarray, scale: float, lag: int,
     lags: np.ndarray, frames: int,
 ) -> tuple[float, int, int, float]:
     """The part (lines before or after a cut) that most prefers another shift.
@@ -371,7 +403,7 @@ def _worst_part(
             s1 = max(windows[i][1] for i in part)
             lo = max(0, int((s0 - 2.0) * scale / FIT_HOP))
             hi = min(frames, int(math.ceil((s1 + 1.0) * scale / FIT_HOP)))
-            x = _expected_voice([windows[i] for i in part], [units[i] for i in part], scale, frames + 1, FIT_HOP)
+            x = _expected_voice([windows[i] for i in part], [lengths[i] for i in part], scale, frames + 1, FIT_HOP)
             rs = _r_curve(x, a, lags, lo, hi)
             if rs[near].max() <= -1.0:
                 continue
@@ -383,7 +415,7 @@ def _worst_part(
 
 
 def _refine_shift(
-    windows: list[tuple[float, float]], units: list[int], active: np.ndarray, hop: float,
+    windows: list[tuple[float, float]], lengths: list[float], active: np.ndarray, hop: float,
     scale: float, shift: float, lo: int, hi: int,
 ) -> float:
     """Refine a non-zero shift to the activity frame size around the coarse result."""
@@ -391,7 +423,7 @@ def _refine_shift(
         return 0.0
     step = max(1, int(round(FIT_HOP / hop)))
     lo, hi = lo * step, hi * step
-    x = _expected_voice(windows, units, scale, hi + 1, hop)
+    x = _expected_voice(windows, lengths, scale, hi + 1, hop)
     a = active.astype(np.float64)
     base = int(round(shift / hop))
     best = (-2.0, base)

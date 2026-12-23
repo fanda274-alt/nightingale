@@ -183,6 +183,11 @@ def ballad(seed):
     return bar_grid_song(seed, bpm=72.0, layout=(8, 4, 8, 0, 8, 4, 8, 4, 8), bars_per_line=2, fill=(0.3, 0.4))
 
 
+def slow_ballad(seed):
+    """Slower still, every note held: a line is sung for most of its two bars."""
+    return bar_grid_song(seed, bpm=66.0, layout=(8, 4, 8, 0, 8, 4, 8, 4, 8), bars_per_line=2, fill=(0.45, 0.6))
+
+
 def dense_mix(seed):
     """Idol mix: a line every bar, sung nearly all through, one short break."""
     return bar_grid_song(seed, bpm=126.0, layout=(8, 8, 4, 8, 4, 8, 8, 4, 0, 8, 8), fill=(0.28, 0.3))
@@ -236,6 +241,36 @@ class BarGridAmbiguityTest(unittest.TestCase):
                     a = activity(moved, duration + 40, noise=0.05, seed=k)
                     fit = lrc_sync.fit_line_windows(windows, texts, a, HOP, duration + 40)
                     self.assertIsNone(fit.windows, (fit.shift, fit.part_gain))
+
+    def test_slow_ballad_from_a_video_with_a_longer_intro_is_moved(self):
+        # Notes held for half a second and more: counted at the pace of an
+        # ordinary song, the lines looked silent for half of the time they are
+        # sung, and correct line timings were thrown away.
+        for seed in (1, 2, 3):
+            for shift in (0.0, 13.7):
+                with self.subTest(seed=seed, shift=shift):
+                    _, windows, texts, sung, duration = slow_ballad(seed)
+                    a = activity(sung, duration + 20, shift=shift, noise=0.05, seed=seed)
+                    fit = lrc_sync.fit_line_windows(windows, texts, a, HOP, duration + 20)
+                    self.assertIsNotNone(fit.windows, fit.reason)
+                    self.assertAlmostEqual(fit.shift, shift - 0.2, delta=0.3)
+                    self.assertEqual(fit.scale, 1.0)
+
+    def test_slow_ballad_of_another_cut_or_song_is_rejected(self):
+        for seed in (1, 2, 3):
+            bar, windows, texts, sung, duration = slow_ballad(seed)
+            cut = len(sung) // 2
+            for bars in (2, 4):
+                with self.subTest(seed=seed, bars=bars):
+                    moved = [(s, e) if i < cut else (s + bars * bar, e + bars * bar) for i, (s, e) in enumerate(sung)]
+                    a = activity(moved, duration + 40, shift=13.7, noise=0.05, seed=seed)
+                    self.assertIsNone(lrc_sync.fit_line_windows(windows, texts, a, HOP, duration + 40).windows)
+            with self.subTest(seed=seed, song="another"):
+                _, _, _, other, other_duration = bar_grid_song(
+                    seed + 50, bpm=72.0, layout=(4, 8, 8, 0, 4, 8, 8, 8), bars_per_line=2, fill=(0.45, 0.6))
+                a = activity(other, max(duration, other_duration) + 10, noise=0.05, seed=seed)
+                fit = lrc_sync.fit_line_windows(windows, texts, a, HOP, max(duration, other_duration) + 10)
+                self.assertIsNone(fit.windows, (fit.shift, fit.part_gain))
 
     def test_bar_grid_lrc_of_another_song_is_rejected(self):
         # Another song with the same layout at the same tempo would fit; a
