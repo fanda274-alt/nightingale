@@ -44,10 +44,13 @@ export function useMenuNavInput({ menuFocus, refs, lock, scrollToSong }: UseMenu
           if (!action.back) {
             return false;
           }
-          const handled = actionsRef.current.onSidebarBack?.();
-          if (handled !== true) {
-            refs.onBackRef.current();
+          const { onSidebarBack, onDetailsBack } = actionsRef.current;
+          if (onSidebarBack?.() === true) {
+            return true;
           }
+          // Song details or the queue stay open beside the list; back closes
+          // them before it offers to quit the app.
+          (onDetailsBack ?? refs.onBackRef.current)();
           return true;
         };
 

@@ -4,6 +4,7 @@ import { useDialog } from '@/features/menu/hooks/use-dialog';
 import { useDialogNav } from '@/features/menu/hooks/use-dialog-nav';
 import type { NavAction } from '@/features/menu/hooks/use-nav-input';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
+import { useLatestRef } from '@/shared/hooks/use-latest-ref';
 
 import {
   getDetailsFocusables,
@@ -29,6 +30,7 @@ export function useSongDetailsNav(onClose: () => void) {
     }));
     onClose();
   };
+  const closeDetailsRef = useLatestRef(closeDetails);
 
   const detailsPanelOpen = mode === null && focus.panel === 'songDetails';
   const navigationRows = useMemo(() => getNavigationRows(focusables), [focusables]);
@@ -89,9 +91,11 @@ export function useSongDetailsNav(onClose: () => void) {
   useEffect(() => {
     const actions = actionsRef.current;
     actions.hasSongDetails = true;
+    actions.onDetailsBack = () => closeDetailsRef.current();
 
     return () => {
       actions.hasSongDetails = false;
+      actions.onDetailsBack = null;
       setFocus((previous) => {
         if (previous.panel !== 'songDetails') {
           return previous;
@@ -99,7 +103,7 @@ export function useSongDetailsNav(onClose: () => void) {
         return { ...previous, panel: 'songList', active: true, source: 'nav' };
       });
     };
-  }, [actionsRef, setFocus]);
+  }, [actionsRef, closeDetailsRef, setFocus]);
 
   // Buttons appear or get enabled after mount (analysis finishing, the key
   // landing, playback preparing), so keep the gamepad rows in step with the DOM;

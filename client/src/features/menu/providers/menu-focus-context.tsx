@@ -32,6 +32,7 @@ export type MenuFocusActions = {
   onConfirmSidebar: ((index: number) => void) | null;
   onConfirmActions: ((index: number) => boolean) | null;
   onSidebarBack: (() => boolean) | null;
+  onDetailsBack: (() => void) | null;
   isSidebarBusy: (() => boolean) | null;
   hasSongDetails: boolean;
   songCount: number;
@@ -71,6 +72,7 @@ const INITIAL_ACTIONS: MenuFocusActions = {
   onConfirmSidebar: null,
   onConfirmActions: null,
   onSidebarBack: null,
+  onDetailsBack: null,
   isSidebarBusy: null,
   hasSongDetails: false,
   songCount: 0,

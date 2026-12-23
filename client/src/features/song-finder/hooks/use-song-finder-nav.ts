@@ -124,13 +124,20 @@ export function useSongFinderNav(rootRef: RefObject<HTMLElement | null>, onBack:
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
+        event.isComposing ||
         !(target instanceof Element) ||
-        TEXT_FIELDS.has(target.tagName)
+        target.tagName === 'SELECT'
       ) {
         return;
       }
       event.preventDefault();
-      onBackRef.current();
+      if (TEXT_FIELDS.has(target.tagName)) {
+        // Leave the field first, for the Close button at the top: typed text is
+        // lost with the page.
+        moveFocus(root, null, 1);
+      } else {
+        onBackRef.current();
+      }
     };
     root.addEventListener('keydown', onKeyDown);
     return () => root.removeEventListener('keydown', onKeyDown);
