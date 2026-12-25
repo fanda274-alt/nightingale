@@ -12,6 +12,7 @@ import torch
 from audio import ALIGNMENT_SAMPLE_RATE
 
 import ctc_align
+import resources
 
 MODEL_ID = "hf-audio/wav2vec2-bert-CV16-en"
 
@@ -23,8 +24,11 @@ def load_model(device: str) -> dict:
     """
     from transformers import Wav2Vec2BertForCTC, Wav2Vec2BertProcessor
 
-    processor = Wav2Vec2BertProcessor.from_pretrained(MODEL_ID)
-    model = Wav2Vec2BertForCTC.from_pretrained(MODEL_ID).to(device)
+    processor, model = resources.cached_first(lambda local_only: (
+        Wav2Vec2BertProcessor.from_pretrained(MODEL_ID, local_files_only=local_only),
+        Wav2Vec2BertForCTC.from_pretrained(MODEL_ID, local_files_only=local_only),
+    ))
+    model = model.to(device)
     model.eval()
     vocab = processor.tokenizer.get_vocab()
     return {

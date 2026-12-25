@@ -611,6 +611,52 @@ def keep_partial_models() -> None:
     hub._download_to_tmp_and_move = download
 
 
+HUB_WAIT_SECS = 10.0
+
+
+def limit_hub_waits() -> None:
+    """Give up on a Hugging Face question nobody answers.
+
+    huggingface_hub waits for ever: on a hotspot that was connected but passed
+    nothing on, a song stayed where it asked about a model, although that model
+    was on the PC. Downloads have their own limit.
+    """
+    try:
+        import huggingface_hub
+        from huggingface_hub.utils._http import default_client_factory
+    except ImportError:
+        return  # before 1.0, which has a limit
+
+    def limit(request):
+        # Most questions say "no limit" themselves, so the client's own does not count.
+        waits = request.extensions.get("timeout") or {}
+        request.extensions["timeout"] = {
+            step: waits.get(step) or HUB_WAIT_SECS for step in ("connect", "read", "write", "pool")
+        }
+
+    def client():
+        made = default_client_factory()
+        hooks = made.event_hooks
+        made.event_hooks = {**hooks, "request": [*hooks.get("request", []), limit]}
+        return made
+
+    huggingface_hub.set_client_factory(client)
+
+
+def cached_first(load):
+    """``load(local_only)``: a model from the models folder, else from the Hub.
+
+    Without internet transformers repeats each question to the Hub five times
+    before it takes the copy on the PC, over a minute for every song.
+    """
+    try:
+        return load(True)
+    except Exception as e:
+        if is_memory_error(e):
+            raise
+    return load(False)
+
+
 def _sha256(path) -> str:
     """The etag of a big file on Hugging Face."""
     digest = hashlib.sha256()

@@ -29,6 +29,7 @@ os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 import numpy as np
 import torch
 
+import resources
 from audio import ALIGNMENT_SAMPLE_RATE
 from gpu import gpu_model
 from whisper_compat import detect_device
@@ -128,15 +129,17 @@ def qwen_align(raw_segments, audio, language: str, device: str) -> dict:
                 f"[nightingale:LOG] Loading Qwen forced aligner on {device} ({dtype})",
                 flush=True,
             )
-            processor = AutoProcessor.from_pretrained(QWEN_MODEL_ID)
-            model = AutoModelForTokenClassification.from_pretrained(QWEN_MODEL_ID, dtype=dtype)
+            processor, model = resources.cached_first(lambda local_only: (
+                AutoProcessor.from_pretrained(QWEN_MODEL_ID, local_files_only=local_only),
+                AutoModelForTokenClassification.from_pretrained(
+                    QWEN_MODEL_ID, dtype=dtype, local_files_only=local_only,
+                ),
+            ))
             model = model.to(device)
             model.eval()
             held.append(model)
 
             ts_token_id = model.config.timestamp_token_id
-
-            import resources
 
             batch = max(1, resources.qwen_batch(INFERENCE_BATCH))
             if device == "cpu":
@@ -216,8 +219,6 @@ def qwen_align_with_cpu_fallback(raw_segments, audio, language: str, pre_align_c
     try:
         return qwen_align(raw_segments, audio, language, device)
     except Exception as e:
-        import resources
-
         if device == "cpu" or not resources.is_memory_error(e):
             raise
         print(

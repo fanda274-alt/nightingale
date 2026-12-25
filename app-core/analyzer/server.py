@@ -179,6 +179,10 @@ _NETWORK_ERROR_NAMES = frozenset({
 # connection as a bare RuntimeError carrying its Rust HTTP client's text.
 _NETWORK_ERROR_TEXTS = ("CAS Client Error", "error sending request")
 
+# whisperx says this of a word aligner it could not download, whatever the
+# reason was. The app only asks for ones that exist.
+_NO_ALIGNER_TEXT = "could not be found in huggingface"
+
 
 def is_network_error(err):
     """Whether ``err`` (or an exception it was raised from) is a network failure."""
@@ -188,6 +192,8 @@ def is_network_error(err):
         if any(cls.__name__ in _NETWORK_ERROR_NAMES for cls in type(err).__mro__):
             return True
         if isinstance(err, RuntimeError) and any(text in str(err) for text in _NETWORK_ERROR_TEXTS):
+            return True
+        if isinstance(err, ValueError) and _NO_ALIGNER_TEXT in str(err):
             return True
         err = err.__cause__ or err.__context__
     return False
@@ -306,6 +312,7 @@ def main():
     except Exception as e:
         print(f"[nightingale:LOG] Temp folder cleanup failed: {e}", file=sys.stderr, flush=True)
     resources.keep_partial_models()
+    resources.limit_hub_waits()
     device = detect_device()
     machine = resources.detect_machine()
     resources.log(

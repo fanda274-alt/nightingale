@@ -120,6 +120,21 @@ def load_whisper_model(model_name, device, compute_type, **kwargs):
     return whisperx.load_model(model_name, device, compute_type=compute_type, **kwargs)
 
 
+def load_align_model(language, device, model_name=None):
+    """whisperx.load_align_model, from the models folder when it is there."""
+    import whisperx
+
+    def load(local_only):
+        return whisperx.load_align_model(
+            language_code=language, device=device, model_name=model_name,
+            **({"model_cache_only": True} if local_only else {}),
+        )
+
+    if not _accepts_kwarg(whisperx.load_align_model, "model_cache_only"):
+        return load(False)
+    return resources.cached_first(load)
+
+
 def _accepts_kwarg(fn, name: str) -> bool:
     try:
         import inspect
@@ -168,9 +183,7 @@ def _align_with_loaded_model(held, raw_segments, audio, language, device, model_
             f"[nightingale:LOG] Loading align model for language='{language}' on device='{device}'",
             flush=True,
         )
-    align_model, metadata = whisperx.load_align_model(
-        language_code=language, device=device, model_name=model_name,
-    )
+    align_model, metadata = load_align_model(language, device, model_name)
     held.append(align_model)
     # A whole-song segment otherwise needs many GB (chunked_emissions.py).
     if device == "cpu":
