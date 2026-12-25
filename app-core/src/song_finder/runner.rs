@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
@@ -363,7 +363,7 @@ fn watchdog(
     limits: &RunLimits<'_>,
     reaped: &(Mutex<bool>, Condvar),
     stopped: &AtomicU8,
-    last_event: &Mutex<Instant>,
+    quiet_polls: &AtomicU32,
 ) {
     let started = Instant::now();
     let (lock, wake) = reaped;
@@ -382,11 +382,9 @@ fn watchdog(
         } else if limits.should_stop.is_some_and(|stop| stop()) {
             STOPPED_ASKED
         } else if limits.stall.is_some_and(|limit| {
-            last_event
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .elapsed()
-                >= limit
+            // Counted, not measured: a clock goes on while the PC sleeps, and
+            // a download was stopped as stalled the moment it woke up.
+            WATCHDOG_POLL * quiet_polls.fetch_add(1, Ordering::SeqCst) >= limit
         }) {
             STOPPED_STALLED
         } else {
@@ -466,14 +464,14 @@ fn run_command(
 
     let reaped = (Mutex::new(false), Condvar::new());
     let stopped = AtomicU8::new(STOPPED_NONE);
-    let last_event = Mutex::new(Instant::now());
+    let quiet_polls = AtomicU32::new(0);
     let watched =
         limits.deadline.is_some() || limits.should_stop.is_some() || limits.stall.is_some();
     let mut terminal = None;
     let mut cut_off = false;
     let status = std::thread::scope(|scope| {
         if watched {
-            scope.spawn(|| watchdog(pid, limits, &reaped, &stopped, &last_event));
+            scope.spawn(|| watchdog(pid, limits, &reaped, &stopped, &quiet_polls));
         }
         let mut exited_at: Option<Instant> = None;
         loop {
@@ -481,9 +479,7 @@ fn run_command(
                 Ok(line) => {
                     let event = parse_event_line(&line);
                     if event.is_some() {
-                        *last_event
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+                        quiet_polls.store(0, Ordering::SeqCst);
                     }
                     match event {
                         Some(RunnerEvent::Progress(percent)) => on_progress(percent),

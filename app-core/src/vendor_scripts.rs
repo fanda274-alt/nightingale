@@ -79,8 +79,8 @@ mod tests {
     use super::FILES;
 
     /// `song_finder.py` runs in its own environment and ships through
-    /// `song_finder::env`, not with the analyzer.
-    const SHIPPED_ELSEWHERE: [&str; 1] = ["song_finder.py"];
+    /// `song_finder::env`; setup runs `damaged_packages.py` from memory.
+    const SHIPPED_ELSEWHERE: [&str; 2] = ["song_finder.py", "damaged_packages.py"];
 
     fn analyzer_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("analyzer")

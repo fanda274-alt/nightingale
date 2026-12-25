@@ -176,12 +176,16 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(300);
 /// How often a start in progress looks for a cancel, shutdown or setup.
 const STARTUP_POLL: Duration = Duration::from_millis(250);
 
-/// Longest a request may go with only heartbeats. The analyzer's heartbeat
+/// server.py sends a heartbeat this often during a long step.
+const HEARTBEAT: Duration = Duration::from_secs(120);
+/// Most heartbeats in a row without progress. The analyzer's heartbeat
 /// thread keeps beating while its main thread is stuck in native code, so the
 /// socket timeout below never fires for such a hang. One step on a CPU-only
 /// PC (separation or transcription of a long song) has taken 15-25 minutes;
 /// two hours leaves a wide margin for long songs and a swapping 8 GB PC.
-const NO_PROGRESS_LIMIT: Duration = Duration::from_secs(2 * 3600);
+/// Counted, not measured: a clock goes on while the PC sleeps, and a song
+/// was given up as hung when the PC woke up.
+const NO_PROGRESS_LIMIT: u32 = 60;
 
 /// How long the analyzer server may sit unused before it is stopped, so an idle
 /// Python process (and its CUDA context) does not stay resident all session.
@@ -2462,12 +2466,12 @@ fn send_and_monitor(
 /// connection after a cancel is the cancel, not a crash.
 fn monitor_events<R: BufRead>(
     reader: &mut R,
-    no_progress_limit: Duration,
+    no_progress_limit: u32,
     is_cancelled: impl Fn() -> bool,
     mut on_progress: impl FnMut(u32),
 ) -> Result<SongResult, NightingaleError> {
     let mut line_buf = String::new();
-    let mut last_progress = Instant::now();
+    let mut heartbeats = 0;
     loop {
         if is_cancelled() {
             return Ok(SongResult::Cancelled);
@@ -2507,15 +2511,16 @@ fn monitor_events<R: BufRead>(
                 // step: it only keeps the read timeout from firing, and it is
                 // sent by a thread of its own even while the step is hung.
                 if msg.is_empty() {
-                    if last_progress.elapsed() >= no_progress_limit {
+                    heartbeats += 1;
+                    if heartbeats >= no_progress_limit {
                         return Ok(SongResult::Stalled(format!(
                             "Analyzer made no progress for {} minutes at {pct}%",
-                            no_progress_limit.as_secs() / 60
+                            (HEARTBEAT * heartbeats).as_secs() / 60
                         )));
                     }
                 } else {
                     info!("[analyzer] progress {pct}% {msg}");
-                    last_progress = Instant::now();
+                    heartbeats = 0;
                 }
                 on_progress(pct);
             }
@@ -3476,20 +3481,18 @@ mod tests {
 
     #[test]
     fn heartbeats_without_progress_past_the_limit_are_a_hang() {
-        let heartbeats = "{\"type\":\"progress\",\"pct\":15,\"msg\":\"Separating\"}\n\
-                          {\"type\":\"progress\",\"pct\":15,\"msg\":\"\"}\n\
-                          {\"type\":\"done\"}\n";
-        let result = monitor_events(&mut events(heartbeats), Duration::ZERO, || false, |_| {});
-        match result {
-            Ok(SongResult::Stalled(msg)) => assert!(msg.contains("15%")),
+        let beat = "{\"type\":\"progress\",\"pct\":15,\"msg\":\"\"}\n";
+        let step = "{\"type\":\"progress\",\"pct\":15,\"msg\":\"Separating\"}\n";
+        let done = "{\"type\":\"done\"}\n";
+        let hung = [step, beat, beat, beat, done].concat();
+        match monitor_events(&mut events(&hung), 3, || false, |_| {}) {
+            Ok(SongResult::Stalled(msg)) => assert!(msg.contains("6 minutes at 15%")),
             _ => panic!("a hang behind heartbeats was not detected"),
         }
 
-        // Real progress resets the clock, so only heartbeats can time out.
-        let progress = "{\"type\":\"progress\",\"pct\":15,\"msg\":\"Separating\"}\n\
-                        {\"type\":\"progress\",\"pct\":45,\"msg\":\"Saving\"}\n\
-                        {\"type\":\"done\"}\n";
-        let result = monitor_events(&mut events(progress), Duration::ZERO, || false, |_| {});
+        // Real progress starts the count anew.
+        let slow = [step, beat, beat, step, beat, beat, done].concat();
+        let result = monitor_events(&mut events(&slow), 3, || false, |_| {});
         assert!(matches!(result, Ok(SongResult::Done)));
     }
 

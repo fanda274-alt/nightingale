@@ -30,6 +30,7 @@ pub use types::{
 
 use dedupe::mark_already_have;
 use env::env_status;
+pub(crate) use env::repair_if_damaged;
 use library::{
     AnalysisLookup, LibraryOps, RealLibrary, ensure_folder, folder_source, remove_downloaded,
     validate_folder,

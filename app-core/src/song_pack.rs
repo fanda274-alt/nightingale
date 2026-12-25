@@ -1200,6 +1200,8 @@ mod tests {
         assert_eq!(read(cache.vocals_path("h")), "vocals from here");
         // Only new files are taken back when the import fails later on.
         assert_eq!(created, [cache.transcript_path("h")]);
+        // Windows does not delete a folder with an open file in it.
+        drop(archive);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

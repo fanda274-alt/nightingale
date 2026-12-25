@@ -48,7 +48,7 @@ below.
 - Lyric lines now scale with viewport width and balance wrapped lines, so medium-length sentences no longer strand their last word on a new line.
 - The desktop window bar stays visible and usable while the setup wizard or the small-screen sidebar menu is open, and it no longer takes up space over the playback screen.
 - The phone queue link now keeps the same address across launches, so a QR code scanned earlier keeps working. A phone that scans a new code is also no longer turned away as "remote link is not valid" because of a cookie left from an earlier code.
-- The Python analyzer now stops itself after a few idle minutes instead of staying in memory until Nightingale closes. It also exits with Nightingale, even when a song is still being analyzed or the app closes unexpectedly, so no analyzer process is left behind. A stalled analysis is reported as a failure instead of waiting forever. On Windows this no longer risks stalling a running analysis.
+- The Python analyzer now stops itself after a few idle minutes instead of staying in memory until Nightingale closes. It also exits with Nightingale, even when a song is still being analyzed or the app closes unexpectedly, so no analyzer process is left behind. A stalled analysis is reported as a failure instead of waiting forever, but a PC that went to sleep in the middle of an analysis or a song download carries on after it wakes up. On Windows this no longer risks stalling a running analysis.
 - Songs that play over their original mix, such as ones with lyrics you provided or TJ karaoke videos, now retry key detection the next time Nightingale starts if it was interrupted, so their key and tempo controls no longer stay locked.
 - Apple Silicon Macs now release analyzer memory after each song instead of holding it until Nightingale closes.
 - Transcription on machines without an NVIDIA GPU now loads Whisper in 8-bit instead of 32-bit, using about a quarter of the memory and analyzing several times faster.
@@ -121,10 +121,10 @@ below.
 - Very fast lyric lines stay whole when they fit on the screen, instead of flashing by in halves too short to read.
 - The phone page also searches for a single Hangul syllable, so songs with a one-syllable title can be found.
 - The phone page notices when the PC was gone from the hotspot for a while and shows the current queue again without a reload. Its buttons now say when the PC can’t be reached instead of doing nothing.
-- Setup that was cut off while installing, by a power cut, a full disk or closing the app, repairs itself when it is run again. Until now packages left half written counted as installed, so analysis or Find Songs kept failing.
+- Setup that was cut off while installing, by a power cut, a full disk or closing the app, repairs itself when it is run again. Until now packages left half written or damaged counted as installed, or came back from the download cache, so analysis or Find Songs kept failing.
 - Downloads of the large analysis models continue where they stopped after the app is closed or the connection drops, instead of starting over.
 - Korean, Japanese and Chinese songs with an English chorus are no longer transcribed as English, which lost most of their verses.
-- A romanization under each Korean line of pasted lyrics is left out, as it already was for lyrics found online, so every line is no longer timed twice.
+- A romanization under each Korean line of pasted lyrics is left out, as it already was for lyrics found online, so every line is no longer timed twice. In both, English lines sung between the Korean ones now stay.
 - “Delete” in the profile picker deletes the profile shown. It could delete one picked there earlier, along with its scores, or do nothing right after the start. Its “Yes” and “No” can be reached with a remote or gamepad.
 - In the lyrics editor, clicking beside the window no longer throws away your changes, and Escape goes to Cancel first.
 - “Change language” starts from the song’s own language instead of the one picked for the song before.

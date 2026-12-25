@@ -62,10 +62,10 @@ pub fn clear_vendor_dir() -> Result<(), String> {
 /// ffmpeg, uv, Python and every wheel again. Only pieces that no longer run
 /// (a power cut mid-install, a half-written file) are removed so their step
 /// redoes them; `uv pip install` then adds or upgrades whatever is missing.
-fn prepare_vendor_for_rerun() {
+fn prepare_vendor_for_rerun() -> Result<(), String> {
     let dir = vendor_dir();
     if !dir.is_dir() {
-        return;
+        return Ok(());
     }
     // Setup is not finished until it says so again.
     let _ = std::fs::remove_file(ready_marker());
@@ -87,15 +87,42 @@ fn prepare_vendor_for_rerun() {
 
     let venv = dir.join("venv");
     let python = python_path();
-    if PackageInstall::was_cut_off(&venv) {
-        warn!("[vendor] the last package install was cut off; recreating the venv");
-        let _ = std::fs::remove_dir_all(&venv);
+    if PackageInstall::was_cut_off(&venv) || !damaged_packages(&venv).is_empty() {
+        PackageInstall::start_over(&venv)?;
     } else if python.is_file() && !runs_ok(&python, &["-I", "-c", "pass"]) {
         warn!("[vendor] venv Python does not run; recreating the venv");
         let _ = std::fs::remove_dir_all(&venv);
     }
     if find_installed_python().is_some_and(|base| !runs_ok(&base, &["-I", "-c", "pass"])) {
         let _ = std::fs::remove_dir_all(dir.join("python"));
+    }
+    crate::song_finder::repair_if_damaged();
+    Ok(())
+}
+
+const DAMAGED_PACKAGES: &str = include_str!("../analyzer/damaged_packages.py");
+
+/// The packages a power cut left damaged in a venv or in uv's cache.
+pub(crate) fn damaged_packages(dir: &Path) -> Vec<String> {
+    let Some(python) = find_installed_python().filter(|_| dir.is_dir()) else {
+        return Vec::new();
+    };
+    match silent_command(python)
+        .args(["-I", "-X", "utf8", "-c", DAMAGED_PACKAGES])
+        .arg(dir)
+        .output()
+    {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .map(str::to_string)
+            .collect(),
+        failed => {
+            warn!(
+                "[vendor] could not check the packages in {}: {failed:?}",
+                dir.display()
+            );
+            Vec::new()
+        }
     }
 }
 
@@ -104,18 +131,36 @@ const WRITING_PACKAGES_FAILED: &str = "Failed to install: ";
 
 /// Marks a venv while uv installs packages into it. uv takes a package it was
 /// cut off unpacking for installed and never completes it, so a venv still
-/// marked at the next setup is made anew; uv fills it from its cache.
+/// marked at the next setup is made anew; uv fills it from its cache. The mark
+/// lies beside the venv: deleting the venv can be cut off or fail as well.
 pub(crate) struct PackageInstall {
     marker: PathBuf,
 }
 
 impl PackageInstall {
     fn marker(venv: &Path) -> PathBuf {
-        venv.join(".installing")
+        venv.with_extension("installing")
     }
 
     pub(crate) fn was_cut_off(venv: &Path) -> bool {
         Self::marker(venv).is_file()
+    }
+
+    /// Deletes the venv, and from uv's cache the packages that would come back
+    /// damaged.
+    pub(crate) fn start_over(venv: &Path) -> Result<(), String> {
+        warn!(
+            "[vendor] {} is incomplete or damaged; recreating it",
+            venv.display()
+        );
+        Self::begin(venv)?;
+        clean_damaged_from_uv_cache();
+        match waiting_while_locked(venv, || std::fs::remove_dir_all(venv)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("Failed to remove {}: {e}", venv.display()))
+            }
+            _ => Ok(()),
+        }
     }
 
     pub(crate) fn begin(venv: &Path) -> Result<Self, String> {
@@ -131,6 +176,25 @@ impl PackageInstall {
         if !half_written {
             let _ = std::fs::remove_file(&self.marker);
         }
+    }
+}
+
+fn clean_damaged_from_uv_cache() {
+    let Ok(cache) = uv_command().args(["cache", "dir"]).output() else {
+        return;
+    };
+    let cache = String::from_utf8_lossy(&cache.stdout).trim().to_string();
+    let packages = damaged_packages(Path::new(&cache));
+    if packages.is_empty() {
+        return;
+    }
+    warn!("[vendor] damaged in uv's cache, will be downloaded again: {packages:?}");
+    let cleaned = uv_command()
+        .args(["cache", "clean"])
+        .args(&packages)
+        .output();
+    if !cleaned.as_ref().is_ok_and(|output| output.status.success()) {
+        warn!("[vendor] could not clean uv's cache: {cleaned:?}");
     }
 }
 
@@ -367,7 +431,7 @@ pub fn run_vendor_setup(
             14,
             "Checking previously installed tools...".to_string(),
         );
-        prepare_vendor_for_rerun();
+        prepare_vendor_for_rerun()?;
     }
 
     emit(SetupStep::Ffmpeg, 24, "Downloading ffmpeg...".to_string());
@@ -1882,7 +1946,9 @@ mod tests {
 
     #[test]
     fn a_venv_stays_marked_when_its_packages_may_be_half_written() {
-        let venv = tempdir();
+        let dir = tempdir();
+        let venv = dir.join("venv");
+        std::fs::create_dir_all(&venv).expect("dir");
         assert!(!PackageInstall::was_cut_off(&venv));
 
         // The power went off, or the app was closed.
@@ -1890,6 +1956,18 @@ mod tests {
         assert!(PackageInstall::was_cut_off(&venv));
         install.end(&Ok(()));
         assert!(!PackageInstall::was_cut_off(&venv));
+
+        // The next setup deletes it, and that can be cut off or stopped by a
+        // file in use as well, with its names deleted in any order.
+        let install = PackageInstall::begin(&venv).expect("mark");
+        std::fs::write(venv.join("python.exe"), "in use").expect("file");
+        for entry in std::fs::read_dir(&venv).expect("dir").flatten() {
+            if entry.file_name() != "python.exe" {
+                std::fs::remove_file(entry.path()).expect("delete");
+            }
+        }
+        assert!(PackageInstall::was_cut_off(&venv));
+        install.end(&Ok(()));
 
         for (error, marked) in [
             (
@@ -1905,7 +1983,7 @@ mod tests {
             install.end(&Err(error.to_string()));
             assert_eq!(PackageInstall::was_cut_off(&venv), marked, "{error}");
         }
-        let _ = std::fs::remove_dir_all(&venv);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

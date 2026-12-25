@@ -13,7 +13,7 @@ use tracing::{info, warn};
 use ts_rs::TS;
 
 use crate::cache::vendor_dir;
-use crate::vendor::{PackageInstall, is_ready, silent_command, uv_path};
+use crate::vendor::{PackageInstall, damaged_packages, is_ready, silent_command, uv_path};
 
 const SCRIPT: &str = include_str!("../../analyzer/song_finder.py");
 const PYTHON_VERSION: &str = "3.12";
@@ -132,6 +132,14 @@ pub(crate) fn ensure_script() -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Setup run again also repairs the song finder: its next use prepares it anew.
+pub(crate) fn repair_if_damaged() {
+    if !damaged_packages(&venv_dir()).is_empty() {
+        let _ = std::fs::remove_file(ready_marker());
+        let _ = PackageInstall::begin(&venv_dir());
+    }
+}
+
 fn check(output: std::io::Result<Output>, what: &str) -> Result<(), String> {
     let output = output.map_err(|e| format!("{what}: {e}"))?;
     if output.status.success() {
@@ -181,10 +189,8 @@ pub(crate) fn prepare_blocking() -> Result<(), String> {
     ensure_script()?;
     let dir = song_finder_dir();
     if !is_prepared() && PackageInstall::was_cut_off(&venv_dir()) {
-        warn!("[song-finder] the last package install was cut off; recreating the venv");
         let _ = std::fs::remove_file(ready_marker());
-        std::fs::remove_dir_all(venv_dir())
-            .map_err(|e| format!("Removing the unfinished song finder Python failed: {e}"))?;
+        PackageInstall::start_over(&venv_dir())?;
     }
     if !song_finder_python().is_file() {
         info!("[song-finder] creating venv (Python {PYTHON_VERSION})");
