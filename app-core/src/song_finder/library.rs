@@ -17,6 +17,7 @@ use crate::config::{AppConfig, LibrarySource};
 use crate::library_db;
 use crate::lyrics;
 use crate::song::{TranscriptSource, build_song};
+use crate::vendor::waiting_while_locked;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -280,7 +281,9 @@ pub(crate) fn remove_downloaded(path: &Path, hash: Option<&str>) {
         }
         return;
     }
-    if let Err(error) = std::fs::remove_file(path) {
+    // Its analysis, cancelled just now, may still have the file open for a
+    // moment; left in the music folder, the next scan would add it again.
+    if let Err(error) = waiting_while_locked(path, || std::fs::remove_file(path)) {
         warn!("[song-finder] could not delete the old file: {error}");
     }
 }

@@ -631,10 +631,19 @@ fn download_and_install(
 /// failed with "being used by another process" and setup threw away a good
 /// download and fetched it again.
 pub(crate) fn rename_waiting_for_scan(from: &Path, to: &Path) -> std::io::Result<()> {
+    waiting_while_locked(from, || std::fs::rename(from, to))
+}
+
+/// Runs `change` on `path`, again for a few seconds while another program has
+/// the file open.
+pub(crate) fn waiting_while_locked(
+    path: &Path,
+    mut change: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
     const ATTEMPTS: u32 = 10;
     let mut attempt = 1;
     loop {
-        match std::fs::rename(from, to) {
+        match change() {
             Ok(()) => return Ok(()),
             Err(e)
                 if attempt < ATTEMPTS
@@ -643,8 +652,8 @@ pub(crate) fn rename_waiting_for_scan(from: &Path, to: &Path) -> std::io::Result
                         || matches!(e.raw_os_error(), Some(32 | 33))) =>
             {
                 warn!(
-                    "[vendor] {} is locked ({e}); waiting before renaming it",
-                    from.display()
+                    "[vendor] {} is locked ({e}); waiting before trying again",
+                    path.display()
                 );
                 std::thread::sleep(Duration::from_millis(500));
                 attempt += 1;
@@ -1492,6 +1501,29 @@ mod tests {
         assert_eq!(meminfo_total_bytes(meminfo), Some(7_968_292 * 1024));
         assert_eq!(meminfo_total_bytes("MemFree: 1 kB\n"), None);
         assert_eq!(meminfo_total_bytes("MemTotal: x kB\n"), None);
+    }
+
+    #[test]
+    fn a_file_another_program_has_open_is_tried_again() {
+        let mut tries = 0;
+        let locked = |kind: std::io::ErrorKind| Err(std::io::Error::from(kind));
+        let freed = waiting_while_locked(Path::new("song.mp4"), || {
+            tries += 1;
+            if tries < 3 {
+                return locked(std::io::ErrorKind::PermissionDenied);
+            }
+            Ok(())
+        });
+        assert!(freed.is_ok());
+        assert_eq!(tries, 3);
+
+        let mut tries = 0;
+        let gone = waiting_while_locked(Path::new("song.mp4"), || {
+            tries += 1;
+            locked(std::io::ErrorKind::NotFound)
+        });
+        assert!(gone.is_err());
+        assert_eq!(tries, 1, "waiting does not help here");
     }
 
     #[cfg(target_os = "linux")]

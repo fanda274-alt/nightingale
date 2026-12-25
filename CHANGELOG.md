@@ -60,7 +60,7 @@ below.
 - Opening Nightingale again while it is still starting, or after moving its data folder in setup, no longer runs a second copy that analyzes and downloads the same songs twice.
 - A TJ karaoke video found for a song with mostly English lyrics is no longer thrown away as unreadable, so its timing can still be used once the song's language is known.
 - Separated vocal and instrumental tracks are written to disk before they get their final name, so a power cut right after can no longer leave a broken track that later analyses keep reusing.
-- Lyrics are found on NetEase again: its old search address had started answering with an encrypted reply, so every Korean song lost that source.
+- Lyrics are found on NetEase again: its old search address had started answering with an encrypted reply, so every Korean song lost that source. One odd entry among its results no longer hides the others.
 - Another singer's song of the same name (e.g. "감기" by BEVY MACO for 이기찬's "감기") is no longer picked on its own when the singer is named in Latin letters that cannot spell the tagged Korean name; it is only listed.
 - A Korean title written with spaces is also searched with them removed, so "눈물 샤워" finds lyrics listed as "눈물샤워".
 - Correct line timings from LRCLIB are no longer thrown away as "another version of the song" when a repeated chorus also fits a few seconds off; the whole-song alignment that followed left lines squeezed or missing (often around the first chorus) and up to tens of seconds off.
@@ -79,13 +79,13 @@ below.
 - Choosing a new data folder in setup no longer deletes the old one when the new location can't be saved.
 - Pressing Export twice no longer starts two exports of the same song.
 - With a remote or gamepad you can now type a new profile's name, press Enter to create it, and move between the name and the buttons with the arrow keys. The custom background form's fields work the same way.
-- Find Songs now works with the arrow keys: they move between every button, tab and field, including Retry when you're offline.
+- Find Songs now works with the arrow keys: they move between every button, tab and field, including Retry when you're offline. After a dialog closes, or a button you pressed goes away, the highlight comes back to where you were instead of jumping to the top, and Escape no longer leaves the page at that moment.
 - In Settings › General, Enter on a remote or gamepad now acts on the highlighted button: it no longer resets every setting from the microphone test's Play button, and Restore defaults and Close do what they say.
 - Full reanalysis, Analyze with AI and Delete cache now ask before they delete a song's analysis, for one song or for the whole list, so one stray press of Enter no longer leaves songs unplayable or throws away lyrics you added.
 - In the lyrics editor, Escape on a remote or gamepad now leaves the text box instead of closing the editor and throwing away your changes, so the arrows can reach Save.
 - The playback queue can now be reordered with a remote or the arrow keys: Enter on a song's handle picks it up, Up and Down move it, Enter puts it down and Escape puts it back. Trying this no longer removes a song from the queue.
 - When the connection drops while a model this analysis needs is downloading, the song now says to connect to the internet once and analyze it again, instead of showing a raw download error.
-- Cancelling a song while it is still looking up its lyrics or TJ video no longer makes the next song restart the analyzer and run with its lightest settings, and pressing Analyze again right after the cancel now queues the song instead of doing nothing.
+- Cancelling a song while it is still looking up its lyrics or TJ video no longer makes the next song restart the analyzer and run with its lightest settings, and pressing Analyze again right after the cancel now queues the song instead of doing nothing. A cancel pressed just as a song finishes no longer swallows the next analysis of that song.
 - Analysis on PCs without an NVIDIA graphics card no longer crashes with large batch sizes. They are no faster there, so Nightingale uses a smaller one that suits the processor.
 - With Qwen lyric timing, lines now come much closer to when they are sung. In one go over a whole song, Qwen put lines up to 45 seconds off and made others flash by unseen, mostly from a repeated chorus on. WhisperX now finds the lines first, and Qwen times them in parts of up to half a minute, which takes a little longer. PCs with little memory use WhisperX alone, because Qwen needs more than they have. Korean words still colour syllable by syllable where the two agree on when a word is sung. Songs already analyzed need “Realign” once.
 - Timing the lyrics of a whole song on a PC without an NVIDIA graphics card now needs less than half the memory. It could take up to 19 GB, leaving a Windows PC with 32 GB almost none. The timing stays the same.
@@ -107,7 +107,10 @@ below.
 - Moving the data folder in setup no longer disconnects paired phones, and a printed QR code keeps working.
 - A song keeps its key, tempo and swapped names when its music folder is moved or copied elsewhere and chosen again.
 - Two files with the same content keep their own titles; analyzing or refreshing one no longer renames the other.
-- Picking another result for a downloaded song no longer deletes the song first. The old one stays, ready to sing, until the new video has been downloaded and added to the library; if the download fails or is cancelled, nothing is lost.
+- Picking another result for a downloaded song no longer deletes the song first. The old one stays, ready to sing, until the new video has been downloaded and added to the library; if the download fails or is cancelled, nothing is lost. The old one no longer comes back when its file was still in use, its open details close, and a playback queue that still holds it goes on to the next song instead of getting stuck.
+- Fetching lyrics again no longer loses the ones a song already has. When the lyrics sites can’t be reached, or have nothing for the song, it keeps its lyrics and timing and says so.
+- A song queued more than once, or played from the library after the queue changed its key or tempo, now plays in the key and tempo you chose.
+- When a song can’t be played in the separate playback window, the window shows why and closes, instead of turning into a second library where later songs no longer started.
 - Find Songs: with “Download the ★ result right away” on, the song is now also downloaded when you leave the page or switch the tab while the search is still running. Pressing “Retry” twice no longer shows an error.
 - The desktop and playback windows always open at a usable size, completely on the screen. Closing Nightingale while it is minimized or in full screen no longer saves that size as the window size (a minimized one opened as a tiny strip from then on), and a size larger than the screen, also the first one on a screen set to 150 %, is made to fit.
 - After using the seek bar or a volume slider in the player with the mouse, Escape, Enter and the arrow keys work again at once instead of staying with the slider.

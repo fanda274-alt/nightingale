@@ -492,6 +492,10 @@ pub(crate) fn read_transcript_meta(cache: &CacheDir, hash: &str) -> TranscriptMe
 /// `None` when the transcript is missing or not (yet) valid JSON — a
 /// half-written file from another machine must not pass as an analysis.
 pub(crate) fn try_read_transcript_meta(cache: &CacheDir, hash: &str) -> Option<TranscriptMetaInfo> {
+    read_transcript_meta_at(&cache.transcript_path(hash))
+}
+
+pub(crate) fn read_transcript_meta_at(transcript: &Path) -> Option<TranscriptMetaInfo> {
     #[derive(serde::Deserialize)]
     struct TranscriptMeta {
         #[serde(default)]
@@ -505,7 +509,7 @@ pub(crate) fn try_read_transcript_meta(cache: &CacheDir, hash: &str) -> Option<T
         #[serde(default)]
         no_stems: bool,
     }
-    let data = std::fs::read_to_string(cache.transcript_path(hash)).ok()?;
+    let data = std::fs::read_to_string(transcript).ok()?;
     let parsed = serde_json::from_str::<TranscriptMeta>(&data).ok()?;
     let source = match parsed.source.as_deref() {
         Some("lyrics") => TranscriptSource::Lyrics,

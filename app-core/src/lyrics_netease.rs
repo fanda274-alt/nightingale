@@ -93,8 +93,10 @@ impl NeteaseSong {
 
 #[derive(Debug, Default, Deserialize)]
 struct SearchResult {
+    /// Read one by one: some songs carry `alias` twice, which as a
+    /// [`NeteaseSong`] is an error that lost every song of the answer.
     #[serde(default, deserialize_with = "null_as_default")]
-    songs: Vec<NeteaseSong>,
+    songs: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,6 +139,7 @@ pub(crate) fn parse_search(body: &str) -> Result<Vec<NeteaseSong>, ()> {
         .result
         .songs
         .into_iter()
+        .filter_map(|song| serde_json::from_value::<NeteaseSong>(song).ok())
         .filter(|s| s.id > 0 && !s.name.trim().is_empty())
         .collect())
 }
@@ -378,6 +381,29 @@ mod tests {
         assert_eq!(songs[0].artist(), "IU");
         assert_eq!(songs[0].album.name, "Palette");
         assert_eq!(songs[0].other_names(), vec!["Through the Night"]);
+    }
+
+    #[test]
+    fn a_song_with_a_field_twice_does_not_lose_the_other_songs() {
+        // As NetEase sent it on 2026-12-25: `alias` before and after `rUrl`.
+        let songs = parse_search(
+            r#"{"result": {"songs": [
+                {"id": 1, "name": "소주 한 잔", "artists": [{"name": "임창정"}],
+                 "album": {"name": "Bye"}, "duration": 291000, "alias": []},
+                {"id": 2, "name": "소주 한 잔", "artists": [{"name": "가수"}],
+                 "duration": 285000, "alias": ["Soju"], "rUrl": null, "alias": ["Soju"]},
+                {"id": 3, "name": "소주 한 잔", "alias": ["a"], "alia": ["b"]},
+                {"id": 4, "name": "소주 한 잔 (Live)", "duration": 311000}
+            ]}, "code": 200}"#,
+        )
+        .expect("answer");
+        let ids: Vec<i64> = songs.iter().map(|song| song.id).collect();
+        assert_eq!(
+            ids,
+            [1, 2, 4],
+            "only the song that cannot be read is left out"
+        );
+        assert_eq!(songs[1].other_names(), vec!["Soju"]);
     }
 
     #[test]

@@ -905,6 +905,8 @@ pub fn align_lrc_lyrics(file_hash: &str, lrc_text: &str) -> Result<(), String> {
 
 fn store_lyrics_and_realign(file_hash: &str, lyrics: &LyricsFile) -> Result<(), String> {
     let cache = CacheDir::new();
+    // Lyrics a waiting refetch set aside must not come back over these.
+    let _ = std::fs::remove_file(cache.previous_lyrics_path(file_hash));
     write_lyrics_json(&cache, file_hash, lyrics)
         .map_err(|e| format!("Failed to write lyrics file: {e}"))?;
 
@@ -989,6 +991,7 @@ fn write_provided_lrc(
     let cache = CacheDir::new();
     cache.delete_transcript_variants(file_hash);
     let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
+    let _ = std::fs::remove_file(cache.previous_lyrics_path(file_hash));
 
     let language = song.language.clone();
 
@@ -1055,6 +1058,7 @@ pub fn apply_timed_lyrics(file_hash: &str, lrc_text: &str) -> Result<(), String>
     // lyrics sidecar, and reset the song back to its base key/tempo.
     cache.delete_transcript_variants(file_hash);
     let _ = std::fs::remove_file(cache.lyrics_path(file_hash));
+    let _ = std::fs::remove_file(cache.previous_lyrics_path(file_hash));
 
     let value = build_lrc_transcript(
         &parsed,
@@ -1214,7 +1218,7 @@ fn timing_of(transcript: &serde_json::Value, lyrics_path: &Path) -> Option<&'sta
     Some(if windowed { "lrc_sync" } else { "ai" })
 }
 
-fn lyrics_file_readable(path: &Path) -> bool {
+pub(crate) fn lyrics_file_readable(path: &Path) -> bool {
     std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<LyricsFile>(&bytes).ok())
@@ -1262,10 +1266,18 @@ pub(crate) fn lyrics_file_fits_language(path: &Path, language: &str) -> bool {
         .is_none_or(|file| lyrics_search::script_fits_language(&file.lines, language))
 }
 
+/// The lyrics to align a song with, from [`fetch_lrclib_lyrics`].
+pub(crate) enum LyricsLookup {
+    Found(PathBuf),
+    /// No lyrics match; the song goes to speech recognition.
+    NotFound,
+    /// No site answered, so whether there are lyrics is not known.
+    Unreachable,
+}
+
 /// Register the song's lyrics before alignment: an existing lyrics file (typed
 /// or pasted in the editor) wins, otherwise the best LRCLIB match is saved.
-/// `None` sends the song to speech recognition instead.
-pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathBuf> {
+pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> LyricsLookup {
     let existing = cache.lyrics_path(&song.file_hash);
     if existing.is_file() {
         if lyrics_file_readable(&existing) {
@@ -1273,7 +1285,7 @@ pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathB
                 "[lrclib] Using existing lyrics file at {}",
                 existing.display()
             );
-            return Some(existing);
+            return LyricsLookup::Found(existing);
         }
         // A file cut short (power loss while it was written) failed every
         // analysis of the song; look the lyrics up again instead.
@@ -1285,12 +1297,17 @@ pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathB
     }
 
     let results = lrclib_results(song);
+    let unreachable = results.failed;
     let Some(pick) = results
         .auto_pick
         .and_then(|index| results.matches.into_iter().nth(index))
     else {
+        if unreachable {
+            info!("[lrclib] The lyrics sites could not be reached");
+            return LyricsLookup::Unreachable;
+        }
         info!("[lrclib] No matching lyrics found; the vocals will be transcribed instead");
-        return None;
+        return LyricsLookup::NotFound;
     };
 
     let lyrics = lyrics_from_candidate(&pick, song.duration_secs);
@@ -1311,11 +1328,11 @@ pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> Option<PathB
     match write_lyrics_json(cache, &song.file_hash, &lyrics) {
         Ok(out) => {
             info!("[lrclib] Lyrics saved to {}", out.display());
-            Some(out)
+            LyricsLookup::Found(out)
         }
         Err(e) => {
             warn!("[lrclib] Failed to write lyrics: {e}");
-            None
+            LyricsLookup::NotFound
         }
     }
 }

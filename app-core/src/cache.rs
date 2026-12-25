@@ -56,6 +56,12 @@ impl CacheDir {
         self.path.join(format!("{hash}_previous_transcript.json"))
     }
 
+    /// The lyrics file a refetch looks up anew, kept like the transcript above
+    /// so a refetch that finds none gives the song its lyrics back.
+    pub(crate) fn previous_lyrics_path(&self, hash: &str) -> PathBuf {
+        self.path.join(format!("{hash}_previous_lyrics.json"))
+    }
+
     pub fn variant_transcript_path(&self, hash: &str, tempo: f64) -> PathBuf {
         self.path
             .join(format!("{hash}_transcript_{}.json", format_tempo(tempo)))
@@ -177,6 +183,7 @@ impl CacheDir {
             self.legacy_instrumental_path(hash),
             self.legacy_vocals_path(hash),
             self.lyrics_path(hash),
+            self.previous_lyrics_path(hash),
             self.playable_video_path(hash),
             self.key_unknown_path(hash),
         ]
