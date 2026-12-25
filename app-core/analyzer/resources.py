@@ -27,6 +27,8 @@ calls :func:`configure_thread_env` before torch is loaded.
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import os
 import shutil
 import sys
@@ -599,7 +601,7 @@ def keep_partial_models() -> None:
             log(f"{kw.get('filename')}: resuming the download at {done >> 20} of {size >> 20} MB")
         _fetch_model(hub, kw, done)
         # A power cut can leave zeros at the end of what was downloaded before it.
-        if done and not hub._local_file_matches_sha256_etag(part, kw["etag"] or ""):
+        if done and _sha256(part) != kw["etag"]:
             log(f"{kw.get('filename')}: the resumed download is damaged; getting it again")
             part.unlink()
             _fetch_model(hub, kw, 0)
@@ -609,14 +611,31 @@ def keep_partial_models() -> None:
     hub._download_to_tmp_and_move = download
 
 
+def _sha256(path) -> str:
+    """The etag of a big file on Hugging Face."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(2 ** 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def _fetch_model(hub, kw: dict, done: int) -> None:
     part, size = kw["incomplete_path"], kw["expected_size"]
     hub._check_disk_space(max(0, size - done), part.parent)
-    with open(part, "ab") as f:
-        hub.http_get(kw["url_to_download"], f, headers=kw["headers"], expected_size=size,
-                     resume_size=done, tqdm_class=kw.get("tqdm_class"))
-        f.flush()
-        os.fsync(f.fileno())
+    # Hubs before 1.18 know no such argument.
+    bar = {"tqdm_class": kw["tqdm_class"]} if "tqdm_class" in kw else {}
+    try:
+        with open(part, "ab") as f:
+            hub.http_get(kw["url_to_download"], f, headers=kw["headers"], expected_size=size,
+                         resume_size=done, **bar)
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        if e.errno == errno.ENOSPC:
+            # Kept, it would leave the drive full for everything else.
+            part.unlink(missing_ok=True)
+        raise
 
 
 def utf8_stdio() -> None:

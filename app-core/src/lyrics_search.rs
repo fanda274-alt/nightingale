@@ -1195,7 +1195,8 @@ pub(crate) fn script_has_korean_or_japanese<S: AsRef<str>>(lines: &[S]) -> bool 
 
 /// Whether `latin` reads as a romanization of the Korean line `korean`
 /// ("어쩜 이렇게 하늘은" / "eojjeom ireoke haneureun"): Latin letters only,
-/// and about one vowel group (a, eo, ae, ui, …) for each Hangul syllable.
+/// beginning with the same sound, and about one vowel group (a, eo, ae, ui, …)
+/// for each Hangul syllable.
 /// English words of the Korean line ("Baby") are not counted on either side.
 fn romanizes(korean: &str, latin: &str) -> bool {
     let syllables = korean
@@ -1215,13 +1216,19 @@ fn romanizes(korean: &str, latin: &str) -> bool {
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .collect();
+    let words: Vec<String> = latin
+        .split(|c: char| !c.is_alphabetic())
+        .map(str::to_lowercase)
+        .filter(|w| !w.is_empty() && !korean_words.contains(w))
+        .collect();
+    // An English line often has as many syllables, but seldom this sound.
+    if !words.first().is_some_and(|word| starts_like(korean, word)) {
+        return false;
+    }
     let mut groups = 0;
-    for word in latin.split(|c: char| !c.is_alphabetic()) {
-        if word.is_empty() || korean_words.contains(&word.to_lowercase()) {
-            continue;
-        }
+    for word in words {
         let mut in_vowel = false;
-        for c in word.to_lowercase().chars() {
+        for c in word.chars() {
             let vowel = "aeiouŏŭ".contains(c);
             if vowel && !in_vowel {
                 groups += 1;
@@ -1232,6 +1239,20 @@ fn romanizes(korean: &str, latin: &str) -> bool {
     // Vowels of neighbouring syllables run together ("아이" is "ai"), so a
     // romanization has somewhat fewer groups than syllables, never many more.
     groups * 10 >= syllables * 6 && groups <= syllables + 1 + syllables / 4
+}
+
+/// Whether `word` (lowercase) begins the way the first Hangul syllable of
+/// `korean` is romanized.
+fn starts_like(korean: &str, word: &str) -> bool {
+    let initial = korean
+        .chars()
+        .find(|c| ('\u{AC00}'..='\u{D7A3}').contains(c))
+        .and_then(|c| hangul_initials(&c.to_string())?.first().copied());
+    let starts = initial.and_then(|i| ROMAN_STARTS.get(i)).copied();
+    starts.unwrap_or(&[]).iter().any(|start| {
+        word.starts_with(start)
+            && (!start.is_empty() || word.starts_with(|c| "aeiouywŏŭ".contains(c)))
+    })
 }
 
 /// Which lines are a romanization written under the Korean line before them,
@@ -1517,6 +1538,18 @@ mod tests {
             "I want you",
         ];
         assert!(romanization_lines(&sung).iter().all(|m| !m));
+        // Not even when each has about as many syllables as the line before.
+        let answered = [
+            "창밖에 비가 내려와",
+            "Falling down on the window",
+            "우산도 없이 걸었어",
+            "Walking alone in the city",
+            "그대가 보고 싶어서",
+            "Missing your smile every day",
+            "오늘도 잠이 안 와요",
+            "Counting the stars up above",
+        ];
+        assert!(romanization_lines(&answered).iter().all(|m| !m));
         // Too few pairs to tell.
         assert!(
             romanization_lines(&["사랑해", "saranghae", "Hey"])

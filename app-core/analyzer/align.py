@@ -1047,6 +1047,9 @@ def _settle_word_ends(segments: list[dict], audio, active=None) -> None:
         if voiced is None:
             continue
         pause = silence_after[voiced]
+        if pause >= last and voiced - first >= min_silence and voiced * hop >= end:
+            # Timed just behind the singing: this sound is the next word's.
+            continue
         sung_end = min(limit, pause * hop) if pause < last else min(limit, max(end, sung_from) + MAX_HELD_SECONDS)
         # A word starting on the last frame of the sound before it is not sung there.
         if sung_end - start < hop:
