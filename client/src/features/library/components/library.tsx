@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { PlaybackQueueEntry } from '@/bridge/playback-queue';
 import { useSongPicks } from '@/features/library/hooks/use-song-picks';
-import { useAnalysisQueue, useSongs } from '@/features/library/queries/use-songs';
+import { useAnalysisQueue, useSongGone, useSongs } from '@/features/library/queries/use-songs';
 import { useLibraryFilter } from '@/features/menu/hooks/use-library-filter';
 import { useSearch } from '@/features/menu/hooks/use-search';
 import { useMenuFocus } from '@/features/menu/providers/menu-focus-context';
@@ -100,7 +100,9 @@ export const Library = () => {
   const sort = songListSort(config);
   const songs = useMemo(() => data?.pages.flatMap((page) => page.processed) ?? [], [data]);
   const selectedKey = selectedSong ? songKey(selectedSong) : null;
-  const currentSelectedSong = songs.find((song) => songKey(song) === selectedKey) ?? selectedSong;
+  const listedSong = songs.find((song) => songKey(song) === selectedKey);
+  const currentSelectedSong = listedSong ?? selectedSong;
+  useSongGone(selectedSong, listedSong !== undefined, () => setSelectedSong(null));
   const filterKey = JSON.stringify([
     search,
     artist,

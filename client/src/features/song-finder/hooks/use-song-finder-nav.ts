@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 
 import {
   DIALOG_FOCUSABLE_SELECTOR,
@@ -22,6 +22,14 @@ function openDialog(): HTMLElement | null {
   return document.querySelector<HTMLElement>('[role="alertdialog"], [role="dialog"]');
 }
 
+function focusAt(items: HTMLElement[], index: number) {
+  const target = items.at(Math.min(items.length - 1, Math.max(0, index)));
+  if (target) {
+    target.focus();
+    target.scrollIntoView({ block: 'nearest' });
+  }
+}
+
 function moveFocus(scope: HTMLElement, active: Element | null, delta: number) {
   const items = visibleFocusables(scope);
   const index = active instanceof HTMLElement ? items.indexOf(active) : -1;
@@ -29,11 +37,17 @@ function moveFocus(scope: HTMLElement, active: Element | null, delta: number) {
   if (index < 0) {
     next = delta > 0 ? 0 : items.length - 1;
   }
-  const target = items.at(Math.min(items.length - 1, Math.max(0, next)));
-  if (target) {
-    target.focus();
-    target.scrollIntoView({ block: 'nearest' });
-  }
+  focusAt(items, next);
+}
+
+/** The control used last, and its place among the page's controls. */
+type FocusPlace = { element: HTMLElement; index: number };
+
+/** Goes back to the control used last, or to the one now in its place. */
+function restoreFocus(root: HTMLElement, place: FocusPlace) {
+  const items = visibleFocusables(root);
+  const index = items.indexOf(place.element);
+  focusAt(items, index < 0 ? place.index : index);
 }
 
 function pressKey(target: HTMLElement, key: string) {
@@ -106,13 +120,41 @@ function handleNav(action: NavAction, root: HTMLElement, onBack: () => void) {
 
 export function useSongFinderNav(rootRef: RefObject<HTMLElement | null>, onBack: () => void) {
   const onBackRef = useLatestRef(onBack);
+  const lastPlaceRef = useRef<FocusPlace | null>(null);
 
   useNavInput((action) => {
     const root = rootRef.current;
-    if (root) {
-      handleNav(action, root, onBackRef.current);
+    if (!root) {
+      return;
     }
+    // A closed dialog, or a pressed button that went away or was disabled,
+    // leaves nothing focused: the next arrow started over at the Close button
+    // and Back left the page.
+    const lastPlace = lastPlaceRef.current;
+    const focusLost = document.activeElement === document.body && openDialog() === null;
+    if (focusLost && lastPlace !== null && !action.confirm) {
+      restoreFocus(root, lastPlace);
+      return;
+    }
+    handleNav(action, root, onBackRef.current);
   });
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) {
+      return undefined;
+    }
+    const onFocusIn = ({ target }: FocusEvent) => {
+      if (target instanceof HTMLElement) {
+        lastPlaceRef.current = {
+          element: target,
+          index: visibleFocusables(root).indexOf(target),
+        };
+      }
+    };
+    root.addEventListener('focusin', onFocusIn);
+    return () => root.removeEventListener('focusin', onFocusIn);
+  }, [rootRef]);
 
   useEffect(() => {
     const root = rootRef.current;

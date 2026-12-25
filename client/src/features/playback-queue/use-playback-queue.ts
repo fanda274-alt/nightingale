@@ -15,11 +15,12 @@ import {
 import type { PlaybackPlayer, PlaybackTarget } from '@/bridge/playback-session';
 import { usePlaybackLauncher } from '@/features/playback/hooks/use-playback-launcher';
 import {
+  loadPlayableSong,
   preparePlayback,
   type PreparePlaybackInput,
 } from '@/features/playback/mutations/use-prepare-playback-mutation';
 import { t } from '@/i18n';
-import { PLAYBACK_QUEUE } from '@/shared/query-keys';
+import { PLAYBACK_QUEUE, SONGS } from '@/shared/query-keys';
 import type { Song } from '@/types/Song';
 
 export function usePlaybackQueueQuery() {
@@ -133,46 +134,70 @@ export function useClearPlaybackQueue() {
 }
 
 type StartInput = {
-  entry: PlaybackQueueEntry;
-  target: PlaybackTarget;
-  players: PlaybackPlayer[];
-};
-
-type StartResult = {
-  id: string;
-  song: Song;
   entries: PlaybackQueueEntry[];
   target: PlaybackTarget;
   players: PlaybackPlayer[];
 };
 
+type NextSong =
+  | { kind: 'start'; id: string; song: Song; entries: PlaybackQueueEntry[] }
+  | { kind: 'taken' }
+  | { kind: 'empty' };
+
+/**
+ * Takes the first entry that can still be played out of the queue. Entries
+ * before it whose song was replaced, removed or lost its analysis are dropped;
+ * left in place, the first of them would keep every song behind it waiting.
+ */
+async function takeNextSong(
+  entries: PlaybackQueueEntry[],
+  onSkipped: (entry: PlaybackQueueEntry, rest: PlaybackQueueEntry[]) => void,
+): Promise<NextSong> {
+  const entry = entries.at(0);
+  if (entry === undefined) {
+    return { kind: 'empty' };
+  }
+  const current = await loadPlayableSong(entry.song);
+  const song =
+    current &&
+    (await preparePlayback({ song: current, tempo: entry.tempo, keyOffset: entry.keyOffset }));
+  // The phone and the host (or the end of the last song) can ask for the
+  // next song at once, each from its own copy of this hook: only the start
+  // that takes the entry plays it, or the song started over a second time.
+  const rest = await claimPlaybackQueueEntry(entry.id);
+  if (rest === null) {
+    return { kind: 'taken' };
+  }
+  if (song === null) {
+    onSkipped(entry, rest);
+    return takeNextSong(rest, onSkipped);
+  }
+  return { kind: 'start', id: entry.id, song, entries: rest };
+}
+
 export function useStartNextPlaybackQueueSong(entries: PlaybackQueueEntry[]) {
   const queryClient = useQueryClient();
   const { launch, reserveTarget } = usePlaybackLauncher();
   const { mutate, isLoading } = useMutation({
-    mutationFn: async ({ entry, target, players }: StartInput): Promise<StartResult | null> => {
-      const song = await preparePlayback({
-        song: entry.song,
-        tempo: entry.tempo,
-        keyOffset: entry.keyOffset,
-      });
-      // The phone and the host (or the end of the last song) can ask for the
-      // next song at once, each from its own copy of this hook: only the start
-      // that takes the entry plays it, or the song started over a second time.
-      const nextEntries = await claimPlaybackQueueEntry(entry.id);
-      if (nextEntries === null) {
-        return null;
-      }
-      return { id: entry.id, song, entries: nextEntries, target, players };
-    },
-    onSuccess: (result) => {
+    mutationFn: ({ entries: waiting }: StartInput) =>
+      takeNextSong(waiting, (entry, rest) => {
+        queryClient.setQueryData(PLAYBACK_QUEUE, rest);
+        toast.error(
+          t('playbackQueue.usePlaybackQueue.skippedUnavailableSong', { title: entry.song.title }),
+        );
+      }),
+    onSuccess: (next, { target, players }) => {
       // The reserved tab is not closed: both starts reserve the same named
       // tab, which the start that took the entry is playing in.
-      if (result === null) {
+      if (next.kind === 'taken') {
         return;
       }
-      const { id, song, entries: nextEntries, target, players } = result;
-      queryClient.setQueryData(PLAYBACK_QUEUE, nextEntries);
+      if (next.kind === 'empty') {
+        target?.close();
+        return;
+      }
+      const { id, song, entries: rest } = next;
+      queryClient.setQueryData(PLAYBACK_QUEUE, rest);
       void launch(
         {
           song,
@@ -189,6 +214,10 @@ export function useStartNextPlaybackQueueSong(entries: PlaybackQueueEntry[]) {
         t('playbackQueue.usePlaybackQueue.couldNotStartQueuedSong', { value1: error.message }),
       );
     },
+    // The song's saved key and tempo may have changed.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: SONGS });
+    },
   });
 
   const playNext = useCallback(
@@ -200,7 +229,7 @@ export function useStartNextPlaybackQueueSong(entries: PlaybackQueueEntry[]) {
       if (target === undefined) {
         return;
       }
-      mutate({ entry: entries[0], target, players });
+      mutate({ entries, target, players });
     },
     [entries, isLoading, mutate, reserveTarget],
   );

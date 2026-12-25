@@ -18,7 +18,6 @@ import {
   type ReactNode,
 } from 'react';
 import { useNavigate } from 'react-router';
-import { toast } from 'sonner';
 
 import { ensureMp3Stems, onStemsReady } from '@/bridge/playback';
 import { isSessionPlayback } from '@/bridge/playback-session';
@@ -29,6 +28,7 @@ import {
   type TimeSubscriber,
   useAudioPlayer,
 } from '@/features/playback/hooks/use-audio-player';
+import { useLeaveOnError } from '@/features/playback/hooks/use-leave-on-error';
 import { t } from '@/i18n';
 
 export type PlaybackTransportState = {
@@ -83,6 +83,7 @@ export function PlaybackTransportProvider({
   const [initialMasterVolumeSnapshot] = useState(initialMasterVolume);
 
   const [stemsReady, setStemsReady] = useState(false);
+  const [stemsError, setStemsError] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
 
   useEffect(() => {
@@ -101,10 +102,9 @@ export function PlaybackTransportProvider({
         return;
       }
       if (typeof event.error === 'string' && event.error !== '') {
-        toast.error(
+        setStemsError(
           t('playback.playbackTransportContext.stemConversionFailed', { value1: event.error }),
         );
-        void navigate('/', { replace: true });
       } else {
         setStemsReady(true);
       }
@@ -122,7 +122,8 @@ export function PlaybackTransportProvider({
       cancelled = true;
       unlisten?.();
     };
-  }, [fileHash, navigate]);
+  }, [fileHash]);
+  useLeaveOnError(stemsError);
 
   const audio = useAudioPlayer(
     fileHash,
@@ -130,12 +131,7 @@ export function PlaybackTransportProvider({
     stemsReady,
   );
 
-  useEffect(() => {
-    if (typeof audio.error === 'string' && audio.error !== '') {
-      toast.error(audio.error);
-      void navigate('/', { replace: true });
-    }
-  }, [audio.error, navigate]);
+  useLeaveOnError(audio.error);
 
   useEffect(() => {
     setWakeLockDesired(audio.isPlaying);

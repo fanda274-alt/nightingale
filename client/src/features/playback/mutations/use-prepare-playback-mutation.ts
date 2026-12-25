@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
 import { onShiftKeyDone, onShiftTempoDone, shiftKey, shiftTempo } from '@/bridge/analysis';
+import { loadSongsByHashes } from '@/bridge/songs';
 import { calculateKeyShift } from '@/features/library/utils/shift-key';
 import { t } from '@/i18n';
 import { SONGS } from '@/shared/query-keys';
@@ -42,6 +43,17 @@ export type PreparePlaybackInput = {
   tempo: number;
   keyOffset: number;
 };
+
+/**
+ * The song as the library has it now, `null` when it cannot be played any more:
+ * it was replaced or removed, or its analysis deleted, since this copy was
+ * loaded.
+ */
+export async function loadPlayableSong(song: Song): Promise<Song | null> {
+  const rows = await loadSongsByHashes([song.file_hash]);
+  const current = rows.find((row) => row.source_id === song.source_id) ?? rows.at(0);
+  return current?.is_analyzed === true ? current : null;
+}
 
 export async function preparePlayback({
   song,

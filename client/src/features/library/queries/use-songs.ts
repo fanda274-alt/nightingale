@@ -1,15 +1,22 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 
-import { getPreloadedSongsMeta, loadAnalysisQueue, loadSongs, loadSongsMeta } from '@/bridge/songs';
+import {
+  getPreloadedSongsMeta,
+  loadAnalysisQueue,
+  loadSongs,
+  loadSongsByHashes,
+  loadSongsMeta,
+} from '@/bridge/songs';
 import { analysisQueueSignature } from '@/features/library/lib/analysis-queue-signature';
 import { useLibraryFilter } from '@/features/menu/hooks/use-library-filter';
 import { useSearch } from '@/features/menu/hooks/use-search';
 import { useConfig } from '@/shared/config/use-config';
-import { ANALYSIS_QUEUE, SONGS, SONGS_META, MENU } from '@/shared/query-keys';
+import { ANALYSIS_QUEUE, SONG_LOOKUP, SONGS, SONGS_META, MENU } from '@/shared/query-keys';
 import type { AnalysisQueue } from '@/types/AnalysisQueue';
 import type { LibraryMenuFilters } from '@/types/LibraryMenuFilters';
 import type { LoadSongsParams } from '@/types/LoadSongsParams';
+import type { Song } from '@/types/Song';
 import type { SongsMeta } from '@/types/SongsMeta';
 
 const PAGE_SIZE = 25;
@@ -106,6 +113,22 @@ export const useSongs = () => {
     },
   });
 };
+
+/**
+ * Calls `onGone` when `song`, which is not on the loaded list, is no longer in
+ * the library either: it was replaced or deleted, not only filtered out.
+ */
+export const useSongGone = (song: Song | null, listed: boolean, onGone: () => void) =>
+  useQuery({
+    queryKey: [...SONG_LOOKUP, song?.file_hash],
+    queryFn: () => loadSongsByHashes(song === null ? [] : [song.file_hash]),
+    enabled: song !== null && !listed,
+    onSuccess: (rows: Song[]) => {
+      if (rows.length === 0) {
+        onGone();
+      }
+    },
+  });
 
 export const useAnalysisQueue = () => {
   const queryClient = useQueryClient();

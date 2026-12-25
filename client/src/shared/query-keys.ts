@@ -8,6 +8,7 @@ export const PLAYBACK_STATUS = ['playback-status'];
 export const PLAYBACK_PROGRESS = ['playback-progress'];
 export const PLAYBACK_OPTIONS = ['playback-options'];
 export const SONGS = ['songs'];
+export const SONG_LOOKUP = ['song-lookup'];
 export const SONGS_META = ['songs-meta'];
 export const ANALYSIS_QUEUE = ['analysis-queue'];
 export const MENU = ['menu'];
