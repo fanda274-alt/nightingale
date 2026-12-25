@@ -305,6 +305,7 @@ def main():
         sweep_stale_temp_dirs()
     except Exception as e:
         print(f"[nightingale:LOG] Temp folder cleanup failed: {e}", file=sys.stderr, flush=True)
+    resources.keep_partial_models()
     device = detect_device()
     machine = resources.detect_machine()
     resources.log(

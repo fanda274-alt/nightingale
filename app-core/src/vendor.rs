@@ -83,12 +83,53 @@ fn prepare_vendor_for_rerun() {
         }
     }
 
+    let _ = std::fs::remove_dir_all(dir.join("python").join(UV_PYTHON_SCRATCH));
+
+    let venv = dir.join("venv");
     let python = python_path();
-    if python.is_file() && !runs_ok(&python, &["-I", "-c", "pass"]) {
+    if PackageInstall::was_cut_off(&venv) {
+        warn!("[vendor] the last package install was cut off; recreating the venv");
+        let _ = std::fs::remove_dir_all(&venv);
+    } else if python.is_file() && !runs_ok(&python, &["-I", "-c", "pass"]) {
         warn!("[vendor] venv Python does not run; recreating the venv");
-        let _ = std::fs::remove_dir_all(dir.join("venv"));
-        if find_installed_python().is_some_and(|base| !runs_ok(&base, &["-I", "-c", "pass"])) {
-            let _ = std::fs::remove_dir_all(dir.join("python"));
+        let _ = std::fs::remove_dir_all(&venv);
+    }
+    if find_installed_python().is_some_and(|base| !runs_ok(&base, &["-I", "-c", "pass"])) {
+        let _ = std::fs::remove_dir_all(dir.join("python"));
+    }
+}
+
+/// uv's words for a failure while it was writing packages into the venv.
+const WRITING_PACKAGES_FAILED: &str = "Failed to install: ";
+
+/// Marks a venv while uv installs packages into it. uv takes a package it was
+/// cut off unpacking for installed and never completes it, so a venv still
+/// marked at the next setup is made anew; uv fills it from its cache.
+pub(crate) struct PackageInstall {
+    marker: PathBuf,
+}
+
+impl PackageInstall {
+    fn marker(venv: &Path) -> PathBuf {
+        venv.join(".installing")
+    }
+
+    pub(crate) fn was_cut_off(venv: &Path) -> bool {
+        Self::marker(venv).is_file()
+    }
+
+    pub(crate) fn begin(venv: &Path) -> Result<Self, String> {
+        let marker = Self::marker(venv);
+        std::fs::write(&marker, "")
+            .map_err(|e| format!("Failed to write {}: {e}", marker.display()))?;
+        Ok(Self { marker })
+    }
+
+    /// Takes the mark away, unless uv failed with a package half written.
+    pub(crate) fn end(self, result: &Result<(), String>) {
+        let half_written = matches!(result, Err(error) if error.contains(WRITING_PACKAGES_FAILED));
+        if !half_written {
+            let _ = std::fs::remove_file(&self.marker);
         }
     }
 }
@@ -910,10 +951,14 @@ fn run_uv<S: AsRef<std::ffi::OsStr>>(
         // Ends with the app: a setup cut off by closing the window otherwise
         // went on downloading and installing into the venv unseen, beside
         // the next start's analyzer and setup run.
-        let output = crate::process_tree::output_ending_with_app(
-            uv_command().args(args).envs(envs.iter().copied()),
-        )
-        .map_err(|e| format!("Failed to run uv ({what}): {e}"))?;
+        let mut command = uv_command();
+        command.args(args).envs(envs.iter().copied());
+        if last_err.contains(WRITING_PACKAGES_FAILED) {
+            // Without this uv passes over the package it left half written.
+            command.arg("--reinstall");
+        }
+        let output = crate::process_tree::output_ending_with_app(&mut command)
+            .map_err(|e| format!("Failed to run uv ({what}): {e}"))?;
         if output.status.success() {
             return Ok(());
         }
@@ -930,7 +975,7 @@ fn run_uv<S: AsRef<std::ffi::OsStr>>(
 
 pub fn step_install_python() -> Result<(), String> {
     let python_dir = vendor_dir().join("python");
-    if python_dir.is_dir() && has_python_in(&python_dir) {
+    if find_python_in(&python_dir).is_some() {
         return Ok(());
     }
 
@@ -945,46 +990,29 @@ pub fn step_install_python() -> Result<(), String> {
     run_uv("uv python install", &args, &[])
 }
 
-fn has_python_in(dir: &PathBuf) -> bool {
-    if !dir.is_dir() {
-        return false;
-    }
+/// Where uv unpacks a Python before moving it into place. What a setup cut off
+/// there leaves is no installed Python.
+const UV_PYTHON_SCRATCH: &str = ".temp";
+
+fn find_python_in(dir: &Path) -> Option<PathBuf> {
     let target = if cfg!(windows) {
         "python.exe"
     } else {
         "python3.10"
     };
-    for entry in walkdir::WalkDir::new(dir)
+    walkdir::WalkDir::new(dir)
         .max_depth(5)
         .into_iter()
+        .filter_entry(|entry| entry.file_name() != UV_PYTHON_SCRATCH)
         .flatten()
-    {
-        if entry.file_type().is_file() && entry.file_name().to_string_lossy() == target {
-            return true;
-        }
-    }
-    false
+        .find(|entry| entry.file_type().is_file() && entry.file_name() == target)
+        .map(walkdir::DirEntry::into_path)
 }
 
 // ─── Step 4: Create venv ─────────────────────────────────────────────
 
 fn find_installed_python() -> Option<PathBuf> {
-    let python_dir = vendor_dir().join("python");
-    let target = if cfg!(windows) {
-        "python.exe"
-    } else {
-        "python3.10"
-    };
-    for entry in walkdir::WalkDir::new(&python_dir)
-        .max_depth(5)
-        .into_iter()
-        .flatten()
-    {
-        if entry.file_type().is_file() && entry.file_name().to_string_lossy() == target {
-            return Some(entry.into_path());
-        }
-    }
-    None
+    find_python_in(&vendor_dir().join("python"))
 }
 
 pub fn step_create_venv() -> Result<(), String> {
@@ -1270,6 +1298,22 @@ pub fn step_install_packages() -> Result<(), String> {
     check_free_space(gpu.device)?;
 
     let py = python_path();
+    let venv = vendor_dir().join("venv");
+    let install = PackageInstall::begin(&venv)?;
+    let installed = install_packages(&gpu, &py);
+    install.end(&installed);
+    installed?;
+
+    if let Err(error) = verify_python_imports(&py) {
+        // Installing over it would find every package there: start anew.
+        let _ = PackageInstall::begin(&venv);
+        return Err(error);
+    }
+    prefetch_punkt_tab(&py);
+    Ok(())
+}
+
+fn install_packages(gpu: &GpuInfo, py: &Path) -> Result<(), String> {
     let py_str = py.to_string_lossy().to_string();
     let index = gpu.torch_index;
 
@@ -1381,9 +1425,6 @@ pub fn step_install_packages() -> Result<(), String> {
         ];
         run_uv("onnxruntime-gpu reinstall", &ort_args, &[])?;
     }
-
-    verify_python_imports(&py)?;
-    prefetch_punkt_tab(&py);
     Ok(())
 }
 
@@ -1815,6 +1856,56 @@ mod tests {
         drop(first);
         let again = begin_setup_run();
         assert!(again.is_ok(), "a run can start once the first ended");
+    }
+
+    #[test]
+    fn a_python_still_being_unpacked_is_not_an_installed_one() {
+        let dir = tempdir();
+        let name = if cfg!(windows) {
+            "python.exe"
+        } else {
+            "python3.10"
+        };
+        // uv unpacks here and moves the finished folder into place.
+        let half = dir.join(".temp").join(".tmpAbCdEf").join("python");
+        std::fs::create_dir_all(&half).expect("dir");
+        std::fs::write(half.join(name), b"half").expect("file");
+        assert_eq!(find_python_in(&dir), None);
+
+        let whole = dir.join("cpython-3.10.20").join("bin");
+        std::fs::create_dir_all(&whole).expect("dir");
+        std::fs::write(whole.join(name), b"whole").expect("file");
+        assert_eq!(find_python_in(&dir), Some(whole.join(name)));
+        assert_eq!(find_python_in(&dir.join("missing")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_venv_stays_marked_when_its_packages_may_be_half_written() {
+        let venv = tempdir();
+        assert!(!PackageInstall::was_cut_off(&venv));
+
+        // The power went off, or the app was closed.
+        let install = PackageInstall::begin(&venv).expect("mark");
+        assert!(PackageInstall::was_cut_off(&venv));
+        install.end(&Ok(()));
+        assert!(!PackageInstall::was_cut_off(&venv));
+
+        for (error, marked) in [
+            (
+                "Package install failed: error: Failed to install: torch-2.8.0.whl (torch==2.8.0)\n  Caused by: os error 112",
+                true,
+            ),
+            (
+                "Package install failed: error: Failed to fetch: `https://pypi.org/simple/torch/`",
+                false,
+            ),
+        ] {
+            let install = PackageInstall::begin(&venv).expect("mark");
+            install.end(&Err(error.to_string()));
+            assert_eq!(PackageInstall::was_cut_off(&venv), marked, "{error}");
+        }
+        let _ = std::fs::remove_dir_all(&venv);
     }
 
     #[test]

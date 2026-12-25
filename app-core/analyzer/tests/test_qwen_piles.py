@@ -515,6 +515,21 @@ class QwenTranscriptionTest(unittest.TestCase):
         self.assertAlmostEqual(words[2]["end"], 4.0, delta=0.1)
         self.assertEqual([len(s["words"]) for s in self.segments], [3, 3])
 
+    def test_a_long_line_is_cut_at_a_breath_when_the_singing_runs_on(self):
+        # Sung without a pause: only the aligner tells that the line ends after
+        # the seventh word.
+        text = "하나 둘 셋 넷 다섯 여섯 일곱 여덟 아홉 열 하나 둘 셋 넷"
+        starts = [2 + 0.5 * i + 0.3 * (i >= 7) for i in range(14)]
+        times = [(s, s + 0.45) for s in starts]
+        heard = [{"text": text, "start": 2.0, "end": 10.0}]
+        for machine in (LOW, FULL):
+            with self.subTest(machine.total_gb):
+                self.build(machine=machine, heard=heard, times=times, audio=vocals(12, ((2, 10),)),
+                           wav2vec2_words=timed_words(times, [text]))
+                self.assertEqual([len(s["words"]) for s in self.segments], [7, 7])
+                self.assertAlmostEqual(self.segments[0]["end"], starts[7], delta=0.05)
+                self.assertFalse([w for s in self.segments for w in s["words"] if "_cut" in w])
+
     def test_a_pile_in_one_part_leaves_the_next_part_alone(self):
         # Whisper hears up to 30 s at once; the first part is one pile, partly
         # after its own end, and more than can be sung there.

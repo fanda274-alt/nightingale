@@ -963,7 +963,7 @@ def fit_words_to_vocals(segments: list[dict], audio, active) -> None:
     _keep_inside_song(segments, len(audio) / ALIGNMENT_SAMPLE_RATE, active)
 
 
-def _fit_lines_to_words(segments: list[dict]) -> None:
+def fit_lines_to_words(segments: list[dict]) -> None:
     for seg in segments:
         seg["start"] = seg["words"][0]["start"]
         seg["end"] = max(seg["start"], seg["words"][-1]["end"])
@@ -979,12 +979,15 @@ def _keep_inside_song(segments: list[dict], duration: float, active) -> None:
         _spread_before(words, [_units(w["word"]) for w in words], late, [], active, 0.0, duration)
     for w in words:
         w["end"] = round(max(w["start"], min(w["end"], duration)), 3)
-    _fit_lines_to_words(segments)
+    fit_lines_to_words(segments)
 
 
 # A vocal-stem pause at least this long ends a word; shorter dips are the
 # closures of stop consonants (ㅂ, ㄷ, ㄱ, p, t, k) inside a sung word.
 WORD_END_SILENCE_SECONDS = 0.15
+# The most a word is held past its aligner end when the sound runs on to the
+# next word without a pause: that long, it is the band left in the stem.
+MAX_HELD_SECONDS = 3.0
 
 
 def _settle_word_ends(segments: list[dict], audio, active=None) -> None:
@@ -1044,7 +1047,7 @@ def _settle_word_ends(segments: list[dict], audio, active=None) -> None:
         if voiced is None:
             continue
         pause = silence_after[voiced]
-        sung_end = min(limit, pause * hop) if pause < last else limit
+        sung_end = min(limit, pause * hop) if pause < last else min(limit, max(end, sung_from) + MAX_HELD_SECONDS)
         # A word starting on the last frame of the sound before it is not sung there.
         if sung_end - start < hop:
             continue

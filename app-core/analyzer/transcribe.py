@@ -6,7 +6,8 @@ import re
 import cjk
 import resources
 from align import (
-    EST_SECONDS_PER_UNIT, MIN_GAP_SECONDS_PER_UNIT, align_segments_qwen, fit_words_to_vocals,
+    EST_SECONDS_PER_UNIT, MIN_GAP_SECONDS_PER_UNIT, align_segments_qwen, fit_lines_to_words,
+    fit_words_to_vocals,
 )
 from audio import (
     ALIGNMENT_SAMPLE_RATE, detect_vocal_region, highpass_filter, normalize_rms, vocal_activity,
@@ -432,14 +433,13 @@ def _align_and_build(raw_segments: list[dict], audio, language: str, device: str
     else:
         _recover_dropped_words(raw_segments, output_segments)
         all_words = _interpolate_words(output_segments)
-    if all_words:
-        fit_words_to_vocals([{"start": all_words[0]["start"], "words": all_words}], audio, vocal_activity(audio))
+    _fit_ends(all_words, audio, vocal_activity(audio))
     if not is_cjk:
         all_words = remove_hallucinated_words(all_words)
         if cjk.is_korean(language):
             cjk.attach_reading(all_words, language)
 
-    segments = _build_segments(all_words, is_cjk=is_cjk)
+    segments = _cut_lines(all_words, is_cjk)
 
     progress(90, f"Transcription complete: {len(segments)} segments, lang={language}")
     if segments:
@@ -479,9 +479,9 @@ def _align_and_build_qwen(raw_segments: list[dict], audio, language: str, pre_al
     if not all_words:
         return None
 
-    fit_words_to_vocals([{"start": all_words[0]["start"], "words": all_words}], audio, active)
+    _fit_ends(all_words, audio, active)
     all_words = remove_hallucinated_words(all_words)
-    segments = _build_segments(all_words, is_cjk=cjk.is_cjk(language))
+    segments = _cut_lines(all_words, cjk.is_cjk(language))
     progress(90, f"Transcription complete: {len(segments)} segments, lang={language}")
     if segments:
         print(f"[nightingale:LOG] First segment: '{segments[0]['text'][:100]}'", flush=True)
@@ -490,6 +490,32 @@ def _align_and_build_qwen(raw_segments: list[dict], audio, language: str, pre_al
         print(f"[nightingale:LOG] Last segment: '{segments[-1]['text'][:100]}'", flush=True)
 
     return {"language": language, "segments": segments}
+
+
+def _fit_ends(words: list[dict], audio, active) -> None:
+    """End ``words`` where the singing does; ``_cut`` keeps an earlier end the
+    aligner gave them, for :func:`_cut_lines`."""
+    if not words:
+        return
+    for w in words:
+        w["_cut"] = w["end"]
+    fit_words_to_vocals([{"start": words[0]["start"], "words": words}], audio, active)
+    for w in words:
+        w["_cut"] = max(w["start"], min(w["_cut"], w["end"]))
+
+
+def _cut_lines(words: list[dict], is_cjk: bool) -> list[dict]:
+    """:func:`_build_segments`, on the gaps the aligner left between words too:
+    where the singing runs straight on, fitted words have none, and every line
+    was cut after four words wherever that fell."""
+    ends = [w["end"] for w in words]
+    for w in words:
+        w["end"] = w.pop("_cut")
+    segments = _build_segments(words, is_cjk=is_cjk)
+    for w, end in zip(words, ends):
+        w["end"] = end
+    fit_lines_to_words(segments)
+    return segments
 
 
 def _retokenize_cjk(raw_segments: list[dict], aligned_segments: list[dict], language: str) -> list[dict]:

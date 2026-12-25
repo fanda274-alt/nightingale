@@ -3,6 +3,12 @@
 from audio import ALIGNMENT_SAMPLE_RATE
 
 
+# Whisper set to one of these also writes the English lines of a song; set to
+# English, it leaves the other lines out.
+SUNG_WITH_ENGLISH = ("ko", "ja", "zh")
+SURE_PROB = 0.7
+
+
 def detect_language_multiwindow(model, audio, sample_rate=ALIGNMENT_SAMPLE_RATE, window_secs=30) -> str:
     """Detect language by sampling multiple 30s windows and voting."""
     from whisperx.audio import log_mel_spectrogram
@@ -36,5 +42,9 @@ def detect_language_multiwindow(model, audio, sample_rate=ALIGNMENT_SAMPLE_RATE,
         lang_scores[lang] = lang_scores.get(lang, 0.0) + prob
 
     best_lang = max(lang_scores, key=lambda l: lang_scores[l])
+    if best_lang == "en":
+        sure = [(prob, lang) for lang, prob in votes if lang in SUNG_WITH_ENGLISH and prob >= SURE_PROB]
+        if sure:
+            best_lang = max(sure)[1]
     print(f"[nightingale:LOG] Language scores: {lang_scores} -> '{best_lang}'", flush=True)
     return best_lang

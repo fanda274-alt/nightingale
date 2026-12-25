@@ -13,7 +13,7 @@ use tracing::{info, warn};
 use ts_rs::TS;
 
 use crate::cache::vendor_dir;
-use crate::vendor::{is_ready, silent_command, uv_path};
+use crate::vendor::{PackageInstall, is_ready, silent_command, uv_path};
 
 const SCRIPT: &str = include_str!("../../analyzer/song_finder.py");
 const PYTHON_VERSION: &str = "3.12";
@@ -60,8 +60,12 @@ pub(crate) fn song_finder_dir() -> PathBuf {
     vendor_dir().join("song-finder")
 }
 
+fn venv_dir() -> PathBuf {
+    song_finder_dir().join("venv")
+}
+
 pub(crate) fn song_finder_python() -> PathBuf {
-    let venv = song_finder_dir().join("venv");
+    let venv = venv_dir();
     if cfg!(windows) {
         venv.join("Scripts").join("python.exe")
     } else {
@@ -77,8 +81,12 @@ fn ready_marker() -> PathBuf {
     song_finder_dir().join(".ready")
 }
 
+/// Not when the last install or upgrade was cut off. This run's own upgrade
+/// (`UPGRADED` is set before it starts) does not count as that.
 fn is_prepared() -> bool {
-    ready_marker().is_file() && song_finder_python().is_file()
+    ready_marker().is_file()
+        && song_finder_python().is_file()
+        && (UPGRADED.load(Ordering::SeqCst) || !PackageInstall::was_cut_off(&venv_dir()))
 }
 
 pub(crate) fn env_status() -> SongFinderEnv {
@@ -141,6 +149,13 @@ fn upgrade_ytdlp() {
         info!("[song-finder] a job is running, so yt-dlp is not upgraded this time");
         return;
     };
+    let install = match PackageInstall::begin(&venv_dir()) {
+        Ok(install) => install,
+        Err(error) => {
+            warn!("[song-finder] {error}");
+            return;
+        }
+    };
     let result = check(
         silent_command(uv_path())
             .args([
@@ -155,6 +170,7 @@ fn upgrade_ytdlp() {
             .output(),
         "yt-dlp upgrade failed",
     );
+    install.end(&result);
     match result {
         Ok(()) => info!("[song-finder] yt-dlp is up to date"),
         Err(error) => warn!("[song-finder] {error}"),
@@ -164,12 +180,18 @@ fn upgrade_ytdlp() {
 pub(crate) fn prepare_blocking() -> Result<(), String> {
     ensure_script()?;
     let dir = song_finder_dir();
+    if !is_prepared() && PackageInstall::was_cut_off(&venv_dir()) {
+        warn!("[song-finder] the last package install was cut off; recreating the venv");
+        let _ = std::fs::remove_file(ready_marker());
+        std::fs::remove_dir_all(venv_dir())
+            .map_err(|e| format!("Removing the unfinished song finder Python failed: {e}"))?;
+    }
     if !song_finder_python().is_file() {
         info!("[song-finder] creating venv (Python {PYTHON_VERSION})");
         check(
             silent_command(uv_path())
                 .arg("venv")
-                .arg(dir.join("venv"))
+                .arg(venv_dir())
                 .args(["--python", PYTHON_VERSION, "--managed-python"])
                 .env("UV_PYTHON_INSTALL_DIR", dir.join("python"))
                 .output(),
@@ -178,7 +200,8 @@ pub(crate) fn prepare_blocking() -> Result<(), String> {
     }
     if !ready_marker().is_file() {
         info!("[song-finder] installing packages");
-        check(
+        let install = PackageInstall::begin(&venv_dir())?;
+        let installed = check(
             silent_command(uv_path())
                 .args(["pip", "install"])
                 .args(PACKAGES)
@@ -186,7 +209,9 @@ pub(crate) fn prepare_blocking() -> Result<(), String> {
                 .arg(song_finder_python())
                 .output(),
             "Installing song finder packages failed",
-        )?;
+        );
+        install.end(&installed);
+        installed?;
         std::fs::write(ready_marker(), "ok").map_err(|e| format!("Failed to mark ready: {e}"))?;
         UPGRADED.store(true, Ordering::SeqCst);
     }

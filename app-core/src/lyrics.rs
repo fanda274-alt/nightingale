@@ -846,17 +846,29 @@ fn find_sidecar(parent: &Path, stem: &str) -> Option<(PathBuf, SidecarLrcKind)> 
     best.map(|(_, path, kind)| (path, kind))
 }
 
+/// The sung lines of lyrics typed or pasted into the editor. A romanization
+/// under each line goes, as it does from lyrics found online: timed as if it
+/// were sung too, it put most lines in the wrong place.
+fn typed_lines(lines: Vec<String>) -> Vec<String> {
+    let lines: Vec<String> = lines
+        .into_iter()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let romanized = lyrics_search::romanization_lines(&lines);
+    lines
+        .into_iter()
+        .zip(romanized)
+        .filter_map(|(line, romanized)| (!romanized).then_some(line))
+        .collect()
+}
+
 pub fn save_lyrics_and_realign(file_hash: &str, lines: Vec<String>) -> Result<(), String> {
     if is_usdx_song(file_hash) {
         return Err("Cannot edit lyrics for USDX songs".to_string());
     }
 
-    let normalized: Vec<String> = lines
-        .into_iter()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect();
-
+    let normalized = typed_lines(lines);
     if normalized.is_empty() {
         return Err("Lyrics cannot be empty".to_string());
     }
@@ -1340,7 +1352,8 @@ pub(crate) fn fetch_lrclib_lyrics(song: &Song, cache: &CacheDir) -> LyricsLookup
 #[cfg(test)]
 mod tests {
     use super::{
-        LrclibCandidate, lyrics_file_readable, lyrics_from_candidate, timing_of, with_lines,
+        LrclibCandidate, lyrics_file_readable, lyrics_from_candidate, timing_of, typed_lines,
+        with_lines,
     };
     // Sidecar LRC files are read with the shared text decoder.
     use crate::usdx::decode_text_with as decode_sidecar;
@@ -1511,6 +1524,20 @@ mod tests {
         assert!((windows[0].start - 10.0).abs() < 1e-6);
         assert!((windows[0].end - 14.5).abs() < 1e-6);
         assert!((windows[3].start - 22.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pasted_lyrics_lose_the_romanization_under_each_line() {
+        let typed = |text: &str| typed_lines(text.lines().map(String::from).collect());
+        assert_eq!(
+            typed("작은 새가 노래해\njageun saega noraehae\n\n창밖을 바라봐\nchangbakkeul barabwa\n다시 돌아와줘\ndasi dorawajwo\nOh my love"),
+            ["작은 새가 노래해", "창밖을 바라봐", "다시 돌아와줘", "Oh my love"]
+        );
+        // English lines of the song itself stay.
+        assert_eq!(
+            typed("작은 새가 노래해\nI love you\n  창밖을 바라봐 \ncome back to me\n다시 돌아와줘"),
+            ["작은 새가 노래해", "I love you", "창밖을 바라봐", "come back to me", "다시 돌아와줘"]
+        );
     }
 
     #[test]

@@ -559,6 +559,66 @@ def ensure_punkt_tab() -> None:
         raise RuntimeError(PUNKT_TAB_MISSING)
 
 
+# Files smaller than this (configs, tokenizers) are quick to fetch again.
+RESUMED_MODEL_BYTES = 20 * 2 ** 20
+
+
+def keep_partial_models() -> None:
+    """Let a model download that was cut off carry on where it stopped.
+
+    huggingface_hub writes each try to a file with a new name: on a slow
+    connection a model of over 1 GB started from zero after every power cut or
+    closed app, and each try left its part on the drive. Its plain HTTP download
+    can resume, so big files go through that, into one file per model.
+    """
+    try:
+        import inspect
+
+        import huggingface_hub.file_download as hub
+        from huggingface_hub import constants
+
+        theirs = hub._download_to_tmp_and_move
+        used = {"incomplete_path", "destination_path", "url_to_download", "headers", "expected_size",
+                "force_download", "etag"}
+        if not used <= set(inspect.signature(theirs).parameters):
+            log("model downloads do not resume with this huggingface_hub")
+            return
+    except Exception as e:
+        log(f"model downloads do not resume: {e!r}")
+        return
+
+    def download(**kw):
+        part, destination, size = kw["incomplete_path"], kw["destination_path"], kw["expected_size"]
+        there = destination.exists() and not kw["force_download"]
+        if there or not size or size < RESUMED_MODEL_BYTES:
+            return theirs(**kw)
+        for old in part.parent.glob(f"{part.stem}.*.incomplete"):
+            old.unlink(missing_ok=True)
+        done = part.stat().st_size if part.exists() else 0
+        if done:
+            log(f"{kw.get('filename')}: resuming the download at {done >> 20} of {size >> 20} MB")
+        _fetch_model(hub, kw, done)
+        # A power cut can leave zeros at the end of what was downloaded before it.
+        if done and not hub._local_file_matches_sha256_etag(part, kw["etag"] or ""):
+            log(f"{kw.get('filename')}: the resumed download is damaged; getting it again")
+            part.unlink()
+            _fetch_model(hub, kw, 0)
+        hub._chmod_and_move(part, destination)
+
+    constants.HF_HUB_DISABLE_XET = True
+    hub._download_to_tmp_and_move = download
+
+
+def _fetch_model(hub, kw: dict, done: int) -> None:
+    part, size = kw["incomplete_path"], kw["expected_size"]
+    hub._check_disk_space(max(0, size - done), part.parent)
+    with open(part, "ab") as f:
+        hub.http_get(kw["url_to_download"], f, headers=kw["headers"], expected_size=size,
+                     resume_size=done, tqdm_class=kw.get("tqdm_class"))
+        f.flush()
+        os.fsync(f.fileno())
+
+
 def utf8_stdio() -> None:
     """Write stdout/stderr as UTF-8 and never fail on a character.
 

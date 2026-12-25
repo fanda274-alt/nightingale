@@ -81,6 +81,16 @@ class SettleWordEndsTest(unittest.TestCase):
         self.assertEqual(segments[0]["words"][0]["end"], 2.0)
         self.assertAlmostEqual(segments[0]["words"][1]["end"], 2.8, delta=0.03)
 
+    def test_a_word_is_not_held_through_an_interlude_the_band_is_heard_in(self):
+        # The band left in the vocal stem sounds on until the next line.
+        segments = [seg(("사랑해", 1.0, 1.6)), seg(("너를", 20.0, 20.5))]
+        align._settle_word_ends(segments, voice(22.0, [(1.0, 21.0)]))
+        self.assertAlmostEqual(segments[0]["words"][0]["end"], 4.6, delta=0.03)
+        # A long note does end with a breath.
+        segments = [seg(("사랑해", 1.0, 1.6)), seg(("너를", 20.0, 20.5))]
+        align._settle_word_ends(segments, voice(22.0, [(1.0, 7.0), (20.0, 21.0)]))
+        self.assertAlmostEqual(segments[0]["words"][0]["end"], 7.0, delta=0.03)
+
     def test_stop_consonant_closure_does_not_end_the_word(self):
         segments = [seg(("합니다", 1.0, 1.1))]
         align._settle_word_ends(segments, voice(4.0, [(1.0, 1.4), (1.48, 2.2)]))
