@@ -36,6 +36,7 @@ import {
   SONGS,
   SONGS_META,
 } from '@/shared/query-keys';
+import type { AppConfig } from '@/types/AppConfig';
 import type { CachePaths } from '@/types/CachePaths';
 import type { SetupProgress } from '@/types/SetupProgress';
 
@@ -395,6 +396,10 @@ const arrowStep = (key: string): number | null => {
   }
 };
 
+/** The version is saved when a setup finishes, and stays if a later one fails. */
+const setUpBefore = (config: AppConfig | undefined): boolean =>
+  typeof config?.analyzer_setup_version === 'number';
+
 export const Setup = () => {
   const { data: config } = useConfig();
   const { shouldRunSetup, setShouldRunSetup, alreadySetUp, setAlreadySetUp } = useShouldRunSetup();
@@ -485,7 +490,7 @@ export const Setup = () => {
   }, [invalidatePostSetupState, setAlreadySetUp]);
 
   const { step, percent, action } = setupProgress;
-  const leave = leaveSetup(step, alreadySetUp, EXIT_SUPPORTED);
+  const leave = leaveSetup(step, alreadySetUp || setUpBefore(config), EXIT_SUPPORTED);
 
   const closeDialog = useCallback(() => {
     setSetupProgress(defaultProgress);
@@ -502,7 +507,7 @@ export const Setup = () => {
 
   // Opened from the menu, the dialog starts on its way out: two presses of a
   // remote's OK button must not begin another setup.
-  const startsOnLeave = step === 'init' && leave === 'close';
+  const startsOnLeave = step === 'init' && alreadySetUp;
 
   const contentRef = useRef<HTMLDivElement>(null);
   // Which button the gamepad highlights; tied to the step so a new step starts

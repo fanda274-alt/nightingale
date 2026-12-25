@@ -523,6 +523,7 @@
   "profiles.select.selectProfile": "Select Profile",
   "profiles.select.yes": "Yes",
   "profiles.useProfileMutations.errorUpdatingProfiles": "Error updating profiles: {{value1}}",
+  "remote.queue.couldNotReachPc": "Could not reach the PC: {{value1}}",
   "remote.control.description": "Scan with your phone to control playback and the queue. Both devices must be on the same Wi-Fi.",
   "remote.control.copyLink": "Copy link",
   "remote.control.copyFailed": "Could not copy the link",

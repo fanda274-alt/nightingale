@@ -9,6 +9,7 @@ class FakeSocket extends EventTarget {
   static all: FakeSocket[] = [];
   readyState = 0;
   readonly url: string;
+  readonly sentByPage: string[] = [];
 
   constructor(url: string) {
     super();
@@ -28,7 +29,12 @@ class FakeSocket extends EventTarget {
     this.dispatchEvent(new Event('close'));
   }
 
+  /** What the page sends. */
   send(text: string): void {
+    this.sentByPage.push(text);
+  }
+
+  receive(text: string): void {
     this.dispatchEvent(new MessageEvent('message', { data: text }));
   }
 }
@@ -62,7 +68,7 @@ void test('the phone reopens a lost event socket and reads state again', async (
 
   FakeSocket.all[2]?.open();
   assert.equal(reconnects, 1);
-  FakeSocket.all[2]?.send(
+  FakeSocket.all[2]?.receive(
     JSON.stringify({ type: 'playback-progress', payload: { positionMs: 5 } }),
   );
   assert.deepEqual(received, [{ positionMs: 5 }]);
@@ -86,5 +92,24 @@ void test('a listener added while the server cannot be reached still gets a sock
   await listening;
   mock.timers.tick(1000);
   assert.equal(FakeSocket.all.length, before + 2);
+  mock.timers.reset();
+});
+
+void test('an open socket is tried now and then, or a PC that went away is never noticed', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const runtime = await import('./runtime');
+  const listening = runtime.listen('queue-changed', () => undefined);
+  FakeSocket.all.at(-1)?.lose();
+  await listening;
+  mock.timers.tick(60_000);
+  const socket = FakeSocket.all.at(-1);
+  assert.ok(socket);
+  socket.open();
+
+  mock.timers.tick(12_000);
+  assert.equal(socket.sentByPage.length, 2);
+  socket.lose();
+  mock.timers.tick(12_000);
+  assert.equal(socket.sentByPage.length, 2);
   mock.timers.reset();
 });

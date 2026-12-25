@@ -29,24 +29,48 @@ import {
 } from '@/shared/components/ui/select';
 import { cn } from '@/shared/utils/cn';
 
+const focusRing = (highlighted: number | null, index: number): string =>
+  cn(
+    'focus-visible:ring-0 focus-visible:border-transparent',
+    highlighted === index && 'ring-2 ring-primary',
+  );
+
 export const SelectProfileDialog = () => {
+  const { mode, close } = useDialog();
+  const open = mode === 'select-profile';
+
+  return (
+    <Dialog open={open} onOpenChange={close}>
+      <DialogContent className="sm:max-w-sm">
+        <SelectProfile open={open} />
+      </DialogContent>
+    </Dialog>
+  );
+};
+
+/**
+ * Mounted anew each time the dialog opens: a profile picked in it earlier must
+ * not come back, or Delete removed that one instead of the profile shown.
+ */
+const SelectProfile = ({ open }: { open: boolean }) => {
   const { data } = useProfiles();
   const currentProfile = useCurrentProfile();
-  const { mode, close, setMode } = useDialog();
-  const open = mode === 'select-profile';
+  const { close, setMode } = useDialog();
   const { mutateAsync } = useProfileMutations();
 
-  const [newProfile, setNewProfile] = useState(currentProfile);
+  const [pickedProfile, setPickedProfile] = useState<string | null>(null);
+  const newProfile = pickedProfile ?? currentProfile;
   const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false);
 
   const profiles = data?.profiles ?? [];
 
   const containerRef = useRef<HTMLDivElement>(null);
   const { focusedIndex } = useDialogNav({
-    open,
+    open: open && !deleteConfirmationOpen,
     itemCount: 5,
     onBack: close,
     containerRef,
+    resetOnOpen: false,
   });
 
   const deleteProfile = async (): Promise<void> => {
@@ -60,6 +84,14 @@ export const SelectProfileDialog = () => {
     close();
   };
 
+  // The question opens outside `containerRef`, out of the arrows' reach.
+  const { focusedIndex: confirmIndex } = useDialogNav({
+    open: open && deleteConfirmationOpen,
+    itemCount: 2,
+    onConfirm: (index) => (index === 0 ? setDeleteConfirmationOpen(false) : void deleteProfile()),
+    onBack: () => setDeleteConfirmationOpen(false),
+  });
+
   const switchProfile = async (): Promise<void> => {
     if (typeof newProfile !== 'string' || newProfile === '') {
       close();
@@ -70,109 +102,88 @@ export const SelectProfileDialog = () => {
     close();
   };
 
+  const highlighted = deleteConfirmationOpen ? null : focusedIndex;
+
   return (
-    <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="sm:max-w-sm">
-        <div ref={containerRef} className="contents">
-          <DialogHeader>
-            <DialogTitle>{t('profiles.select.selectProfile')}</DialogTitle>
-          </DialogHeader>
-          <FieldGroup>
-            <Field>
-              <Label htmlFor="profile-select">{t('profiles.select.profile')}</Label>
-              <Select
-                onValueChange={(profile) => setNewProfile(profile)}
-                defaultValue={currentProfile}
-              >
-                <SelectTrigger
-                  id="profile-select"
-                  className={cn(
-                    'focus-visible:ring-0 focus-visible:border-transparent',
-                    focusedIndex === 0 && 'ring-2 ring-primary',
-                  )}
-                >
-                  <SelectValue placeholder={t('profiles.select.selectAProfile')} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectLabel>{t('profiles.select.profile')}</SelectLabel>
-                    {profiles.map((profile) => (
-                      <SelectItem key={profile} value={profile}>
-                        {profile}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </Field>
-          </FieldGroup>
-          <DialogFooter>
-            <DialogClose asChild>
+    <div ref={containerRef} className="contents">
+      <DialogHeader>
+        <DialogTitle>{t('profiles.select.selectProfile')}</DialogTitle>
+      </DialogHeader>
+      <FieldGroup>
+        <Field>
+          <Label htmlFor="profile-select">{t('profiles.select.profile')}</Label>
+          <Select onValueChange={(profile) => setPickedProfile(profile)} value={newProfile}>
+            <SelectTrigger id="profile-select" className={focusRing(highlighted, 0)}>
+              <SelectValue placeholder={t('profiles.select.selectAProfile')} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectLabel>{t('profiles.select.profile')}</SelectLabel>
+                {profiles.map((profile) => (
+                  <SelectItem key={profile} value={profile}>
+                    {profile}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </Field>
+      </FieldGroup>
+      <DialogFooter>
+        <DialogClose asChild>
+          <Button variant="outline" onClick={close} className={focusRing(highlighted, 1)}>
+            {t('common.actions.cancel')}
+          </Button>
+        </DialogClose>
+        <Button
+          variant="outline"
+          onClick={() => setMode('create-profile')}
+          className={focusRing(highlighted, 2)}
+        >
+          {t('profiles.select.createNew')}
+        </Button>
+        <Popover open={deleteConfirmationOpen} onOpenChange={setDeleteConfirmationOpen}>
+          <PopoverTrigger asChild>
+            <Button
+              variant="destructive"
+              onClick={() => setDeleteConfirmationOpen(!deleteConfirmationOpen)}
+              className={focusRing(highlighted, 3)}
+            >
+              {t('common.actions.delete')}
+            </Button>
+          </PopoverTrigger>
+
+          <PopoverContent side="bottom" align="start" className="w-48">
+            <p className="text-sm">{t('profiles.select.areYouSure')}</p>
+
+            <div className="flex gap-2 justify-end">
               <Button
+                size="sm"
                 variant="outline"
-                onClick={close}
-                className={cn(
-                  'focus-visible:ring-0 focus-visible:border-transparent',
-                  focusedIndex === 1 && 'ring-2 ring-primary',
-                )}
+                onClick={() => setDeleteConfirmationOpen(false)}
+                className={focusRing(confirmIndex, 0)}
               >
-                {t('common.actions.cancel')}
+                {t('profiles.select.no')}
               </Button>
-            </DialogClose>
-            <Button
-              variant="outline"
-              onClick={() => setMode('create-profile')}
-              className={cn(
-                'focus-visible:ring-0 focus-visible:border-transparent',
-                focusedIndex === 2 && 'ring-2 ring-primary',
-              )}
-            >
-              {t('profiles.select.createNew')}
-            </Button>
-            <Popover open={deleteConfirmationOpen} onOpenChange={setDeleteConfirmationOpen}>
-              <PopoverTrigger asChild>
-                <Button
-                  variant="destructive"
-                  onClick={() => setDeleteConfirmationOpen(!deleteConfirmationOpen)}
-                  className={cn(
-                    'focus-visible:ring-0 focus-visible:border-transparent',
-                    focusedIndex === 3 && 'ring-2 ring-primary',
-                  )}
-                >
-                  {t('common.actions.delete')}
-                </Button>
-              </PopoverTrigger>
-
-              <PopoverContent side="bottom" align="start" className="w-48">
-                <p className="text-sm">{t('profiles.select.areYouSure')}</p>
-
-                <div className="flex gap-2 justify-end">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setDeleteConfirmationOpen(false)}
-                  >
-                    {t('profiles.select.no')}
-                  </Button>
-                  <Button size="sm" variant="destructive" onClick={() => void deleteProfile()}>
-                    {t('profiles.select.yes')}
-                  </Button>
-                </div>
-              </PopoverContent>
-            </Popover>
-            <Button
-              disabled={newProfile === currentProfile}
-              onClick={() => void switchProfile()}
-              className={cn(
-                'focus-visible:ring-0 focus-visible:border-transparent',
-                focusedIndex === 4 && 'ring-2 ring-primary',
-              )}
-            >
-              {t('profiles.select.select')}
-            </Button>
-          </DialogFooter>
-        </div>
-      </DialogContent>
-    </Dialog>
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={() => void deleteProfile()}
+                className={focusRing(confirmIndex, 1)}
+              >
+                {t('profiles.select.yes')}
+              </Button>
+            </div>
+          </PopoverContent>
+        </Popover>
+        <Button
+          disabled={newProfile === currentProfile}
+          onClick={() => void switchProfile()}
+          className={focusRing(highlighted, 4)}
+        >
+          {t('profiles.select.select')}
+        </Button>
+      </DialogFooter>
+    </div>
   );
 };

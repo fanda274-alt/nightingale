@@ -30,16 +30,21 @@ import { cn } from '@/shared/utils/cn';
 import type { Song } from '@/types/Song';
 
 type LanguageSelection = {
-  source: string | undefined;
+  /** What it was chosen for, see `selectionSource`: a choice made for another song does not count. */
+  source: string;
   language: string | undefined;
   analysisMode: 'force' | 'realign';
 };
 
 const currentSelection = (
   selection: LanguageSelection,
-  source: string | undefined,
+  source: string,
+  songLanguage: string | undefined,
 ): Pick<LanguageSelection, 'language' | 'analysisMode'> =>
-  selection.source === source ? selection : { language: source, analysisMode: 'force' };
+  selection.source === source ? selection : { language: songLanguage, analysisMode: 'force' };
+
+const selectionSource = (song: Song | undefined): string =>
+  song === undefined ? '' : `${song.file_hash}:${song.language ?? ''}`;
 
 const selectableSong = (song: Song): boolean =>
   typeof song.language === 'string' && song.language !== '';
@@ -62,12 +67,14 @@ export const SelectLanguageDialog = () => {
   const open = languageDialog !== null;
   const currentLanguage = languageDialog?.song.language ?? undefined;
 
+  const source = selectionSource(languageDialog?.song);
+
   const [selection, setSelection] = useState<LanguageSelection>({
-    source: currentLanguage,
+    source,
     language: currentLanguage,
     analysisMode: 'force',
   });
-  const { language, analysisMode } = currentSelection(selection, currentLanguage);
+  const { language, analysisMode } = currentSelection(selection, source, currentLanguage);
 
   const { focusedIndex } = useDialogNav({
     open,
@@ -99,7 +106,7 @@ export const SelectLanguageDialog = () => {
               <Select
                 value={language}
                 onValueChange={(nextLanguage) =>
-                  setSelection({ source: currentLanguage, language: nextLanguage, analysisMode })
+                  setSelection({ source, language: nextLanguage, analysisMode })
                 }
               >
                 <SelectTrigger id="language-select" className={focusRing(focusedIndex, 0)}>
@@ -123,7 +130,7 @@ export const SelectLanguageDialog = () => {
                 value={analysisMode}
                 onValueChange={(nextMode) => {
                   if (nextMode === 'force' || nextMode === 'realign') {
-                    setSelection({ source: currentLanguage, language, analysisMode: nextMode });
+                    setSelection({ source, language, analysisMode: nextMode });
                   }
                 }}
               >

@@ -523,6 +523,7 @@
   "profiles.select.selectProfile": "Sélectionnez un profil",
   "profiles.select.yes": "Oui",
   "profiles.useProfileMutations.errorUpdatingProfiles": "Erreur lors de la mise à jour des profils : {{value1}}",
+  "remote.queue.couldNotReachPc": "Impossible de joindre le PC : {{value1}}",
   "remote.control.description": "Scannez avec votre téléphone pour contrôler la lecture et la file d'attente. Les deux appareils doivent être sur le même Wi-Fi.",
   "remote.control.copyLink": "Copier le lien",
   "remote.control.copyFailed": "Impossible de copier le lien",

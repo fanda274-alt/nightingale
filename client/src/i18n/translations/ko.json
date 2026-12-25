@@ -523,6 +523,7 @@
   "profiles.select.selectProfile": "프로필 선택",
   "profiles.select.yes": "예",
   "profiles.useProfileMutations.errorUpdatingProfiles": "프로필 저장 중 오류: {{value1}}",
+  "remote.queue.couldNotReachPc": "PC에 전달하지 못했어요: {{value1}}",
   "remote.control.description": "휴대폰으로 찍으면 재생과 예약을 조작할 수 있어요. 두 기기가 같은 와이파이에 있어야 해요.",
   "remote.control.copyLink": "링크 복사",
   "remote.control.copyFailed": "링크를 복사하지 못했어요",

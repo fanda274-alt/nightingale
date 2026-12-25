@@ -144,6 +144,18 @@ type NextSong =
   | { kind: 'taken' }
   | { kind: 'empty' };
 
+/** The router's key of the screen shown now: each song opened gets its own. */
+const screenKey = (): unknown => {
+  const state: unknown = window.history.state;
+  return typeof state === 'object' && state !== null && 'key' in state ? state.key : undefined;
+};
+
+/** Tells whether a song was opened in this window since the call. */
+const watchForOtherPlayback = (): (() => boolean) => {
+  const before = screenKey();
+  return () => window.location.pathname === '/playback' && screenKey() !== before;
+};
+
 /**
  * Takes the first entry that can still be played out of the queue. Entries
  * before it whose song was replaced, removed or lost its analysis are dropped;
@@ -152,6 +164,7 @@ type NextSong =
 async function takeNextSong(
   entries: PlaybackQueueEntry[],
   onSkipped: (entry: PlaybackQueueEntry, rest: PlaybackQueueEntry[]) => void,
+  startedElsewhere: () => boolean = watchForOtherPlayback(),
 ): Promise<NextSong> {
   const entry = entries.at(0);
   if (entry === undefined) {
@@ -161,6 +174,11 @@ async function takeNextSong(
   const song =
     current &&
     (await preparePlayback({ song: current, tempo: entry.tempo, keyOffset: entry.keyOffset }));
+  // A key change takes a while, long enough to start another song by hand:
+  // that one must not be cut off. The entry stays in the queue.
+  if (startedElsewhere()) {
+    return { kind: 'taken' };
+  }
   // The phone and the host (or the end of the last song) can ask for the
   // next song at once, each from its own copy of this hook: only the start
   // that takes the entry plays it, or the song started over a second time.
@@ -170,7 +188,7 @@ async function takeNextSong(
   }
   if (song === null) {
     onSkipped(entry, rest);
-    return takeNextSong(rest, onSkipped);
+    return takeNextSong(rest, onSkipped, startedElsewhere);
   }
   return { kind: 'start', id: entry.id, song, entries: rest };
 }

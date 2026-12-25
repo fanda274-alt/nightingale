@@ -18,7 +18,12 @@ void test('without a finished setup, leaving quits the app where it can', () => 
   }
 });
 
-void test('a setup that runs again or failed is not left half done', () => {
+void test('a setup that runs again is not left while it works', () => {
   assert.equal(leaveSetup('dependencies', true, true), 'exit');
-  assert.equal(leaveSetup('error', true, false), 'stay');
+  assert.equal(leaveSetup('dependencies', true, false), 'stay');
+});
+
+void test('a repeated setup that failed does not lock the songs away', () => {
+  assert.equal(leaveSetup('error', true, true), 'close');
+  assert.equal(leaveSetup('error', true, false), 'close');
 });

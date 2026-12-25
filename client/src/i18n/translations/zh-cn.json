@@ -523,6 +523,7 @@
   "profiles.select.selectProfile": "选择档案",
   "profiles.select.yes": "是",
   "profiles.useProfileMutations.errorUpdatingProfiles": "更新档案时出错：{{value1}}",
+  "remote.queue.couldNotReachPc": "无法连接到电脑：{{value1}}",
   "remote.control.description": "用手机扫描即可控制播放和队列。两台设备需连接同一个 Wi-Fi。",
   "remote.control.copyLink": "复制链接",
   "remote.control.copyFailed": "无法复制链接",

@@ -523,6 +523,7 @@
   "profiles.select.selectProfile": "Profil auswählen",
   "profiles.select.yes": "Ja",
   "profiles.useProfileMutations.errorUpdatingProfiles": "Fehler beim Aktualisieren der Profile: {{value1}}",
+  "remote.queue.couldNotReachPc": "Der PC ist nicht erreichbar: {{value1}}",
   "remote.control.description": "Mit dem Handy Wiedergabe und Warteschlange steuern. Beide Geräte müssen im selben WLAN sein.",
   "remote.control.copyLink": "Link kopieren",
   "remote.control.copyFailed": "Link konnte nicht kopiert werden",

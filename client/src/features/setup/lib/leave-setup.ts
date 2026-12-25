@@ -4,15 +4,19 @@ export type SetupViewStep = SetupStep | 'init' | 'error' | 'changedatafolder';
 
 export type SetupLeave = 'close' | 'exit' | 'stay';
 
-const NOTHING_CHANGED: ReadonlySet<SetupViewStep> = new Set(['init', 'changedatafolder']);
+const NOT_RUNNING: ReadonlySet<SetupViewStep> = new Set(['init', 'changedatafolder', 'error']);
 
-/** What Escape and the leave button do. Without a finished setup the app is of no use. */
+/**
+ * What Escape and the leave button do. Where no setup ever finished the app is
+ * of no use. Where one did, a later one that failed (no internet in the car)
+ * must not keep the songs prepared before from being sung.
+ */
 export const leaveSetup = (
   step: SetupViewStep,
-  alreadySetUp: boolean,
+  everSetUp: boolean,
   exitSupported: boolean,
 ): SetupLeave => {
-  if (step === 'finish' || (alreadySetUp && NOTHING_CHANGED.has(step))) {
+  if (step === 'finish' || (everSetUp && NOT_RUNNING.has(step))) {
     return 'close';
   }
   return exitSupported ? 'exit' : 'stay';

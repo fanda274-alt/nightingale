@@ -83,6 +83,12 @@ const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 15_000;
 let reconnectDelay = RECONNECT_MIN_MS;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+// A PC that left the hotspot ends its side of the socket without the phone
+// ever hearing of it, and a phone only waiting for events never finds out: it
+// kept a dead socket and showed an old queue until the page was reloaded.
+// Sending something now and then gets the reset that closes it. The server
+// drops frames it does not know.
+const PROBE_MS = 5000;
 /** A socket closed or failed to open, so the next one to open is a reconnect. */
 let dropped = false;
 const reconnectListeners = new Set<() => void>();
@@ -180,9 +186,12 @@ const ensureSocket = (): Promise<WebSocket> => {
       reject(error);
     };
 
+    let probe: ReturnType<typeof setInterval> | undefined;
+
     next.addEventListener('open', () => {
       opened = true;
       socket = next;
+      probe = setInterval(() => next.send('{}'), PROBE_MS);
       if (connecting === attempt) {
         connecting = null;
       }
@@ -207,6 +216,7 @@ const ensureSocket = (): Promise<WebSocket> => {
     });
 
     next.addEventListener('close', () => {
+      clearInterval(probe);
       if (socket === next) {
         socket = null;
       }

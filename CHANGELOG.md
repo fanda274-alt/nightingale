@@ -15,7 +15,7 @@ below.
 
 ### Features
 
-- Lyric colouring follows the singing more closely. Each word now finishes colouring when the singer stops (read from the vocal track) instead of racing ahead on held notes or crawling through the pause after a line, and Korean words colour syllable by syllable, so a held last syllable no longer slows down the ones before it. Songs need their lyrics timed again (re-analysis) to pick this up.
+- Lyric colouring follows the singing more closely. Each word now finishes colouring when the singer stops (read from the vocal track) instead of racing ahead on held notes or crawling through the pause after a line, and Korean words colour syllable by syllable, so a held last syllable no longer slows down the ones before it. A word before an instrumental break no longer goes on filling through it. Songs need their lyrics timed again (re-analysis) to pick this up.
 - Lyrics are now looked up by song title first and only timed against the singing, instead of being recognized from the audio. Music video titles such as "Good Day(좋은 날)" by "IU(아이유)" are searched under each of their names, the result must be the same song at about the same length, and when its line timings fit the file they guide the timing. Korean or Japanese lyrics pick the matching timing model even when a song opens in English. Speech recognition is used only when no lyrics are found.
 - The Update and Donate items were removed from the profile menu, and the app no longer checks for or installs updates on its own.
 - Added support for multiple song sources: combine a local folder with Plex, Jellyfin, and Navidrome, with per-source status and filtering while duplicate tracks stay separate.
@@ -101,7 +101,7 @@ below.
 - With a remote or the arrow keys, Enter after an analysis ends now starts the song instead of slowing it down, and the highlight in Settings no longer jumps to another button, such as Restore defaults, when options appear or disappear.
 - When the analyzer crashes on a song, the failure log now says so in your language, with the exit code and its last output. “Analyze automatically” no longer tries that song again at every start; choose Analyze on the song to try it again.
 - The log of the previous run is kept as `nightingale.previous.log` next to `nightingale.log`, so a crash can still be looked into after a restart.
-- “Re-run Setup” can be left again: Escape or Cancel closes it when Nightingale is already set up, and it opens on Cancel, so a double press on a remote no longer starts a new setup.
+- “Re-run Setup” can be left again: Escape or Cancel closes it when Nightingale is already set up, and it opens on Cancel, so a double press on a remote no longer starts a new setup. A repeated setup that failed, such as without internet in the car, can be left as well, so songs prepared before can still be sung.
 - Find Songs also recognises a song you already have when only one of the two titles names a featured singer, and a second song of the same title is listed as “봄날” instead of “봄날 (2)”.
 - On Windows, cancelling a song now stops the analyzer at once. It used to work on for up to two minutes, so the next song and “Re-run Setup” had to wait, and a song whose lyrics were being timed again looked unanalyzed until then.
 - At every start the library is now written into its main file, `songs.db`. Before, small libraries lived only in the file next to it: a backup of `songs.db` alone was empty, and one damaged spot could lose every song.
@@ -120,6 +120,16 @@ below.
 - Turning the guide vocals off and on with G brings back the volume you had set instead of 30 %.
 - Very fast lyric lines stay whole when they fit on the screen, instead of flashing by in halves too short to read.
 - The phone page also searches for a single Hangul syllable, so songs with a one-syllable title can be found.
+- The phone page notices when the PC was gone from the hotspot for a while and shows the current queue again without a reload. Its buttons now say when the PC can’t be reached instead of doing nothing.
+- Setup that was cut off while installing, by a power cut, a full disk or closing the app, repairs itself when it is run again. Until now packages left half written counted as installed, so analysis or Find Songs kept failing.
+- Downloads of the large analysis models continue where they stopped after the app is closed or the connection drops, instead of starting over.
+- Korean, Japanese and Chinese songs with an English chorus are no longer transcribed as English, which lost most of their verses.
+- A romanization under each Korean line of pasted lyrics is left out, as it already was for lyrics found online, so every line is no longer timed twice.
+- “Delete” in the profile picker deletes the profile shown. It could delete one picked there earlier, along with its scores, or do nothing right after the start. Its “Yes” and “No” can be reached with a remote or gamepad.
+- In the lyrics editor, clicking beside the window no longer throws away your changes, and Escape goes to Cancel first.
+- “Change language” starts from the song’s own language instead of the one picked for the song before.
+- A song you start yourself while the next queued one is still being prepared is no longer cut off by it; the queued song stays in the queue.
+- A microphone unplugged during a song no longer keeps scoring its last note, and works again once it is plugged back in.
 
 ## [1.4.1] - 2026-11-09
 

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { SearchIcon, XIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { toast } from 'sonner';
 
 import {
   requestPlaybackControl,
@@ -101,6 +102,13 @@ function RemoteSkipButtons({
   );
 }
 
+/** One toast however often a button is pressed while the PC cannot be reached. */
+const showRequestError = (error: Error): void => {
+  toast.error(t('remote.queue.couldNotReachPc', { value1: error.message }), {
+    id: 'remote-request',
+  });
+};
+
 /**
  * Playback runs on the host, so these controls only send requests. The action
  * list is the shared one, the transport mirrors the host HUD, and the settings
@@ -110,10 +118,17 @@ function PlaybackControl({ entryCount }: { entryCount: number }) {
   const queryClient = useQueryClient();
   const { data: status } = useQuery({ queryKey: PLAYBACK_STATUS, queryFn: loadPlaybackStatus });
   const { progress, options } = useRemotePlayback();
-  const { mutate, isLoading } = useMutation({ mutationFn: requestPlaybackCommand });
-  const { mutate: sendControl } = useMutation({ mutationFn: requestPlaybackControl });
+  const { mutate, isLoading } = useMutation({
+    mutationFn: requestPlaybackCommand,
+    onError: showRequestError,
+  });
+  const { mutate: sendControl } = useMutation({
+    mutationFn: requestPlaybackControl,
+    onError: showRequestError,
+  });
   const { mutate: startQueue, isLoading: starting } = useMutation({
     mutationFn: requestQueuePlayback,
+    onError: showRequestError,
   });
   const { mutate: clear, isLoading: clearing } = useClearPlaybackQueue();
   const [multiplayerOpen, setMultiplayerOpen] = useState(false);

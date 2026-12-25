@@ -458,7 +458,14 @@ export const EditLyricsDialog = () => {
     open,
     itemCount: layout.stops.reduce((sum, n) => sum + n, 0),
     stops: layout.stops,
-    onBack: close,
+    // Unsaved text is lost with the dialog: Back goes to Cancel first.
+    onBack: () => {
+      if (editor.isDirty && !isFocused(layout.footerSegment, 0)) {
+        focusSegment(layout.footerSegment, 0);
+      } else {
+        close();
+      }
+    },
     containerRef,
     onAction: (segment, slot, action) => {
       const handleHeader = (): boolean => {
@@ -623,6 +630,12 @@ export const EditLyricsDialog = () => {
     >
       <DialogContent
         className="flex h-[85vh] flex-col sm:max-w-2xl"
+        // A click beside the dialog must not throw away what was typed.
+        onInteractOutside={(event) => {
+          if (editor.isDirty) {
+            event.preventDefault();
+          }
+        }}
         onEscapeKeyDown={(event) => {
           const textarea = textareaRef.current;
           if (textarea !== null && document.activeElement === textarea) {
