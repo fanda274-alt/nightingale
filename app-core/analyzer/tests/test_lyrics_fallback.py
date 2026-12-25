@@ -355,6 +355,15 @@ class ParseTest(unittest.TestCase):
                          lines)
 
 
+    def test_lines_marked_with_who_sings_them_are_kept_and_credits_are_not(self):
+        sung = ["남: 바람이 불어오는 언덕", "너를 기다리던 그 밤", "여: 별빛이 내리는 거리",
+                "남 : 아직도 너의 목소리", "여: 멀리서 들려와"]
+        plain = ["작사: 홍길동", "가수: 아무개", *sung, "출처: 어딘가"]
+        self.assertEqual(lf.parse_lyrics({"plain": "\n".join(plain)}, 200.0)[0], sung)
+        synced = "\n".join(f"[00:{10 + 4 * i}.00]{line}" for i, line in enumerate(plain))
+        self.assertEqual(lf.parse_lyrics({"synced": synced}, 200.0)[0], sung)
+
+
 class NameTest(unittest.TestCase):
     def test_words_that_only_contain_a_junk_word_are_kept(self):
         for name in ("가사리", "노래방에서", "Lyrical Lemonade", "Daft Punk", "Official髭男dism"):

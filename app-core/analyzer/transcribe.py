@@ -1,5 +1,6 @@
 """WhisperX / Parakeet transcription: full-audio transcription of vocals with forced alignment."""
 
+import math
 import re
 
 import cjk
@@ -431,6 +432,9 @@ def _align_and_build(raw_segments: list[dict], audio, language: str, device: str
     else:
         _recover_dropped_words(raw_segments, output_segments)
         all_words = _interpolate_words(output_segments)
+    if all_words:
+        fit_words_to_vocals([{"start": all_words[0]["start"], "words": all_words}], audio, vocal_activity(audio))
+    if not is_cjk:
         all_words = remove_hallucinated_words(all_words)
         if cjk.is_korean(language):
             cjk.attach_reading(all_words, language)
@@ -786,15 +790,12 @@ def _build_segments(all_words: list[dict], is_cjk: bool = False) -> list[dict]:
         merged = False
         i = 0
         while i < len(segments):
-            if len(segments[i]["words"]) < MIN_WORDS_PER_LINE and len(segments) > 1:
-                if i == 0:
-                    neighbor = i + 1
-                elif i == len(segments) - 1:
-                    neighbor = i - 1
-                else:
-                    gap_before = segments[i]["start"] - segments[i - 1]["end"]
-                    gap_after = segments[i + 1]["start"] - segments[i]["end"]
-                    neighbor = i - 1 if gap_before <= gap_after else i + 1
+            gap_before = segments[i]["start"] - segments[i - 1]["end"] if i > 0 else math.inf
+            gap_after = segments[i + 1]["start"] - segments[i]["end"] if i + 1 < len(segments) else math.inf
+            # Across an interlude a short line stays on its own: joined, it came
+            # up with the other line and stayed on screen all through it.
+            if len(segments[i]["words"]) < MIN_WORDS_PER_LINE and min(gap_before, gap_after) <= MAX_WORD_GAP:
+                neighbor = i - 1 if gap_before <= gap_after else i + 1
                 if neighbor < i:
                     segments[neighbor] = _flush(segments[neighbor]["words"] + segments[i]["words"])
                     segments.pop(i)

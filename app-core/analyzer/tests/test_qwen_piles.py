@@ -236,6 +236,27 @@ class QwenAlignerTest(unittest.TestCase):
                 self.assertEqual([lines for lines, _, _ in self.passages],
                                  [self.LONG[:2], self.LONG[2:6], self.LONG[6:]])
 
+    def test_a_line_stays_when_qwen_moves_it_past_the_line_after_it(self):
+        # wav2vec2 has every line in its place. Qwen, hearing both sides of the
+        # interlude (45-64 s) in one go, puts line 6 in the singing of line 7, or
+        # line 7 in that of line 6.
+        after = [(65, 65.5), (65.5, 66), (66, 66.5), (66.5, 67)]
+        before = [(36, 37), (37, 38), (41, 42), (42, 44)]
+        for side, times in (("after", after), ("before", before)):
+            with self.subTest(side):
+                qwen = list(self.LONG_TIMES)
+                qwen[10:14] = times
+                self.run_long(qwen)
+                self.assertEqual([lines for lines, _, _ in self.passages],
+                                 [self.LONG[:2], self.LONG[2:6], self.LONG[6:]])
+
+    def test_lines_stay_when_qwen_moves_more_than_one_over_an_interlude(self):
+        qwen = list(self.LONG_TIMES)
+        qwen[8:12] = [(62, 62.5), (62.5, 63), (63, 63.5), (63.5, 64)]
+        self.run_long(qwen)
+        self.assertEqual([lines for lines, _, _ in self.passages],
+                         [self.LONG[:2], self.LONG[2:6], self.LONG[6:]])
+
     def test_a_very_long_interlude_does_not_keep_qwen_from_the_song(self):
         times = self.LONG_TIMES[:12] + [(s + 300, e + 300) for s, e in self.LONG_TIMES[12:]]
         audio = vocals(380, tuple((s + 300 * (s > 60), s + 3 + 300 * (s > 60)) for s in self.LONG_STARTS))
@@ -433,7 +454,7 @@ class QwenTranscriptionTest(unittest.TestCase):
 
     HEARD = [{"text": " ".join(LINES), "start": 2.0, "end": 33.0}]
 
-    def build(self, *, machine=FULL, wav2vec2_error=None, heard=HEARD, times=PILED, audio=None):
+    def build(self, *, machine=FULL, wav2vec2_error=None, heard=HEARD, times=PILED, audio=None, wav2vec2_words=None):
         calls = []
 
         def qwen_align(raw_segments, *args):
@@ -451,8 +472,9 @@ class QwenTranscriptionTest(unittest.TestCase):
             calls.append("wav2vec2")
             if wav2vec2_error is not None:
                 raise wav2vec2_error
-            return {"segments": [{"text": " ".join(LINES), "start": 2.0, "end": 33.0,
-                                  "words": timed_words(PLACED)}]}
+            timed = wav2vec2_words or timed_words(PLACED)
+            return {"segments": [{"text": " ".join(w["word"] for w in timed), "start": 2.0, "end": 33.0,
+                                  "words": timed}]}
 
         qwen = types.ModuleType("qwen_align")
         qwen.QwenUnsupportedError = type("QwenUnsupportedError", (Exception,), {})
@@ -483,6 +505,16 @@ class QwenTranscriptionTest(unittest.TestCase):
         self.assertEqual(calls, ["wav2vec2", "qwen"])
         self.assertEqual(len(words), len(PILED))
 
+    def test_little_memory_ends_a_word_before_a_pause_with_the_singing_too(self):
+        # wav2vec2 stretches the last word before a pause up to the next one.
+        text = "바람이 불어요 그대는 지금 행복한가요 정말"
+        times = [(2, 2.5), (2.5, 3), (3, 20), (20, 21), (21, 22), (22, 24)]
+        _, words = self.build(machine=LOW, heard=[{"text": text, "start": 2.0, "end": 26.0}],
+                              audio=vocals(30, ((2, 4), (20, 24))),
+                              wav2vec2_words=timed_words(times, [text]))
+        self.assertAlmostEqual(words[2]["end"], 4.0, delta=0.1)
+        self.assertEqual([len(s["words"]) for s in self.segments], [3, 3])
+
     def test_a_pile_in_one_part_leaves_the_next_part_alone(self):
         # Whisper hears up to 30 s at once; the first part is one pile, partly
         # after its own end, and more than can be sung there.
@@ -503,6 +535,25 @@ class QwenTranscriptionTest(unittest.TestCase):
         self.assertAlmostEqual(words[2]["end"], 4.0, delta=0.1)
         # The pause is a gap between two lines now.
         self.assertEqual([len(s["words"]) for s in self.segments], [3, 3])
+
+
+class DisplayLineTest(unittest.TestCase):
+    """Transcribed words grouped into lines."""
+
+    def lines(self, *times):
+        words = [{"word": f"말{i}", "start": s, "end": e} for i, (s, e) in enumerate(times)]
+        return [(seg["start"], seg["end"]) for seg in transcribe._build_segments(words)]
+
+    def test_a_short_line_is_not_joined_across_an_interlude(self):
+        verse = [(30, 31), (31, 32), (32, 33), (33, 34)]
+        # Two words, then 18 s without singing.
+        self.assertEqual(self.lines((10, 11), (11, 12), *verse), [(10, 12), (30, 34)])
+        self.assertEqual(self.lines(*verse, (60, 61)), [(30, 34), (60, 61)])
+        self.assertEqual(self.lines(*verse, (39, 40), (60, 61), (61, 62), (62, 63)),
+                         [(30, 34), (39, 40), (60, 63)])
+
+    def test_words_with_a_breath_between_them_stay_one_line(self):
+        self.assertEqual(self.lines((1, 2), (4.5, 5), (7.5, 8)), [(1, 8)])
 
 
 class LoopTest(unittest.TestCase):

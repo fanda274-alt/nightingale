@@ -71,7 +71,7 @@ below.
 - A song downloaded or imported while the library folder is being scanned is no longer removed by that scan, and no longer keeps the other new songs of that scan out of the library.
 - The Find Songs download list is no longer wiped when a virus scanner or backup tool briefly locks its file at startup.
 - Nightingale no longer downloads a TJ karaoke video it can't use, such as for lyrics that are mostly English or romanized, saving mobile data.
-- Lyrics timed from a TJ karaoke video no longer drop a word at the very start or end of a line, like an opening "Yeah" or a closing ad-lib.
+- Lyrics timed from a TJ karaoke video no longer drop a word at the very start or end of a line, like an opening "Yeah" or a closing ad-lib, and no longer stretch one over an instrumental break.
 - On PCs with limited memory, songs longer than 12 minutes now get a clear "too long" message right away instead of slowing the PC to a crawl for hours.
 - Singing with the pitch graph or pitch-guide background no longer redraws them on every score change, so playback stays smoother on low-power PCs.
 - The light analysis settings prompt now describes the vocal separator correctly, and remote and gamepad focus moves through it from top to bottom.
@@ -92,7 +92,8 @@ below.
 - With Qwen lyric timing and lyrics that come with line times, lines no longer start up to a second early, or a few seconds late when they open with long held notes. Korean words now colour syllable by syllable there too. Timing such a song takes a little longer, and songs already analyzed need “Realign” once.
 - The last lines of a song are no longer left out when the analyzer times them after the end of the song.
 - The first and last words of a song are no longer cut off or squeezed together when the singer takes a breath between them and the rest.
-- For songs without lyrics, a phrase the speech recognition got stuck on is written only as often as it can be sung there and no longer moves the lines after it, and with Qwen lyric timing a word no longer keeps colouring through a long pause.
+- For songs without lyrics, a phrase the speech recognition got stuck on is written only as often as it can be sung there and no longer moves the lines after it. A word no longer keeps colouring through a long pause, and a short line next to an instrumental break no longer comes up with the line on the other side of it.
+- Lyrics the analyzer finds online for a song by itself now keep the lines marked with who sings them, like “남: …” and “여: …”.
 - The analyzer no longer sends anonymous usage data to the makers of its voice detection.
 - Escape on a remote, gamepad or keyboard now closes the open song details or queue first instead of asking to quit Nightingale, and in Find Songs it leaves the text field with the text kept instead of doing nothing.
 - “Previous line” and “next line” no longer get stuck on lyric lines that start at the same moment, with the buttons, the remote and the phone.

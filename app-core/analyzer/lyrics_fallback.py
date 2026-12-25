@@ -396,7 +396,7 @@ def find_candidates(titles: list[str], artists: list[str], duration: float | Non
 _TS_RE = re.compile(r"\[(\d+):(\d+(?:[.:]\d+)?)\]")
 # Word times in enhanced LRC: "[00:10.00]<00:10.00>바람이 <00:10.60>불어오는".
 _WORD_TS_RE = re.compile(r"<\d+:\d+(?:[.:]\d+)?>")
-_CREDIT_RE = re.compile(r"^\s*[^\s:：]{1,8}\s*[:：]")
+_CREDIT_RE = re.compile(r"^\s*([^\s:：]{1,8})\s*[:：]")
 # Whole-line labels: "[Verse 1]", "[머무르 "꿈꾸던 어른이 되었나요?" 가사]".
 _LABEL_RE = re.compile(r"^\s*\[[^\]]*\]\s*$")
 
@@ -410,8 +410,15 @@ def _line_text(raw: str) -> str:
     return text.strip()
 
 
-def _sung_line(text: str) -> bool:
-    return bool(text) and not _CREDIT_RE.match(text) and not _LABEL_RE.match(text)
+def _sung_lines(texts: list[str]) -> list[bool]:
+    """Which of a song's lines are sung, and not credits or section labels.
+
+    What is before a colon on two or more lines ("남: …", "여: …") tells who
+    sings them. (Credits are listed once, and alignment drops the usual ones.)
+    """
+    keys = [m.group(1) if (m := _CREDIT_RE.match(text)) else None for text in texts]
+    return [bool(text) and (key is None or keys.count(key) > 1) and not _LABEL_RE.match(text)
+            for text, key in zip(texts, keys)]
 
 
 def parse_lyrics(cand: dict, duration: float | None) -> tuple[list[str], list[dict] | None]:
@@ -428,8 +435,9 @@ def parse_lyrics(cand: dict, duration: float | None) -> tuple[list[str], list[di
     stamped.sort(key=lambda x: x[0])
     if len(stamped) >= 4 and not cand.get("other_cut"):
         lines, windows = [], []
+        sung = _sung_lines([text for _, text in stamped])
         for i, (t, text) in enumerate(stamped):
-            if not _sung_line(text):
+            if not sung[i]:
                 continue
             # As the app's LRC parser: a line lasts until the next later stamp
             # (a romanized or translated line may share its own), the last 4 s.
@@ -443,7 +451,8 @@ def parse_lyrics(cand: dict, duration: float | None) -> tuple[list[str], list[di
         if lines:
             return lines, windows
     plain = cand.get("plain") or "\n".join(_line_text(ln) for ln in synced.splitlines())
-    return [ln.strip() for ln in plain.splitlines() if _sung_line(ln.strip())], None
+    texts = [ln.strip() for ln in plain.splitlines()]
+    return [text for text, sung in zip(texts, _sung_lines(texts)) if sung], None
 
 
 def coverage(sung: str, lyrics: str) -> float:

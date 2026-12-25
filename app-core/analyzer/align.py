@@ -1448,8 +1448,10 @@ def _settle_sides(
     """Move the lines in ``spans`` to the side of an interlude (``gaps``) they are sung on.
 
     wav2vec2 can put the last line before an interlude after it, or the first
-    one after it before. Qwen, hearing the lines on both sides in one go, rarely
-    does. ``False`` when Qwen cannot run.
+    one after it before. Qwen, hearing the lines on both sides in one go, often
+    knows better. But when it moves more than that one line, or one into the
+    singing of the lines already there, it is mostly wrong, and the lines stay.
+    ``False`` when Qwen cannot run.
     """
     placed = sorted(spans)
     duration = len(audio) / ALIGNMENT_SAMPLE_RATE
@@ -1476,6 +1478,7 @@ def _settle_sides(
     for (start, end, lines), result in zip(around, heard):
         texts = clean_lines[lines[0]:lines[-1] + 1]
         middle = (start + end) / 2
+        placed_before = dict(spans)
         moved = 0
         for index, segs in _by_line(
             _map_qwen_units_to_lines({"segments": [result]}, texts, [[] for _ in texts], language)
@@ -1492,7 +1495,11 @@ def _settle_sides(
             moved += 1
         if not moved:
             continue
-        print(f"[nightingale:LOG] Moved {moved} lines over the pause {start:.1f}-{end:.1f}s", flush=True)
+        starts = [spans[line][0] for line in lines]
+        if moved > 1 or starts != sorted(starts):
+            spans.update(placed_before)
+            continue
+        print(f"[nightingale:LOG] Moved a line over the pause {start:.1f}-{end:.1f}s", flush=True)
         # The singing next to the pause belongs to the lines that are now there.
         last = max((line for line in lines if spans[line][0] < middle), default=None)
         first = min((line for line in lines if spans[line][0] >= middle), default=None)

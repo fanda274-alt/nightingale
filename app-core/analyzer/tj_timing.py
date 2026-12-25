@@ -2084,6 +2084,7 @@ def _check_repeat_choice(reading: WipeReading, lyric_words: list[LyricWord], mat
 
 MIN_EST_UNITS = 4.0  # estimated words wider than this (in syllables)...
 MIN_EST_S_PER_UNIT = 0.08  # ...need at least this much time per syllable in their gap
+MAX_EST_S_PER_UNIT = 1.0  # a gap with more time per syllable has an interlude in it
 
 
 def _edge_words(words: list[LyricWord], anchor: float, before: bool) -> list[dict]:
@@ -2147,8 +2148,17 @@ def _segments(lines: list[str], lyric_words: list[LyricWord], timings: list[dict
     first, last = timed[0], timed[-1]
     lead = [i for i in range(first) if lyric_words[i].line == lyric_words[first].line]
     tail = [i for i in range(last + 1, len(lyric_words)) if lyric_words[i].line == lyric_words[last].line]
-    for run, anchor, before in ((lead, timings[first]["start"], True),  # type: ignore[index]
-                                (tail, timings[last]["end"], False)):  # type: ignore[index]
+    edges = [(lead, timings[first]["start"], True), (tail, timings[last]["end"], False)]  # type: ignore[index]
+    # So do words next to an interlude, instead of being spread all over it:
+    # the ones that open the line after it before that line, others after the
+    # word before them.
+    for p, q in zip(timed, timed[1:]):
+        run = range(p + 1, q)
+        start, end = timings[p]["end"], timings[q]["start"]  # type: ignore[index]
+        if run and end - start > MAX_EST_S_PER_UNIT * sum(sung_units(lyric_words[i].text) for i in run):
+            opening = [i for i in run if lyric_words[p].line != lyric_words[i].line == lyric_words[q].line]
+            edges += [([i for i in run if i not in opening], start, False), (opening, end, True)]
+    for run, anchor, before in edges:
         for i, e in zip(run, _edge_words([lyric_words[i] for i in run], anchor, before)):
             entries[i] = e
 

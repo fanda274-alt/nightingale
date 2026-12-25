@@ -708,6 +708,32 @@ class HelperTest(unittest.TestCase):
         with self.assertRaises(T.TjTimingError):
             T._segments(["하나 둘", "셋 넷 다섯 여섯", "일곱 여덟"], words, timings(0.2))
 
+    def test_an_ad_lib_next_to_an_interlude_stays_next_to_its_line(self):
+        # The screen does not show the ad-libs, and nobody sings from 15 to 41.
+        shown = {"하나": 11.0, "둘": 12.0, "셋": 13.0, "넷": 14.0, "다섯": 41.0, "여섯": 42.0, "일곱": 43.0, "여덟": 44.0}
+
+        def spans(*lines):
+            words = T.split_lyric_words(list(lines))
+            timings = [
+                {"start": shown[w.text], "end": shown[w.text] + 1, "_syl": []} if w.text in shown else None
+                for w in words
+            ]
+            return [(round(s["start"], 1), round(s["end"], 1)) for s in T._segments(list(lines), words, timings)]
+
+        self.assertEqual(spans("하나 둘 셋 넷", "oh yeah 다섯 여섯 일곱 여덟"), [(11.0, 15.0), (40.4, 45.0)])
+        self.assertEqual(spans("하나 둘 셋 넷 oh yeah", "다섯 여섯 일곱 여덟"), [(11.0, 15.6), (41.0, 45.0)])
+        self.assertEqual(spans("하나 둘 셋 넷", "oh yeah", "다섯 여섯 일곱 여덟"),
+                         [(11.0, 15.0), (15.0, 15.6), (41.0, 45.0)])
+
+    def test_words_not_shown_fill_the_singing_between_their_neighbours(self):
+        lines = ["하나 둘", "셋 넷 다섯 여섯 일곱 여덟 아홉 열", "열하나 열둘"]
+        words = T.split_lyric_words(lines)
+        timings = [None] * len(words)
+        for i, t in ((0, 1.0), (1, 2.0), (len(words) - 2, 11.0), (len(words) - 1, 12.0)):
+            timings[i] = {"start": t, "end": t + 1, "_syl": []}
+        middle = T._segments(lines, words, timings)[1]
+        self.assertEqual((middle["start"], middle["end"]), (3.0, 11.0))
+
     def test_words_before_the_first_and_after_the_last_timed_word_are_kept(self):
         # The screen shows "오늘" first and "걸어가" last: "Yeah" and the
         # ad-lib "oh oh" are on the same lines and must still be drawn.
