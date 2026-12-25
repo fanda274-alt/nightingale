@@ -820,6 +820,7 @@
   "sources.sourceChangeWarning.dataSourceChangeClearsLibrary": "데이터 소스를 바꾸면 분석 결과를 유지할 수 없어요. 분석된 곡과 분석 결과를 포함해 지금 라이브러리의 모든 곡이 Nightingale에서 빠져요. 원본 파일은 지워지지 않아요.",
   "sources.useSourceMutations.failedToSelectFolder": "폴더를 고르지 못했어요: {{value1}}",
   "sources.useSourceMutations.rescanFailed": "다시 스캔 실패: {{value1}}",
+  "sources.useSourceMutations.rescanFolderMissing": "{{value1}} 폴더를 찾을 수 없어요. USB 드라이브가 꽂혀 있는지 확인해 주세요. 곡 목록은 그대로 있어요.",
   "sources.useSourceMutations.rescanStartedButTheCacheMessage": "다시 스캔을 시작했지만 캐시를 확인하지 못했어요: {{value1}}",
   "sources.useSourceMutations.selectAtLeastOneLibrary": "음악 라이브러리를 하나 이상 고르세요",
   "playback.hud.monitor": "내 목소리 듣기",

@@ -820,6 +820,7 @@
   "sources.sourceChangeWarning.dataSourceChangeClearsLibrary": "Nightingale cannot preserve analysis when the data source changes. All songs in the current library — including analyzed songs and their analysis results — will be dropped from Nightingale. Your source files will not be deleted.",
   "sources.useSourceMutations.failedToSelectFolder": "Failed to select folder: {{value1}}",
   "sources.useSourceMutations.rescanFailed": "Rescan failed: {{value1}}",
+  "sources.useSourceMutations.rescanFolderMissing": "{{value1}} can't be found. Check that its drive is plugged in. Its songs stay in the library.",
   "sources.useSourceMutations.rescanStartedButTheCacheMessage": "Rescan started, but the cache could not be checked: {{value1}}",
   "sources.useSourceMutations.selectAtLeastOneLibrary": "Select at least one music library",
   "playback.hud.monitor": "Monitor",

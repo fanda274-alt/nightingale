@@ -9,6 +9,7 @@
 //! renderer highlights the line as a unit.
 
 use serde::Serialize;
+use unicode_normalization::UnicodeNormalization;
 
 /// Fallback duration (seconds) for the final segment, whose end cannot be
 /// derived from a following line.
@@ -207,6 +208,8 @@ pub(crate) fn parse_lrc(text: &str) -> Result<ParsedLrc, String> {
     let mut breaks: Vec<f64> = Vec::new();
     let mut offset_secs = 0.0;
 
+    // A file from a Mac has its Hangul syllables taken apart.
+    let text: String = text.nfc().collect();
     for raw_line in text.lines() {
         let (timestamps, content, offset_ms) = split_line(raw_line);
         if let Some(ms) = offset_ms {

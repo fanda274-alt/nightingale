@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 use ts_rs::TS;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::analyzer::{
     enqueue_one, is_usdx_song, mark_stems_only, prepare_no_stems, try_when_not_analyzing,
@@ -848,11 +849,12 @@ fn find_sidecar(parent: &Path, stem: &str) -> Option<(PathBuf, SidecarLrcKind)> 
 
 /// The sung lines of lyrics typed or pasted into the editor. A romanization
 /// under each line goes, as it does from lyrics found online: timed as if it
-/// were sung too, it put most lines in the wrong place.
+/// were sung too, it put most lines in the wrong place. Text from a Mac has its
+/// syllables taken apart, and each one would count as several.
 fn typed_lines(lines: Vec<String>) -> Vec<String> {
     let lines: Vec<String> = lines
         .into_iter()
-        .map(|l| l.trim().to_string())
+        .map(|l| l.trim().nfc().collect::<String>())
         .filter(|l| !l.is_empty())
         .collect();
     let romanized = lyrics_search::romanization_lines(&lines);
@@ -1355,6 +1357,8 @@ mod tests {
         LrclibCandidate, lyrics_file_readable, lyrics_from_candidate, timing_of, typed_lines,
         with_lines,
     };
+    use unicode_normalization::UnicodeNormalization;
+
     // Sidecar LRC files are read with the shared text decoder.
     use crate::usdx::decode_text_with as decode_sidecar;
 
@@ -1538,6 +1542,14 @@ mod tests {
             typed("작은 새가 노래해\nI love you\n  창밖을 바라봐 \ncome back to me\n다시 돌아와줘"),
             ["작은 새가 노래해", "I love you", "창밖을 바라봐", "come back to me", "다시 돌아와줘"]
         );
+    }
+
+    #[test]
+    fn lyrics_from_a_mac_keep_whole_syllables() {
+        let apart: String = "작은 새가 노래해".nfd().collect();
+        assert_eq!(typed_lines(vec![apart.clone()]), ["작은 새가 노래해"]);
+        let timed = crate::lrc::parse_lrc(&format!("[00:01.00]{apart}")).expect("lrc");
+        assert_eq!(timed.segments[0].text, "작은 새가 노래해");
     }
 
     #[test]

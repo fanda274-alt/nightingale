@@ -116,7 +116,12 @@ export const useRescan = () => {
 
   return useMutation({
     mutationFn: async (): Promise<CacheReconcileSummary | null> => {
-      await triggerScan();
+      const missingFolder = await triggerScan();
+      if (missingFolder !== null) {
+        toast.warning(
+          t('sources.useSourceMutations.rescanFolderMissing', { value1: missingFolder }),
+        );
+      }
       try {
         return await reconcileCache();
       } catch (error: unknown) {

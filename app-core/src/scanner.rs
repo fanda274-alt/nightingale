@@ -7,6 +7,7 @@
 //!  - exposing `SongsStore` load/load_meta entry points used by the bridge
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -15,7 +16,7 @@ use ts_rs::TS;
 use crate::{
     analyzer,
     cache::CacheDir,
-    config::AppConfig,
+    config::{AppConfig, LibrarySource, LibrarySourceEntry},
     library_db,
     library_model::{LibraryMenuFilters, LoadSongsParams, SongTarget, SongsMeta, SongsStore},
     song::try_read_transcript_meta,
@@ -133,6 +134,19 @@ pub fn start_scan() {
     });
 }
 
+/// The first library folder that is not there, such as on a USB drive that is
+/// not plugged in. A scan keeps its songs, but finds nothing new.
+pub fn missing_library_folder() -> Option<PathBuf> {
+    missing_folder(&AppConfig::load().library_sources)
+}
+
+fn missing_folder(sources: &[LibrarySourceEntry]) -> Option<PathBuf> {
+    sources.iter().find_map(|entry| match &entry.source {
+        LibrarySource::Folder { path } if !path.is_dir() => Some(path.clone()),
+        _ => None,
+    })
+}
+
 /// Outcome of [`reconcile_cache`], scoped to this library: `matched` rows had
 /// a transcript in the cache, of which `updated` were marked analyzed and
 /// `skipped` were left alone because the entry is incomplete.
@@ -229,4 +243,22 @@ fn list_transcript_hashes(cache: &CacheDir) -> Result<HashSet<String>, String> {
 /// transcripts (`<hash>_transcript_<tempo>.json`) never match this shape.
 fn is_song_hash(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::missing_folder;
+    use crate::config::{LibrarySource, LibrarySourceEntry};
+
+    #[test]
+    fn a_folder_on_an_unplugged_drive_is_named() {
+        let there = std::env::temp_dir();
+        let gone = there.join("nightingale-unplugged-drive");
+        let entry = |path| LibrarySourceEntry::new(LibrarySource::Folder { path });
+        assert_eq!(missing_folder(&[entry(there.clone())]), None);
+        assert_eq!(
+            missing_folder(&[entry(there), entry(gone.clone())]),
+            Some(gone)
+        );
+    }
 }

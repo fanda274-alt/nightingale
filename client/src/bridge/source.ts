@@ -40,8 +40,12 @@ export const selectFolderPath = async (): Promise<string | undefined> => {
   return folder ?? undefined;
 };
 
-export const triggerScan = async (): Promise<void> => {
-  await invoke('trigger_scan');
+/** Scan every source again. Gives the library folder that is not there, such as on an unplugged drive. */
+export const triggerScan = async (): Promise<string | null> => {
+  return z
+    .string()
+    .nullable()
+    .parse(await invoke('trigger_scan'));
 };
 
 const cacheReconcileSummarySchema = z.object({

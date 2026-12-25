@@ -781,7 +781,7 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
         // ── Scanner ──────────────────────────────────────────────────────
         "trigger_scan" => {
             app_core::start_scan();
-            Ok(Value::Null)
+            Ok(serde_json::to_value(app_core::missing_library_folder()).map_err(serde_err)?)
         }
         "reconcile_cache" => {
             let summary = tokio::task::spawn_blocking(app_core::reconcile_cache)

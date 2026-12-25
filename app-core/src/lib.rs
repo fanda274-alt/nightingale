@@ -77,7 +77,7 @@ pub use playback_session::{PlaybackPlayer, PlaybackSession, PlaybackSessionStore
 pub use process_tree::{playback_active, set_playback_active};
 pub use profile::ProfileStore;
 pub use remote_control::{REMOTE_PORT, RemoteControl, RemoteInfo, lan_base, lan_ip};
-pub use scanner::{CacheReconcileSummary, reconcile_cache, start_scan};
+pub use scanner::{CacheReconcileSummary, missing_library_folder, reconcile_cache, start_scan};
 pub use single_instance::{InstanceLock, acquire_instance_lock};
 pub use song::{Song, SongOrigin};
 pub use song_export::{export_song_nge, exports_dir};

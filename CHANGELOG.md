@@ -85,6 +85,9 @@ below.
 - In the lyrics editor, Escape on a remote or gamepad now leaves the text box instead of closing the editor and throwing away your changes, so the arrows can reach Save.
 - The playback queue can now be reordered with a remote or the arrow keys: Enter on a song's handle picks it up, Up and Down move it, Enter puts it down and Escape puts it back. Trying this no longer removes a song from the queue.
 - When the connection drops while a model this analysis needs is downloading, the song now says to connect to the internet once and analyze it again, instead of showing a raw download error.
+- Analyzing without internet, or on a hotspot that is connected but passes nothing on, no longer waits over a minute at 80 % for every song, or for ever: models that are already on this PC are used right away.
+- “Rescan library” now says so when the library folder can't be found, such as on a USB drive that isn't plugged in, instead of doing nothing.
+- Lyrics pasted or loaded from a Mac no longer show every Korean syllable twice.
 - Cancelling a song while it is still looking up its lyrics or TJ video no longer makes the next song restart the analyzer and run with its lightest settings, and pressing Analyze again right after the cancel now queues the song instead of doing nothing. A cancel pressed just as a song finishes no longer swallows the next analysis of that song.
 - Analysis on PCs without an NVIDIA graphics card no longer crashes with large batch sizes. They are no faster there, so Nightingale uses a smaller one that suits the processor.
 - With Qwen lyric timing, lines now come much closer to when they are sung. In one go over a whole song, Qwen put lines up to 45 seconds off and made others flash by unseen, mostly from a repeated chorus on. WhisperX now finds the lines first, and Qwen times them in parts of up to half a minute, which takes a little longer. PCs with little memory use WhisperX alone, because Qwen needs more than they have. Korean words still colour syllable by syllable where the two agree on when a word is sung. Songs already analyzed need “Realign” once.
@@ -106,7 +109,7 @@ below.
 - On Windows, cancelling a song now stops the analyzer at once. It used to work on for up to two minutes, so the next song and “Re-run Setup” had to wait, and a song whose lyrics were being timed again looked unanalyzed until then.
 - At every start the library is now written into its main file, `songs.db`. Before, small libraries lived only in the file next to it: a backup of `songs.db` alone was empty, and one damaged spot could lose every song.
 - A power cut right after a song was downloaded or analyzed no longer takes that change back, which left the song file in the folder but the song missing from the library.
-- Importing a song pack with a song this PC is just analyzing, or failed to analyze, now always brings the words and timing from the pack. Before, the PC’s own result or the lyrics it had found could win.
+- Importing a song pack with a song this PC is just analyzing, or failed to analyze, now always brings the words and timing from the pack. Before, the PC’s own result or the lyrics it had found could win. Importing again after a power cut no longer names a song “(2)” or leaves half of its file in the music folder.
 - Moving the data folder in setup no longer disconnects paired phones, and a printed QR code keeps working.
 - A song keeps its key, tempo and swapped names when its music folder is moved or copied elsewhere and chosen again.
 - Two files with the same content keep their own titles; analyzing or refreshing one no longer renames the other.

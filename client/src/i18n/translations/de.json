@@ -820,6 +820,7 @@
   "sources.sourceChangeWarning.dataSourceChangeClearsLibrary": "Nightingale kann Analysen nicht erhalten, wenn die Datenquelle wechselt. Alle Lieder der aktuellen Bibliothek – auch analysierte Lieder und ihre Analyseergebnisse – werden aus Nightingale entfernt. Deine Quelldateien werden nicht gelöscht.",
   "sources.useSourceMutations.failedToSelectFolder": "Ordner konnte nicht ausgewählt werden: {{value1}}",
   "sources.useSourceMutations.rescanFailed": "Neueinlesen fehlgeschlagen: {{value1}}",
+  "sources.useSourceMutations.rescanFolderMissing": "{{value1}} wurde nicht gefunden. Prüfe, ob das Laufwerk angeschlossen ist. Die Songs bleiben in der Bibliothek.",
   "sources.useSourceMutations.rescanStartedButTheCacheMessage": "Neueinlesen gestartet, aber der Cache konnte nicht geprüft werden: {{value1}}",
   "sources.useSourceMutations.selectAtLeastOneLibrary": "Wähle mindestens eine Musikbibliothek",
   "playback.hud.monitor": "Monitoring",

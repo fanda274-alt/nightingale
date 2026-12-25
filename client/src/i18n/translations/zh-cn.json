@@ -820,6 +820,7 @@
   "sources.sourceChangeWarning.dataSourceChangeClearsLibrary": "数据源更改时 Nightingale 无法保留分析结果。当前音乐库中的所有歌曲——包括已分析的歌曲及其分析结果——都将从 Nightingale 中移除。你的源文件不会被删除。",
   "sources.useSourceMutations.failedToSelectFolder": "选择文件夹失败：{{value1}}",
   "sources.useSourceMutations.rescanFailed": "重新扫描失败：{{value1}}",
+  "sources.useSourceMutations.rescanFolderMissing": "找不到 {{value1}}。请检查其驱动器是否已连接。歌曲仍保留在曲库中。",
   "sources.useSourceMutations.rescanStartedButTheCacheMessage": "重新扫描已开始，但无法检查缓存：{{value1}}",
   "sources.useSourceMutations.selectAtLeastOneLibrary": "请至少选择一个音乐库",
   "playback.hud.monitor": "监听",

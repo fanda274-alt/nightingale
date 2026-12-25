@@ -883,7 +883,8 @@ fn extract_cache_entries<'a>(
         if replaced && !(replace_text && is_text) {
             continue;
         }
-        extract_entry(archive, song, entry, &destination)?;
+        let temporary = PathBuf::from(format!("{}.part", destination.display()));
+        extract_entry(archive, song, entry, &temporary, &destination)?;
         if !replaced {
             created.push(destination);
         }
@@ -926,7 +927,9 @@ fn import_song(
 
     std::fs::create_dir_all(&folder.path)?;
     let destination = available_media_path(&folder.path, song, entry_extension(media))?;
-    extract_entry(archive, song, media, &destination)?;
+    // The same name at every try: one a power cut left behind is written over.
+    let temporary = folder.path.join(format!("{}.part", song.file_hash));
+    extract_entry(archive, song, media, &temporary, &destination)?;
     created.push(destination.clone());
 
     let mut built = match classify_media_file(&destination) {
@@ -967,25 +970,25 @@ fn extract_entry(
     archive: &mut ZipArchive<File>,
     song: &PackSong,
     entry: &PackEntry,
+    temporary: &Path,
     destination: &Path,
 ) -> Result<(), NightingaleError> {
-    let temporary = PathBuf::from(format!("{}.part", destination.display()));
     let written = (|| {
         let mut stored = archive
             .by_name(&format!("songs/{}/{}", song.file_hash, entry.name))
             .map_err(zip_error)?;
-        let mut output = File::create(&temporary)?;
+        let mut output = File::create(temporary)?;
         let (copied, blake3) = copy_hashed(&mut stored, &mut output)?;
         output.sync_all()?;
         drop(output);
         if copied != entry.length || blake3 != entry.blake3 {
             return Err(invalid("a file in the pack is damaged"));
         }
-        std::fs::rename(&temporary, destination)?;
+        std::fs::rename(temporary, destination)?;
         Ok(())
     })();
     if written.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_file(temporary);
     }
     written
 }
