@@ -45,11 +45,14 @@ pub(super) fn song_migration_done() -> usize {
     MIGRATION_DONE.load(Ordering::Acquire)
 }
 
+/// `synchronous = FULL`: with WAL and `NORMAL`, SQLite flushes the `-wal` file
+/// only at checkpoints, so a power cut could take back the last changes (a song
+/// just downloaded or analyzed) while the files they speak of had been written.
 pub(super) fn configure(conn: &mut SqliteConnection) -> Result<(), NightingaleError> {
     conn.batch_execute(
         "
         PRAGMA journal_mode = WAL;
-        PRAGMA synchronous = NORMAL;
+        PRAGMA synchronous = FULL;
         PRAGMA foreign_keys = ON;
         PRAGMA cache_size = -64000;
         PRAGMA mmap_size = 268435456;

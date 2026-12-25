@@ -105,11 +105,13 @@ below.
 - Find Songs also recognises a song you already have when only one of the two titles names a featured singer, and a second song of the same title is listed as “봄날” instead of “봄날 (2)”.
 - On Windows, cancelling a song now stops the analyzer at once. It used to work on for up to two minutes, so the next song and “Re-run Setup” had to wait, and a song whose lyrics were being timed again looked unanalyzed until then.
 - At every start the library is now written into its main file, `songs.db`. Before, small libraries lived only in the file next to it: a backup of `songs.db` alone was empty, and one damaged spot could lose every song.
+- A power cut right after a song was downloaded or analyzed no longer takes that change back, which left the song file in the folder but the song missing from the library.
+- Importing a song pack with a song this PC is just analyzing, or failed to analyze, now always brings the words and timing from the pack. Before, the PC’s own result or the lyrics it had found could win.
 - Moving the data folder in setup no longer disconnects paired phones, and a printed QR code keeps working.
 - A song keeps its key, tempo and swapped names when its music folder is moved or copied elsewhere and chosen again.
 - Two files with the same content keep their own titles; analyzing or refreshing one no longer renames the other.
 - Picking another result for a downloaded song no longer deletes the song first. The old one stays, ready to sing, until the new video has been downloaded and added to the library; if the download fails or is cancelled, nothing is lost. The old one no longer comes back when its file was still in use, its open details close, and a playback queue that still holds it goes on to the next song instead of getting stuck.
-- Fetching lyrics again no longer loses the ones a song already has. When the lyrics sites can’t be reached, or have nothing for the song, it keeps its lyrics and timing and says so.
+- Fetching lyrics again no longer loses the ones a song already has. When the lyrics sites can’t be reached, or have nothing for the song, it keeps its lyrics and timing and says so. Only lyrics that are not in the language you chose with “Change language” still give way to a new transcription.
 - A song queued more than once, or played from the library after the queue changed its key or tempo, now plays in the key and tempo you chose.
 - When a song can’t be played in the separate playback window, the window shows why and closes, instead of turning into a second library where later songs no longer started.
 - Find Songs: with “Download the ★ result right away” on, the song is now also downloaded when you leave the page or switch the tab while the search is still running. Pressing “Retry” twice no longer shows an error.

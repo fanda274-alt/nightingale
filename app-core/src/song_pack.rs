@@ -860,11 +860,13 @@ fn cache_destination(cache: &CacheDir, hash: &str, entry: &PackEntry) -> Option<
     }
 }
 
-/// Writes the song's cache files that are not there yet and returns its media entry.
+/// Writes the song's cache files that are not there yet and returns its media
+/// entry. With `replace_text` the pack's words and timing replace those there.
 fn extract_cache_entries<'a>(
     archive: &mut ZipArchive<File>,
     song: &'a PackSong,
     cache: &CacheDir,
+    replace_text: bool,
     created: &mut Vec<PathBuf>,
 ) -> Result<Option<&'a PackEntry>, NightingaleError> {
     let mut media = None;
@@ -873,11 +875,18 @@ fn extract_cache_entries<'a>(
             media = Some(entry);
             continue;
         };
-        if destination.exists() {
+        let replaced = destination.exists();
+        let is_text = matches!(
+            entry.kind,
+            PackEntryKind::Transcript | PackEntryKind::Lyrics
+        );
+        if replaced && !(replace_text && is_text) {
             continue;
         }
         extract_entry(archive, song, entry, &destination)?;
-        created.push(destination);
+        if !replaced {
+            created.push(destination);
+        }
     }
     Ok(media)
 }
@@ -897,7 +906,10 @@ fn complete_song(
     {
         return Ok(false);
     }
-    extract_cache_entries(archive, song, cache, created)?;
+    // An analysis of the song running or waiting here would write its own
+    // result over the pack's, and the lyrics this PC found for it may be wrong.
+    crate::analyzer::stop_analysis_of(&song.file_hash).map_err(NightingaleError::Other)?;
+    extract_cache_entries(archive, song, cache, true, created)?;
     crate::scanner::adopt_cached_analysis(cache, &song.file_hash)
         .ok_or_else(|| invalid("the analysis in the pack is incomplete"))
 }
@@ -909,7 +921,7 @@ fn import_song(
     folder: &ImportFolder,
     created: &mut Vec<PathBuf>,
 ) -> Result<(), NightingaleError> {
-    let media = extract_cache_entries(archive, song, cache, created)?
+    let media = extract_cache_entries(archive, song, cache, false, created)?
         .ok_or_else(|| invalid("song has no media"))?;
 
     std::fs::create_dir_all(&folder.path)?;
@@ -1049,7 +1061,11 @@ fn available_media_path(
 
 #[cfg(test)]
 mod tests {
-    use super::{PackSong, avoid_reserved_name, keep_swapped_names, sanitize_file_stem};
+    use super::{
+        PackEntry, PackEntryKind, PackSong, avoid_reserved_name, extract_cache_entries,
+        keep_swapped_names, sanitize_file_stem,
+    };
+    use crate::cache::CacheDir;
     use crate::song::Song;
 
     #[test]
@@ -1136,6 +1152,55 @@ mod tests {
         ranges.sort_unstable();
         assert!(ranges[1].0 >= ranges[0].1);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_pack_s_words_replace_those_of_a_song_not_analyzed_here() {
+        use std::io::Write;
+
+        let dir = std::env::temp_dir().join(format!("ngepack-words-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = CacheDir { path: dir.clone() };
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(dir.join("pack")).unwrap());
+        let mut entries = Vec::new();
+        for (kind, name, data) in [
+            (PackEntryKind::Transcript, "transcript.json", "pack timing"),
+            (PackEntryKind::Lyrics, "lyrics.json", "pack words"),
+            (PackEntryKind::Vocals, "vocals.mp3", "pack vocals"),
+        ] {
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file(format!("songs/h/{name}"), options).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+            entries.push(PackEntry {
+                kind,
+                name: name.into(),
+                length: data.len() as u64,
+                blake3: blake3::hash(data.as_bytes()).to_hex()[..32].to_string(),
+            });
+        }
+        zip.finish().unwrap();
+        let song = PackSong {
+            file_hash: "h".into(),
+            title: String::new(),
+            artist: String::new(),
+            media_name: String::new(),
+            entries,
+        };
+        std::fs::write(cache.lyrics_path("h"), "looked up here").unwrap();
+        std::fs::write(cache.vocals_path("h"), "vocals from here").unwrap();
+
+        let mut archive =
+            zip::ZipArchive::new(std::fs::File::open(dir.join("pack")).unwrap()).unwrap();
+        let mut created = Vec::new();
+        extract_cache_entries(&mut archive, &song, &cache, true, &mut created).unwrap();
+        let read = |path| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(cache.lyrics_path("h")), "pack words");
+        assert_eq!(read(cache.transcript_path("h")), "pack timing");
+        assert_eq!(read(cache.vocals_path("h")), "vocals from here");
+        // Only new files are taken back when the import fails later on.
+        assert_eq!(created, [cache.transcript_path("h")]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

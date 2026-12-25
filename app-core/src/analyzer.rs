@@ -1158,6 +1158,22 @@ pub fn cancel_analysis(target: SongTarget) -> Result<usize, String> {
     Ok(affected.len())
 }
 
+/// Cancels the analysis of `file_hash` and waits until the worker has let go of
+/// its files, for a caller about to write them itself.
+pub(crate) fn stop_analysis_of(file_hash: &str) -> Result<(), String> {
+    const LONGEST: Duration = Duration::from_secs(10);
+    cancel_analysis(SongTarget::Hashes {
+        hashes: vec![file_hash.to_string()],
+    })?;
+    let started = Instant::now();
+    wait_while(
+        || lock_unpoisoned(&ANALYZER).is_active(file_hash),
+        || started.elapsed() >= LONGEST,
+        Duration::from_millis(50),
+    );
+    Ok(())
+}
+
 pub fn shutdown_server() {
     SHUTTING_DOWN.store(true, Ordering::SeqCst);
     // Song finder downloads would otherwise finish after the app is gone and
@@ -1402,20 +1418,25 @@ fn set_lyrics_aside(cache: &CacheDir, file_hash: &str) {
 }
 
 /// Whether the song had lyrics (looked up, typed or provided) before the
-/// refetch now running, rather than speech recognition alone.
-fn refetch_would_lose_lyrics(cache: &CacheDir, file_hash: &str) -> bool {
-    cache.previous_lyrics_path(file_hash).is_file()
-        || read_transcript_meta_at(&cache.previous_transcript_path(file_hash)).is_some_and(|meta| {
-            matches!(
-                meta.source,
-                TranscriptSource::Lyrics | TranscriptSource::Lrc
-            )
-        })
+/// refetch now running, rather than speech recognition alone. Lyrics that
+/// cannot be in the `language` the user chose for the song do not count:
+/// "change language" is there to replace them.
+fn refetch_would_lose_lyrics(cache: &CacheDir, file_hash: &str, language: Option<&str>) -> bool {
+    let previous = cache.previous_lyrics_path(file_hash);
+    if previous.is_file() {
+        return language.is_none_or(|language| lyrics_file_fits_language(&previous, language));
+    }
+    read_transcript_meta_at(&cache.previous_transcript_path(file_hash)).is_some_and(|meta| {
+        matches!(
+            meta.source,
+            TranscriptSource::Lyrics | TranscriptSource::Lrc
+        )
+    })
 }
 
 /// Whether the analysis just done only transcribed a song that had lyrics.
-fn refetch_found_no_lyrics(cache: &CacheDir, file_hash: &str) -> bool {
-    refetch_would_lose_lyrics(cache, file_hash)
+fn refetch_found_no_lyrics(cache: &CacheDir, file_hash: &str, language: Option<&str>) -> bool {
+    refetch_would_lose_lyrics(cache, file_hash, language)
         && try_read_transcript_meta(cache, file_hash)
             .is_some_and(|meta| meta.source == TranscriptSource::Generated)
 }
@@ -1424,17 +1445,29 @@ fn refetch_found_no_lyrics(cache: &CacheDir, file_hash: &str) -> bool {
 /// aside for it when the re-timing `finished`, or puts them back when it did
 /// not. Returns whether the previous transcript was put back.
 fn put_back_set_aside_transcript(cache: &CacheDir, file_hash: &str, finished: bool) -> bool {
+    // A power cut can lose the last changes to `songs.db`: the song then still
+    // counts as analyzed, with nothing but the files set aside.
+    let finished = finished && cache.transcript_path(file_hash).is_file();
     let previous_lyrics = cache.previous_lyrics_path(file_hash);
+    let mut lyrics_back = false;
     if finished {
         let _ = std::fs::remove_file(&previous_lyrics);
-    } else if previous_lyrics.is_file()
-        && let Err(error) = std::fs::rename(&previous_lyrics, cache.lyrics_path(file_hash))
-    {
-        warn!("[analyzer] Could not put the previous lyrics of {file_hash} back: {error}");
+    } else if previous_lyrics.is_file() {
+        match std::fs::rename(&previous_lyrics, cache.lyrics_path(file_hash)) {
+            Ok(()) => lyrics_back = true,
+            Err(error) => {
+                warn!("[analyzer] Could not put the previous lyrics of {file_hash} back: {error}");
+            }
+        }
     }
 
     let previous = cache.previous_transcript_path(file_hash);
     if !previous.is_file() {
+        if lyrics_back {
+            // Made without these lyrics: the next analysis would take the song
+            // for done and never time them.
+            let _ = std::fs::remove_file(cache.transcript_path(file_hash));
+        }
         return false;
     }
     if finished {
@@ -1682,7 +1715,8 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
             LyricsLookup::Found(path) => Some(path),
             LyricsLookup::NotFound => None,
             LyricsLookup::Unreachable => {
-                if refetch_would_lose_lyrics(cache, file_hash) {
+                if refetch_would_lose_lyrics(cache, file_hash, config.language_override(file_hash))
+                {
                     if !discard_cancelled_job(initial_hash, file_hash) {
                         update_queue_status(
                             file_hash,
@@ -1846,7 +1880,13 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
                     lock_unpoisoned(&STEMS_ONLY).remove(initial_hash);
                     lock_unpoisoned(&STEMS_ONLY).remove(file_hash);
                     *guard = None;
-                } else if !skip_lrclib && refetch_found_no_lyrics(cache, file_hash) {
+                } else if !skip_lrclib
+                    && refetch_found_no_lyrics(
+                        cache,
+                        file_hash,
+                        config.language_override(file_hash),
+                    )
+                {
                     info!("[analyzer] No new lyrics for {file_hash}; its previous ones are kept");
                     update_queue_status(file_hash, QueuedStatus::Failed(NO_NEW_LYRICS.into()));
                 } else {
@@ -3225,9 +3265,9 @@ mod tests {
 
         // Nothing found: what speech recognition heard does not replace them.
         start(aligned);
-        assert!(refetch_would_lose_lyrics(&cache, "h"));
+        assert!(refetch_would_lose_lyrics(&cache, "h", None));
         std::fs::write(cache.transcript_path("h"), heard).expect("transcript");
-        assert!(refetch_found_no_lyrics(&cache, "h"));
+        assert!(refetch_found_no_lyrics(&cache, "h", None));
         assert!(put_back_set_aside_transcript(&cache, "h", false));
         assert_eq!(read(cache.transcript_path("h")).as_deref(), Some(aligned));
         assert_eq!(read(cache.lyrics_path("h")).as_deref(), Some(typed));
@@ -3250,7 +3290,7 @@ mod tests {
         start(aligned);
         std::fs::write(cache.lyrics_path("h"), r#"{"lines":["b"]}"#).expect("lyrics");
         std::fs::write(cache.transcript_path("h"), aligned).expect("transcript");
-        assert!(!refetch_found_no_lyrics(&cache, "h"));
+        assert!(!refetch_found_no_lyrics(&cache, "h", None));
         assert!(!put_back_set_aside_transcript(&cache, "h", true));
         assert_eq!(
             read(cache.lyrics_path("h")).as_deref(),
@@ -3267,16 +3307,16 @@ mod tests {
         .expect("transcript");
         set_transcript_aside(&cache, "h");
         set_lyrics_aside(&cache, "h");
-        assert!(refetch_would_lose_lyrics(&cache, "h"));
+        assert!(refetch_would_lose_lyrics(&cache, "h", None));
         assert!(put_back_set_aside_transcript(&cache, "h", false));
 
         // A song that never had lyrics is transcribed again as before.
         std::fs::write(cache.transcript_path("h"), heard).expect("transcript");
         set_transcript_aside(&cache, "h");
         set_lyrics_aside(&cache, "h");
-        assert!(!refetch_would_lose_lyrics(&cache, "h"));
+        assert!(!refetch_would_lose_lyrics(&cache, "h", None));
         std::fs::write(cache.transcript_path("h"), heard).expect("transcript");
-        assert!(!refetch_found_no_lyrics(&cache, "h"));
+        assert!(!refetch_found_no_lyrics(&cache, "h", None));
         let _ = put_back_set_aside_transcript(&cache, "h", true);
 
         // Lyrics typed for a song that has no timing yet come back as well,
@@ -3284,12 +3324,39 @@ mod tests {
         let _ = std::fs::remove_file(cache.transcript_path("h"));
         std::fs::write(cache.lyrics_path("h"), typed).expect("lyrics");
         set_lyrics_aside(&cache, "h");
-        assert!(refetch_would_lose_lyrics(&cache, "h"));
+        assert!(refetch_would_lose_lyrics(&cache, "h", None));
         assert!(!put_back_set_aside_transcript(&cache, "h", false));
         assert_eq!(read(cache.lyrics_path("h")).as_deref(), Some(typed));
+        // What speech recognition heard instead goes, or the next analysis
+        // would take the song for done without timing these lyrics.
+        set_lyrics_aside(&cache, "h");
+        std::fs::write(cache.transcript_path("h"), heard).expect("transcript");
+        assert!(!put_back_set_aside_transcript(&cache, "h", false));
+        assert!(!cache.transcript_path("h").exists());
+
+        // The song counts as analyzed but has no new transcript: a power cut
+        // lost the last changes to `songs.db`, not that the files were moved.
+        start(aligned);
+        assert!(put_back_set_aside_transcript(&cache, "h", true));
+        assert_eq!(read(cache.transcript_path("h")).as_deref(), Some(aligned));
+        assert_eq!(read(cache.lyrics_path("h")).as_deref(), Some(typed));
+
         set_lyrics_aside(&cache, "h");
         cache.delete_song_cache("h");
         assert!(!cache.previous_lyrics_path("h").exists());
+
+        // Lyrics that are not in the language the user chose are what
+        // "change language" is there to replace.
+        std::fs::write(
+            cache.previous_lyrics_path("h"),
+            r#"{"lines":["wrong words for this song","in another language"],"windows":null}"#,
+        )
+        .expect("lyrics");
+        std::fs::write(cache.transcript_path("h"), heard).expect("transcript");
+        for (language, kept) in [(None, true), (Some("en"), true), (Some("ko"), false)] {
+            assert_eq!(refetch_would_lose_lyrics(&cache, "h", language), kept);
+            assert_eq!(refetch_found_no_lyrics(&cache, "h", language), kept);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
