@@ -73,6 +73,16 @@ jobs:
             "fallback=1" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
 
+      # asio-sys reads the Visual C++ headers with libclang, and those of the
+      # runner's Visual Studio refuse a Clang older than 22.
+      - name: Install LLVM 22
+        shell: pwsh
+        run: |
+          choco upgrade llvm --version=22.1.8 --allow-downgrade -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "LLVM install failed: $LASTEXITCODE" }
+          & "C:\Program Files\LLVM\bin\clang.exe" --version
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       # The app has no self-updater, so no updater artifacts are built.
       - name: Build installer
         working-directory: client
