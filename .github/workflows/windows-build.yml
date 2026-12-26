@@ -85,6 +85,12 @@ jobs:
           if [ -n "$WEBVIEW2_FALLBACK" ]; then
             args+=(--config '{"bundle":{"windows":{"webviewInstallMode":{"type":"embedBootstrapper","silent":true}}}}')
           fi
+          # asio-sys downloads the latest ASIO SDK to %TEMP%\asio_sdk. Its files
+          # now include each other from the SDK's top folder, where asio-sys
+          # 0.4.0 does not look yet.
+          asio_sdk="$(cygpath -m "$TEMP")/asio_sdk"
+          export CXXFLAGS_x86_64_pc_windows_msvc="-I$asio_sdk"
+          export BINDGEN_EXTRA_CLANG_ARGS="-I$asio_sdk"
           pnpm tauri build "${args[@]}"
 
       - name: Publish installer
