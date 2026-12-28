@@ -404,6 +404,31 @@ pub async fn dispatch(state: CommandState, name: &str, payload: Value) -> CmdRes
             blocking(|| AppConfig::load().analyzer_setup_refresh_needed()).await?,
         )),
 
+        // ── AI models ────────────────────────────────────────────────────
+        "ai_models_status" => ai_models_status_cmd().await,
+        "check_ai_models" => {
+            let status = blocking(app_core::check_ai_models).await?;
+            Ok(serde_json::to_value(status).map_err(serde_err)?)
+        }
+        "update_ai_model" => {
+            let args: AiModelArgs = deserialize(payload)?;
+            blocking(move || app_core::update_ai_model(args.role))
+                .await?
+                .map_err(ApiError::bad_request)?;
+            ai_models_status_cmd().await
+        }
+        "stop_ai_model_update" => {
+            app_core::stop_ai_model_update();
+            Ok(Value::Null)
+        }
+        "go_back_to_previous_ai_model" => {
+            let args: AiModelArgs = deserialize(payload)?;
+            blocking(move || app_core::go_back_to_previous_ai_model(args.role))
+                .await?
+                .map_err(ApiError::internal)?;
+            ai_models_status_cmd().await
+        }
+
         // ── Backgrounds ─────────────────────────────────────────────────
         "add_custom_background_url" => add_custom_background_url_cmd(payload),
         "remove_custom_background" => remove_custom_background_cmd(payload),
@@ -1263,6 +1288,16 @@ fn serde_err(e: serde_json::Error) -> ApiError {
 
 fn profiles_err(error: std::io::Error) -> ApiError {
     ApiError::internal(format!("profiles.json could not be saved: {error}"))
+}
+
+#[derive(Deserialize)]
+struct AiModelArgs {
+    role: app_core::AiRole,
+}
+
+async fn ai_models_status_cmd() -> CmdResult {
+    let status = blocking(app_core::ai_models_status).await?;
+    serde_json::to_value(status).map_err(serde_err)
 }
 
 fn blocking_task_err(error: tokio::task::JoinError) -> ApiError {

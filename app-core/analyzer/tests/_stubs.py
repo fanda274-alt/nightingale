@@ -50,7 +50,7 @@ HEAVY = frozenset({
 })
 
 # Analyzer modules that import nothing heavy at module level.
-PURE = ("resources", "audio", "cjk", "hallucination", "lrc_sync", "chunked_emissions",
+PURE = ("resources", "ai_models", "audio", "cjk", "hallucination", "lrc_sync", "chunked_emissions",
         "tj_timing", "song_finder")
 
 for _name in PURE:

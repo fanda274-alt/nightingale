@@ -7,6 +7,7 @@ import {
   isFullScreen as tauriIsFullScreen,
 } from '@/bridge/fullScreen';
 import { clampPlaybackScale, DEFAULT_PLAYBACK_SCALE } from '@/features/playback/lib/display-scale';
+import { AiModelsTab } from '@/features/settings/components/ai-models';
 import { AutoTuneField } from '@/features/settings/components/auto-tune-field';
 import { BackgroundSettings } from '@/features/settings/components/background-settings';
 import {
@@ -38,8 +39,10 @@ import {
   SettingsButtonGroup,
   SettingsSelect,
 } from '@/features/settings/components/settings-controls';
+import { useAiModels } from '@/features/settings/hooks/use-ai-models';
 import { useAnalysisDefaults } from '@/features/settings/hooks/use-analysis-defaults';
 import { useSettingsNavigation } from '@/features/settings/hooks/use-settings-navigation';
+import { aiModelRows, offersUpdate } from '@/features/settings/lib/ai-models';
 import { separatorCpuTime, separatorOptions } from '@/features/settings/lib/analysis-defaults';
 import { batchSizeHint } from '@/features/settings/lib/analysis-tuning';
 import { LANGUAGE_OPTIONS, t, useTranslation } from '@/i18n';
@@ -144,6 +147,8 @@ export const SettingsPage = () => {
   const { mutate } = useConfigMutation();
   const { cpuOnly, fetchRestoredDefaults } = useAnalysisDefaults();
   const { preference, setLanguage } = useTranslation();
+  const ai = useAiModels();
+  const aiRows = useMemo(() => aiModelRows(ai.models), [ai.models]);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<SettingsTab>('general');
@@ -282,6 +287,7 @@ export const SettingsPage = () => {
     isParakeet,
     autoTune,
     hasMultiChannelInput,
+    aiRows,
     micMonitorGain,
     micLatencySec,
     masterVolume,
@@ -329,6 +335,11 @@ export const SettingsPage = () => {
                 }}
               >
                 {t(settingsTab.label)}
+                {settingsTab.value === 'ai' && offersUpdate(ai.models) && (
+                  <span className="size-2 rounded-full bg-primary">
+                    <span className="sr-only">{t('settings.ai.newVersionMark')}</span>
+                  </span>
+                )}
               </TabsTrigger>
             ))}
           </TabsList>
@@ -656,6 +667,10 @@ export const SettingsPage = () => {
                 onChange={(batch_size) => mutate({ batch_size })}
               />
             </FieldGroup>
+          </TabsContent>
+
+          <TabsContent value="ai" className="mt-4">
+            <AiModelsTab ai={ai} getFocusClassName={getFocusClassName} />
           </TabsContent>
 
           <TabsContent value="log" className="mt-4">

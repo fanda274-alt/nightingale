@@ -23,6 +23,7 @@ const CHUNKED_EMISSIONS_PY: &str = include_str!("../analyzer/chunked_emissions.p
 const LRC_SYNC_PY: &str = include_str!("../analyzer/lrc_sync.py");
 const TJ_TIMING_PY: &str = include_str!("../analyzer/tj_timing.py");
 const TJ_TRANSCRIPT_PY: &str = include_str!("../analyzer/tj_transcript.py");
+const AI_MODELS_PY: &str = include_str!("../analyzer/ai_models.py");
 const LYRICS_FALLBACK_PY: &str = include_str!("../analyzer/lyrics_fallback.py");
 
 const FILES: &[(&str, &str)] = &[
@@ -49,6 +50,7 @@ const FILES: &[(&str, &str)] = &[
     ("lrc_sync.py", LRC_SYNC_PY),
     ("tj_timing.py", TJ_TIMING_PY),
     ("tj_transcript.py", TJ_TRANSCRIPT_PY),
+    ("ai_models.py", AI_MODELS_PY),
     ("lyrics_fallback.py", LYRICS_FALLBACK_PY),
 ];
 

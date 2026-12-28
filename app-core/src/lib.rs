@@ -1,3 +1,4 @@
+mod ai_models;
 mod analyzer;
 mod backgrounds;
 mod cache;
@@ -32,6 +33,10 @@ mod usdx;
 mod vendor;
 mod vendor_scripts;
 
+pub use ai_models::{
+    AiModel, AiModelError, AiModelOffer, AiModelProgress, AiModelsStatus, AiRole, ai_models_status,
+    check_ai_models, go_back_to_previous_ai_model, stop_ai_model_update, update_ai_model,
+};
 pub use analyzer::{
     AnalysisQueue, cancel_analysis, delete_cache, enqueue, realign, reanalyze_force_transcribe,
     reanalyze_full, reanalyze_transcript, refresh_metadata, set_names_swapped, shutdown_server,

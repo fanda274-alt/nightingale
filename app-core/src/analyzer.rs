@@ -1747,6 +1747,7 @@ fn process_song(initial_hash: &str, cache: &CacheDir) {
         "engine": config.asr_engine(),
         "align_backend": config.align_backend(),
         "vocal_detection_threshold_pct": config.vocal_detection_threshold_pct(),
+        "ai_models": crate::ai_models::ai_model_folders(),
     });
 
     if stems_only {

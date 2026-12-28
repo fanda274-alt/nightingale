@@ -27,3 +27,5 @@ export const SONG_PACK_ESTIMATE = ['song-pack-estimate'];
 export const LIGHT_ANALYSIS_SETTINGS = ['light-analysis-settings'];
 export const ANALYSIS_DEFAULTS = ['analysis-defaults'];
 export const ANALYSIS_TUNING = ['analysis-tuning'];
+export const AI_MODELS = ['ai-models'];
+export const AI_MODELS_CHECK = ['ai-models-check'];

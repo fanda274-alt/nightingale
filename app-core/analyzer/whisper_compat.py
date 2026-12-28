@@ -2,6 +2,7 @@
 
 import torch
 
+import ai_models
 import resources
 from chunked_emissions import bound_feature_encoder, maybe_chunk
 from gpu import hard_free_gpu, log_vram, reset_peak_stats, vram_snapshot, gpu_model
@@ -102,6 +103,9 @@ def whisper_device_for(device: str) -> str:
     return "cpu"
 
 
+WHISPER_ROLES = {"large-v3": "whisper_large", "large-v3-turbo": "whisper_turbo"}
+
+
 def load_whisper_model(model_name, device, compute_type, **kwargs):
     """whisperx.load_model, falling back to CPU when CTranslate2 lacks CUDA."""
     import whisperx
@@ -117,22 +121,30 @@ def load_whisper_model(model_name, device, compute_type, **kwargs):
         if threads and _accepts_kwarg(whisperx.load_model, "threads"):
             # whisperx defaults to 4 CTranslate2 threads regardless of the CPU.
             kwargs["threads"] = threads
-    return whisperx.load_model(model_name, device, compute_type=compute_type, **kwargs)
+
+    def load(model):
+        return whisperx.load_model(model, device, compute_type=compute_type, **kwargs)
+
+    return ai_models.load(WHISPER_ROLES.get(model_name), load, lambda: load(model_name))
 
 
 def load_align_model(language, device, model_name=None):
     """whisperx.load_align_model, from the models folder when it is there."""
     import whisperx
 
-    def load(local_only):
+    def load(model_name, local_only=False):
         return whisperx.load_align_model(
             language_code=language, device=device, model_name=model_name,
             **({"model_cache_only": True} if local_only else {}),
         )
 
-    if not _accepts_kwarg(whisperx.load_align_model, "model_cache_only"):
-        return load(False)
-    return resources.cached_first(load)
+    def built_in():
+        if not _accepts_kwarg(whisperx.load_align_model, "model_cache_only"):
+            return load(model_name)
+        return resources.cached_first(lambda local_only: load(model_name, local_only))
+
+    replaces_default = language == "ko" and model_name is None
+    return ai_models.load("korean_aligner" if replaces_default else None, load, built_in)
 
 
 def _accepts_kwarg(fn, name: str) -> bool:

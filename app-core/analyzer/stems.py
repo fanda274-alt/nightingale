@@ -7,6 +7,7 @@ import numpy as np
 import soundfile as sf
 import torch
 
+import ai_models
 import resources
 from audio import run_ffmpeg
 from gpu import gpu_model
@@ -177,6 +178,14 @@ def _separator_kwargs(separator_cls, models_dir: str, work_dir: str) -> dict:
     return kwargs
 
 
+def _separator_files(folder: str) -> tuple[str, str]:
+    """The weights in ``folder`` and the path of their settings."""
+    names = sorted(os.listdir(folder))
+    weights = next(name for name in names if name.endswith(".ckpt"))
+    config = next(name for name in names if name.endswith(".yaml"))
+    return weights, os.path.join(folder, config)
+
+
 def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple[str, str]:
     """Separate lead vocals from everything else using the UVR karaoke model.
 
@@ -189,9 +198,24 @@ def separate_stems_uvr(audio_path: str, work_dir: str, models_dir: str) -> tuple
 
     with gpu_model("uvr-karaoke") as held:
         progress(5, "Loading karaoke separation model...")
-        separator = Separator(**_separator_kwargs(Separator, models_dir, work_dir))
+
+        def load(folder, model=KARAOKE_MODEL, config=None):
+            separator = Separator(**_separator_kwargs(Separator, folder, work_dir))
+            if config:
+                # It only knows the models of its own list, which it gets from
+                # the internet.
+                separator.download_model_files = lambda _: (
+                    model, "MDXC", model, os.path.join(folder, model), config,
+                )
+            separator.load_model(model)
+            return separator
+
+        separator = ai_models.load(
+            "karaoke_separator",
+            lambda folder: load(folder, *_separator_files(folder)),
+            lambda: load(models_dir),
+        )
         held.append(separator)
-        separator.load_model(KARAOKE_MODEL)
 
         progress(15, "Preparing audio for stem separation...")
         load_path = _ensure_wav(audio_path, work_dir)

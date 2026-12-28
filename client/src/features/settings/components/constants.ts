@@ -8,7 +8,7 @@ import type { AppConfig } from '@/types/AppConfig';
 
 export { PLAYBACK_SCALE_MAX, PLAYBACK_SCALE_MIN } from '@/features/playback/lib/display-scale';
 
-export type SettingsTab = 'general' | 'playback' | 'analysis' | 'log';
+export type SettingsTab = 'general' | 'playback' | 'analysis' | 'ai' | 'log';
 export type SettingsOption = {
   value: string;
   label: TranslationKey;
@@ -19,6 +19,7 @@ export const SETTINGS_TABS: { value: SettingsTab; label: TranslationKey }[] = [
   { value: 'general', label: 'settings.constants.general' },
   { value: 'playback', label: 'settings.constants.playback' },
   { value: 'analysis', label: 'settings.constants.analysis' },
+  { value: 'ai', label: 'settings.constants.ai' },
   { value: 'log', label: 'settings.constants.log' },
 ];
 
@@ -250,10 +251,14 @@ export function getAnalysisNav(view: AnalysisView) {
   };
 }
 
+/** A row of the AI tab with buttons, and how many. */
+export type AiModelRow = { name: string; stops: number };
+
 export function getSettingsStops(
   tab: SettingsTab,
   analysisView: AnalysisView,
   hasMultiChannelInput: boolean,
+  aiRows: readonly AiModelRow[] = [],
 ) {
   const tabs = SETTINGS_TABS.length;
 
@@ -263,6 +268,9 @@ export function getSettingsStops(
   if (tab === 'playback') {
     return [tabs, 2, 1, 1, 1, 1, 1, 1, 2, 2];
   }
+  if (tab === 'ai') {
+    return [tabs, ...aiRows.map(({ stops }) => stops), 2];
+  }
   if (tab === 'log') {
     return [tabs, 2];
   }
@@ -271,12 +279,21 @@ export function getSettingsStops(
 }
 
 /** A name for every row of {@link getSettingsStops}. */
-export function getSettingsStopNames(tab: SettingsTab, analysisView: AnalysisView): string[] {
-  const rows =
-    tab === 'analysis'
-      ? shownAnalysisControls(analysisView).map(({ control }) => control)
-      : getSettingsStops(tab, analysisView, false)
-          .slice(1, -1)
-          .map((_, row) => `${tab}.${row}`);
-  return ['tabs', ...rows, 'footer'];
+export function getSettingsStopNames(
+  tab: SettingsTab,
+  analysisView: AnalysisView,
+  aiRows: readonly AiModelRow[] = [],
+): string[] {
+  const rows = (): string[] => {
+    if (tab === 'analysis') {
+      return shownAnalysisControls(analysisView).map(({ control }) => control);
+    }
+    if (tab === 'ai') {
+      return aiRows.map(({ name }) => name);
+    }
+    return getSettingsStops(tab, analysisView, false)
+      .slice(1, -1)
+      .map((_, row) => `${tab}.${row}`);
+  };
+  return ['tabs', ...rows(), 'footer'];
 }

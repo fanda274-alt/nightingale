@@ -510,7 +510,7 @@ fn download_agent() -> ureq::Agent {
     config.into()
 }
 
-fn partial_path(dest: &Path) -> PathBuf {
+pub(crate) fn partial_path(dest: &Path) -> PathBuf {
     let mut name = dest.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
     dest.with_file_name(name)
@@ -522,7 +522,7 @@ fn validator_path(part: &Path) -> PathBuf {
     part.with_file_name(name)
 }
 
-fn file_len(path: &Path) -> u64 {
+pub(crate) fn file_len(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
@@ -552,7 +552,27 @@ fn header_str<'a>(resp: &'a ureq::http::Response<ureq::Body>, name: &str) -> Opt
     resp.headers().get(name).and_then(|v| v.to_str().ok())
 }
 
-fn download_attempt(agent: &ureq::Agent, url: &str, part: &Path) -> Result<(), AttemptError> {
+/// Ends the copy when the user stops the download.
+struct Stoppable<'a, R> {
+    body: R,
+    stopped: &'a dyn Fn() -> bool,
+}
+
+impl<R: std::io::Read> std::io::Read for Stoppable<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if (self.stopped)() {
+            return Err(std::io::Error::other(DOWNLOAD_STOPPED));
+        }
+        self.body.read(buf)
+    }
+}
+
+fn download_attempt(
+    agent: &ureq::Agent,
+    url: &str,
+    part: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(), AttemptError> {
     use std::io::Write;
 
     let validator_file = validator_path(part);
@@ -632,7 +652,10 @@ fn download_attempt(agent: &ureq::Agent, url: &str, part: &Path) -> Result<(), A
         .map_err(|e| AttemptError::Fatal(format!("Cannot write {}: {e}", part.display())))?;
 
     let mut body = resp.into_body();
-    let mut reader = body.as_reader();
+    let mut reader = Stoppable {
+        body: body.as_reader(),
+        stopped,
+    };
     let copied = std::io::copy(&mut reader, &mut file);
     let flushed = file.flush().and_then(|()| file.sync_all());
     drop(file);
@@ -656,7 +679,25 @@ fn download_attempt(agent: &ureq::Agent, url: &str, part: &Path) -> Result<(), A
 }
 
 fn download_to_file(url: &str, dest: &Path) -> Result<(), String> {
-    download_to_file_with(&download_agent(), url, dest, Duration::from_secs(2))
+    download_until_stopped(url, dest, &|| false)
+}
+
+pub(crate) const DOWNLOAD_STOPPED: &str = "the download was stopped";
+
+/// Downloads `url` to `dest`. When `stopped` says so it fails with
+/// [`DOWNLOAD_STOPPED`] and keeps what it has, so the next one carries on.
+pub(crate) fn download_until_stopped(
+    url: &str,
+    dest: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    download_to_file_with(
+        &download_agent(),
+        url,
+        dest,
+        Duration::from_secs(2),
+        stopped,
+    )
 }
 
 fn download_to_file_with(
@@ -664,6 +705,7 @@ fn download_to_file_with(
     url: &str,
     dest: &Path,
     base_backoff: Duration,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create {parent:?}: {e}"))?;
@@ -671,8 +713,11 @@ fn download_to_file_with(
     let part = partial_path(dest);
     let mut stalled = 0u32;
     loop {
+        if stopped() {
+            return Err(DOWNLOAD_STOPPED.to_string());
+        }
         let before = file_len(&part);
-        match download_attempt(agent, url, &part) {
+        match download_attempt(agent, url, &part, stopped) {
             Ok(()) => {
                 rename_waiting_for_scan(&part, dest).map_err(|e| {
                     format!("Cannot move download into place {}: {e}", dest.display())
@@ -1315,7 +1360,7 @@ fn torch_installed() -> bool {
 
 /// Free bytes on the drive holding `path`, asked of the vendored Python so no
 /// platform-specific code is needed here. `None` when it cannot be measured.
-fn free_bytes(python: &Path, path: &Path) -> Option<u64> {
+pub(crate) fn free_bytes(python: &Path, path: &Path) -> Option<u64> {
     let output = silent_command(python)
         .args([
             "-I",
@@ -1700,7 +1745,13 @@ mod tests {
     }
 
     fn quick_download(url: &str, dest: &Path) -> Result<(), String> {
-        download_to_file_with(&download_agent(), url, dest, Duration::from_millis(1))
+        download_to_file_with(
+            &download_agent(),
+            url,
+            dest,
+            Duration::from_millis(1),
+            &|| false,
+        )
     }
 
     #[test]
@@ -1753,6 +1804,56 @@ mod tests {
         assert!(!partial_path(&dest).exists());
         assert!(!validator_path(&partial_path(&dest)).exists());
         assert_eq!(seen.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn a_stopped_download_carries_on_where_it_was() {
+        let data = payload(100_000, 9);
+        let served = data.clone();
+        let (url, seen) = serve(
+            2,
+            Box::new(move |i, head| {
+                let from = head
+                    .split("range: bytes=")
+                    .nth(1)
+                    .and_then(|rest| rest.split('-').next())
+                    .and_then(|from| from.parse::<usize>().ok());
+                match (i, from) {
+                    (0, None) => response(
+                        "200 OK",
+                        &["Content-Length: 100000".into(), "ETag: \"v1\"".into()],
+                        &served,
+                    ),
+                    (_, Some(from)) => response(
+                        "206 Partial Content",
+                        &[
+                            format!("Content-Length: {}", served.len() - from),
+                            format!("Content-Range: bytes {from}-99999/100000"),
+                        ],
+                        &served[from..],
+                    ),
+                    _ => response("404 Not Found", &["Content-Length: 0".into()], b""),
+                }
+            }),
+        );
+        let dir = tempdir();
+        let dest = dir.join("file.bin");
+        let part = partial_path(&dest);
+        let get = |stopped: &dyn Fn() -> bool| {
+            let backoff = Duration::from_millis(1);
+            download_to_file_with(&download_agent(), &url, &dest, backoff, stopped)
+        };
+
+        let result = get(&|| file_len(&part) > 0);
+        assert_eq!(result, Err(DOWNLOAD_STOPPED.to_string()));
+        assert!(!dest.exists());
+        let kept = file_len(&part);
+        assert!(kept > 0 && kept < 100_000, "{kept}");
+
+        get(&|| false).expect("download");
+        assert_eq!(std::fs::read(&dest).expect("read"), data);
+        let seen = seen.lock().expect("lock");
+        assert!(seen[1].contains(&format!("range: bytes={kept}-")));
     }
 
     #[test]

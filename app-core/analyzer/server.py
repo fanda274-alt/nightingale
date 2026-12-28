@@ -39,6 +39,7 @@ if os.name == "nt":
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # Must run before torch is imported (via gpu.py): OpenMP/MKL read these once.
+import ai_models
 import resources
 resources.utf8_stdio()
 resources.configure_thread_env()
@@ -100,6 +101,7 @@ def process_song(cmd, device):
     ``memory_retry`` in the command (set by the app after a crash/OOM) starts
     directly at ``minimal``.
     """
+    ai_models.use(cmd.get("ai_models"))
     set_align_backend(cmd.get("align_backend", "whisperx"))
     set_vocal_threshold_pct(cmd.get("vocal_detection_threshold_pct"))
 

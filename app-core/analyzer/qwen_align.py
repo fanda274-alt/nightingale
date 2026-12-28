@@ -29,11 +29,23 @@ os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 import numpy as np
 import torch
 
+import ai_models
 import resources
 from audio import ALIGNMENT_SAMPLE_RATE
 from gpu import gpu_model
 from whisper_compat import detect_device
+
 QWEN_MODEL_ID = "Qwen/Qwen3-ForcedAligner-0.6B-hf"
+
+# How Qwen names the weights in its own releases, and models trained further from
+# those, against the names transformers knows them by.
+ORIGINAL_WEIGHT_NAMES = {
+    r"^thinker\.audio_tower\.proj1\.": "model.multi_modal_projector.linear_1.",
+    r"^thinker\.audio_tower\.proj2\.": "model.multi_modal_projector.linear_2.",
+    r"^thinker\.audio_tower\.": "model.audio_tower.",
+    r"^thinker\.model\.": "model.language_model.",
+    r"^thinker\.lm_head\.": "score.",
+}
 
 # Languages the forced aligner supports (transformers FORCED_ALIGNER_LANGUAGES).
 SUPPORTED_LANGS = frozenset(
@@ -54,6 +66,14 @@ INFERENCE_BATCH = 8
 CPU_INFERENCE_BATCH = 2
 
 _MIN_SAMPLES = 400
+
+
+def _weight_names(folder: str) -> dict:
+    from safetensors import safe_open
+
+    with safe_open(os.path.join(folder, "model.safetensors"), framework="pt") as weights:
+        original = any(name.startswith("thinker.") for name in weights.keys())
+    return {"key_mapping": ORIGINAL_WEIGHT_NAMES} if original else {}
 
 
 class QwenUnsupportedError(Exception):
@@ -129,12 +149,20 @@ def qwen_align(raw_segments, audio, language: str, device: str) -> dict:
                 f"[nightingale:LOG] Loading Qwen forced aligner on {device} ({dtype})",
                 flush=True,
             )
-            processor, model = resources.cached_first(lambda local_only: (
-                AutoProcessor.from_pretrained(QWEN_MODEL_ID, local_files_only=local_only),
-                AutoModelForTokenClassification.from_pretrained(
-                    QWEN_MODEL_ID, dtype=dtype, local_files_only=local_only,
-                ),
-            ))
+
+            def load(source, local_only=True, **weights):
+                return (
+                    AutoProcessor.from_pretrained(source, local_files_only=local_only),
+                    AutoModelForTokenClassification.from_pretrained(
+                        source, dtype=dtype, local_files_only=local_only, **weights,
+                    ),
+                )
+
+            processor, model = ai_models.load(
+                "qwen_aligner",
+                lambda folder: load(folder, use_safetensors=True, **_weight_names(folder)),
+                lambda: resources.cached_first(lambda local_only: load(QWEN_MODEL_ID, local_only)),
+            )
             model = model.to(device)
             model.eval()
             held.append(model)

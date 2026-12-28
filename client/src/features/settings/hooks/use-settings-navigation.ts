@@ -18,6 +18,7 @@ import {
   getAnalysisNav,
   getSettingsStopNames,
   getSettingsStops,
+  type AiModelRow,
   type SettingsTab,
 } from '@/features/settings/components/constants';
 import { cn } from '@/shared/utils/cn';
@@ -60,6 +61,7 @@ type UseSettingsNavigationOptions = {
   isParakeet: boolean;
   autoTune: boolean;
   hasMultiChannelInput: boolean;
+  aiRows: readonly AiModelRow[];
   micMonitorGain: number;
   micLatencySec: number;
   masterVolume: number;
@@ -83,6 +85,7 @@ export function useSettingsNavigation({
   isParakeet,
   autoTune,
   hasMultiChannelInput,
+  aiRows,
   micMonitorGain,
   micLatencySec,
   masterVolume,
@@ -99,12 +102,12 @@ export function useSettingsNavigation({
   onVocalThresholdChange,
 }: UseSettingsNavigationOptions) {
   const stops = useMemo(
-    () => getSettingsStops(tab, { isParakeet, autoTune }, hasMultiChannelInput),
-    [autoTune, hasMultiChannelInput, isParakeet, tab],
+    () => getSettingsStops(tab, { isParakeet, autoTune }, hasMultiChannelInput, aiRows),
+    [aiRows, autoTune, hasMultiChannelInput, isParakeet, tab],
   );
   const stopNames = useMemo(
-    () => getSettingsStopNames(tab, { isParakeet, autoTune }),
-    [autoTune, isParakeet, tab],
+    () => getSettingsStopNames(tab, { isParakeet, autoTune }, aiRows),
+    [aiRows, autoTune, isParakeet, tab],
   );
   const itemCount = useMemo(() => stops.reduce((sum, size) => sum + size, 0), [stops]);
   const footerSegment = stops.length - 1;
