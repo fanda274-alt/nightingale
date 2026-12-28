@@ -1,4 +1,49 @@
 {
-  "serial": 1,
-  "models": []
+  "serial": 2,
+  "models": [
+    {
+      "role": "qwen_aligner",
+      "id": "qwen3-forced-aligner-ultra",
+      "name": "Qwen3 ForcedAligner Ultra",
+      "released": "2026-08",
+      "files": [
+        {
+          "path": "config.json",
+          "url": "https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B-hf/resolve/c07281df297b9905d24a508279258cccf987a064/config.json",
+          "size": 248029,
+          "sha256": "82ac390b36a8f80c5a0c4e202367debd149e5d8c30abe4cf5eed439101b1c5ce"
+        },
+        {
+          "path": "processor_config.json",
+          "url": "https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B-hf/resolve/c07281df297b9905d24a508279258cccf987a064/processor_config.json",
+          "size": 487,
+          "sha256": "bc0b230081b44e629dd5b9045b78495615c1831b4b9f4cffe97bd37e82a6156a"
+        },
+        {
+          "path": "chat_template.jinja",
+          "url": "https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B-hf/resolve/c07281df297b9905d24a508279258cccf987a064/chat_template.jinja",
+          "size": 551,
+          "sha256": "59b5ae119bda7c00089bba5f49af775791ea67c7aeb7d2b828cddda9463121bf"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "url": "https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B-hf/resolve/c07281df297b9905d24a508279258cccf987a064/tokenizer_config.json",
+          "size": 998,
+          "sha256": "945e980986de2ca7768f3326bfdbb4fbea3406f972b8ae0be233089f2b253c11"
+        },
+        {
+          "path": "tokenizer.json",
+          "url": "https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B-hf/resolve/c07281df297b9905d24a508279258cccf987a064/tokenizer.json",
+          "size": 11429842,
+          "sha256": "cadfb9cbd9ff8f4e309075ec6a71b063295ff796afb4b5dbc0fd2873fbb301f2"
+        },
+        {
+          "path": "model.safetensors",
+          "url": "https://huggingface.co/17slever17/Qwen3-ForcedAligner-Ultra/resolve/fa80cacbd5bd0e1c1513103395f5012e63d0fd07/model.safetensors",
+          "size": 1835544544,
+          "sha256": "e6fcf5be2c11b265f7217ba6102917a7fe64438506357be6999f6ad5a707cb5f"
+        }
+      ]
+    }
+  ]
 }
