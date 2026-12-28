@@ -74,10 +74,14 @@ def align_lyrics(
     # One voice-activity pass, shared by the LRC check, line fallbacks and
     # word-end settling.
     active = vocal_activity(audio)
+    unconfirmed = None
     if line_windows is not None:
+        lrc_windows = line_windows
         clean_lines, line_spans, line_windows = _fit_lrc_windows(
             clean_lines, line_spans, line_windows, active, duration_secs,
         )
+        if line_windows is None:
+            unconfirmed = lrc_windows
 
     progress(56, "Detecting vocal regions...")
     vocal_start, vocal_end = detect_vocal_region(audio)
@@ -116,17 +120,28 @@ def align_lyrics(
     use_qwen = get_align_backend() == "qwen" and qwen_align.is_supported(language)
     # Qwen takes about 6 GB; with less, wav2vec2 works alone, in chunks if need be.
     enough_memory = not resources.low_memory()
-    qwen_first = use_qwen and enough_memory and line_windows is not None
-    segments = align_with_qwen() if qwen_first else None
-    if qwen_first and segments is None:
-        print(
-            "[nightingale:LOG] Qwen lyrics alignment unavailable; falling back to wav2vec2 path",
-            flush=True,
-        )
-    if qwen_first and segments:
-        segments = _check_with_wav2vec2(
+
+    def align_windows_with_qwen():
+        segments = align_with_qwen()
+        if segments is None:
+            print(
+                "[nightingale:LOG] Qwen lyrics alignment unavailable; falling back to wav2vec2 path",
+                flush=True,
+            )
+        if not segments:
+            return segments
+        return _check_with_wav2vec2(
             segments, clean_lines, line_spans, line_windows, audio, language, a_device, pre_align_cleanup, active,
         )
+
+    def align_with_wav2vec2():
+        return _align_lyrics_wav2vec2(
+            clean_lines, line_spans, audio, language, vocal_start, vocal_end, a_device,
+            pre_align_cleanup, line_windows, active,
+        )
+
+    qwen_first = use_qwen and enough_memory and line_windows is not None
+    segments = align_windows_with_qwen() if qwen_first else None
 
     if get_align_backend() == "wav2vec2_bert_2pass":
         import wav2vec2_bert_2pass
@@ -177,10 +192,7 @@ def align_lyrics(
 
     if segments is None:
         try:
-            segments = _align_lyrics_wav2vec2(
-                clean_lines, line_spans, audio, language, vocal_start, vocal_end, a_device,
-                pre_align_cleanup, line_windows, active,
-            )
+            segments = align_with_wav2vec2()
         except Exception as e:
             if not use_qwen or qwen_first or resources.is_memory_error(e):
                 raise
@@ -189,6 +201,15 @@ def align_lyrics(
                 raise
             print(f"[nightingale:LOG] wav2vec2 alignment failed ({e}); using Qwen's", flush=True)
         else:
+            if unconfirmed is not None:
+                line_windows = _windows_heard(clean_lines, unconfirmed, segments, duration_secs)
+            if line_windows is not None and unconfirmed is not None:
+                try:
+                    with_qwen = align_windows_with_qwen() if use_qwen and enough_memory else None
+                    segments = with_qwen or align_with_wav2vec2()
+                except Exception as e:
+                    line_windows = None
+                    print(f"[nightingale:LOG] Keeping the whole-song alignment ({e})", flush=True)
             if use_qwen and enough_memory and line_windows is None:
                 segments = _align_passages_qwen(
                     segments, clean_lines, line_spans, audio, language, pre_align_cleanup, active,
@@ -672,6 +693,30 @@ def _fit_lrc_windows(
         [line_spans[i] for i in kept],
         _open_last_window(lines, [fit.windows[i] for i in kept], duration),
     )
+
+
+def _windows_heard(
+    clean_lines: list[str], windows: list[tuple[float, float]], segments: list[dict], duration: float,
+) -> list[tuple[float, float]] | None:
+    """The rejected LRC ``windows`` after all, moved to where most lines of the
+    whole-song alignment (``segments``) are; ``None`` when they don't agree."""
+    import lrc_sync
+
+    placed = {}
+    for line, segs in _by_line(segments).items():
+        words = [w for seg in segs for w in seg["words"]]
+        if not all(w.get("estimated") for w in words):
+            placed[line] = words[0]["start"]
+    moved = lrc_sync.follow_placed_lines(windows, placed, duration)
+    if moved is None:
+        return None
+    offsets = [start - lrc_start for (start, _), (lrc_start, _) in zip(moved, windows)]
+    print(
+        f"[nightingale:LOG] Most lines were heard at their LRC line timings (shift "
+        f"{min(offsets):+.2f}s to {max(offsets):+.2f}s): aligning words within them after all",
+        flush=True,
+    )
+    return _open_last_window(clean_lines, moved, duration)
 
 
 def _open_last_window(

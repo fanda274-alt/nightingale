@@ -15,7 +15,8 @@ run of lines before or after any cut fits clearly better at another shift: an
 LRC of another cut or another song fails this; a correct LRC of a song built on
 a bar grid, which fits almost as well one bar off, does not), and returns the
 corrected windows -- or ``None`` when the LRC doesn't fit, so the
-caller aligns the song without windows instead.
+caller aligns the song without windows instead. :func:`follow_placed_lines`
+then compares the LRC once more with the lines that alignment placed.
 
 Only numpy is used; the work is a few hundred dot products over a 0.1 s grid.
 """
@@ -97,6 +98,21 @@ MIN_SUNG_SECONDS = 0.6
 END_MARGIN_SECONDS = 0.3
 # More than this share of lines outside the audio means another version.
 MAX_DROPPED_SHARE = 0.15
+# A voice that hardly pauses (held notes, reverb, a second voice) looks the same
+# wherever the lines go, so a correct LRC can be rejected above. The whole-song
+# alignment that follows then tells: it loses some lines, but puts most where
+# they are sung. A line agrees with the LRC when it is placed within
+# PLACED_TOLERANCE_SECONDS of the offset most of the PLACED_NEAR_LINES lines on
+# either side of it have; the LRC is right when at least MIN_PLACED_SHARE of the
+# lines agree. On 20 test songs with such a voice, 14 of the correct LRCs pass and
+# 4 of 420 LRCs of other songs.
+PLACED_TOLERANCE_SECONDS = 0.5
+PLACED_NEAR_LINES = 6
+MIN_PLACED_SHARE = 0.5
+MIN_PLACED_LINES = 10
+# An aligner starts a line late more often than early, and a window that opens
+# late cuts the line off: the lines move by the earlier of those offsets.
+PLACED_OFFSET_PERCENTILE = 25
 
 
 @dataclass
@@ -432,3 +448,49 @@ def _refine_shift(
         if r > best[0]:
             best = (r, base + d)
     return best[1] * hop
+
+
+def follow_placed_lines(
+    windows: list[tuple[float, float]], placed: dict[int, float], duration: float,
+) -> list[tuple[float, float]] | None:
+    """The LRC ``windows`` moved to where an alignment of the whole song put the lines.
+
+    ``placed`` maps a line to the start the alignment gave it. A line that agrees
+    with the lines around it moves with them. One that doesn't (misplaced, or not
+    in ``placed``) moves with the nearest line that does, on its side of the
+    longest pause between two: another cut's extra time is an interlude's.
+    ``None`` when too few lines agree: the LRC is not of this recording, or the
+    alignment is no better.
+    """
+    lines = sorted(placed)
+    if len(lines) < MIN_PLACED_LINES:
+        return None
+    offs = np.array([placed[i] - windows[i][0] for i in lines])
+    agreed: dict[int, float] = {}
+    for k, line in enumerate(lines):
+        near = offs[max(0, k - PLACED_NEAR_LINES):k + PLACED_NEAR_LINES + 1]
+        close = np.abs(near[:, None] - near) <= PLACED_TOLERANCE_SECONDS
+        common = near[close[close.sum(axis=1).argmax()]]
+        if abs(offs[k] - np.median(common)) <= PLACED_TOLERANCE_SECONDS:
+            agreed[line] = float(np.percentile(common, PLACED_OFFSET_PERCENTILE))
+    if len(agreed) < MIN_PLACED_SHARE * len(windows):
+        return None
+
+    known = sorted(agreed)
+    offsets = []
+    for i in range(len(windows)):
+        before = max((k for k in known if k <= i), default=known[0])
+        after = min((k for k in known if k >= i), default=known[-1])
+        split = max(range(before, after), key=lambda k: windows[k + 1][0] - windows[k][0], default=before)
+        offsets.append(agreed[before if i <= split else after])
+    starts = [max(0.0, start + offset) for (start, _), offset in zip(windows, offsets)]
+    starts = np.maximum.accumulate(starts).tolist()
+    if starts[-1] >= duration - END_MARGIN_SECONDS:
+        return None
+    moved = []
+    for start, following, (lrc_start, lrc_end) in zip(starts, starts[1:] + [duration], windows):
+        end = min(duration, start + lrc_end - lrc_start)
+        if following > start:
+            end = min(end, following)
+        moved.append((round(start, 3), round(end, 3)))
+    return moved

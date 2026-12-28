@@ -584,6 +584,52 @@ class OverlapTest(unittest.TestCase):
         self.assertTrue(all(w["end"] > w["start"] for w in segs[1]["words"]))
 
 
+class PlacedLinesTest(unittest.TestCase):
+    """LRC times checked against where the whole-song alignment put the lines."""
+
+    def setUp(self):
+        self.windows, _, self.sung, self.duration = make_song(n=36, breaks=(20,))
+        self.starts = [s for s, _ in self.sung]
+
+    def follow(self, placed, windows=None):
+        return lrc_sync.follow_placed_lines(windows or self.windows, placed, self.duration)
+
+    def test_misplaced_lines_get_the_lrc_time_of_their_side_of_the_interlude(self):
+        # The interlude after line 20 is 1.6 s longer than in the LRC, which is
+        # tapped 0.7 s late, and the alignment lost the five lines before it.
+        lrc = [(s + (0.7 if i <= 20 else -0.9), e + (0.7 if i <= 20 else -0.9))
+               for i, (s, e) in enumerate(self.windows)]
+        placed = dict(enumerate(self.starts))
+        for line, off in ((16, -5.8), (17, 11.8), (18, 21.3), (19, 23.7), (20, 26.7)):
+            placed[line] += off
+        fitted = self.follow(placed, lrc)
+        self.assertIsNotNone(fitted)
+        for (start, end), sung in zip(fitted, self.starts):
+            self.assertAlmostEqual(start, sung, delta=0.05)
+            self.assertGreater(end, start)
+
+    def test_lines_the_alignment_left_out_get_the_lrc_time(self):
+        placed = {i: s for i, s in enumerate(self.starts) if i not in (0, 7, 8, 35)}
+        fitted = self.follow(placed)
+        self.assertEqual(len(fitted), 36)
+        for (start, _), sung in zip(fitted, self.starts):
+            self.assertAlmostEqual(start, sung, delta=0.05)
+
+    def test_lrc_of_another_song_is_refused(self):
+        for seed in range(4, 12):
+            with self.subTest(seed=seed):
+                other = make_song(seed=seed, n=36, breaks=(6, 25))[0]
+                self.assertIsNone(self.follow(dict(enumerate(self.starts)), other))
+
+    def test_few_placed_lines_say_nothing(self):
+        self.assertIsNone(self.follow({i: self.starts[i] for i in range(9)}))
+        self.assertIsNone(lrc_sync.follow_placed_lines(self.windows[:8], dict(enumerate(self.starts[:8])), 200.0))
+
+    def test_lrc_running_past_the_audio_is_refused(self):
+        self.assertIsNone(lrc_sync.follow_placed_lines(
+            self.windows, dict(enumerate(self.starts[:30])), self.starts[33]))
+
+
 class CleanupTest(unittest.TestCase):
     def keep_inside(self, lines, duration, sung):
         segs = [
@@ -708,7 +754,8 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
     confidently wrong times.
     """
 
-    def run_align(self, lrc_shift, fail_lines=(), lrc="windows", backend="whisperx", patches=None):
+    def run_align(self, lrc_shift, fail_lines=(), lrc="windows", backend="whisperx", patches=None,
+                  held=False, lost=(), fail_windows=False):
         import json
         import tempfile
 
@@ -716,7 +763,8 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
         if lrc == "other_song":
             windows = make_song(seed=7, n=24, breaks=(3,))[0]
         duration += abs(lrc_shift) + 5
-        audio = voice(duration, sung)
+        # ``held``: the voice never pauses, so its activity can't confirm the LRC.
+        audio = voice(duration, [(sung[0][0], sung[-1][1])] if held else sung)
         truth = {}
         for text, (s, e) in zip(texts, sung):
             words = text.split()
@@ -732,6 +780,13 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
         def fake_align(raw_segments, audio_, language, device, cleanup=None, model_name=None, return_chars=False):
             calls.append(raw_segments)
             out = []
+            if held and len(raw_segments) == 1:  # whole song: all but the ``lost`` lines well placed
+                return {"segments": [out_seg("", [
+                    (w, s + 12.0 * (i in lost), e + 12.0 * (i in lost))
+                    for i, text in enumerate(texts) for w, s, e in truth[text]
+                ])]}
+            if fail_windows:
+                raise RuntimeError("no room")
             for seg in raw_segments:
                 if seg["text"] in fail_lines or seg["text"] not in truth:  # whole song: untimed
                     out.append({"text": seg["text"], "words": []})
@@ -788,6 +843,21 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
         result, _, texts, calls = self.run_align(lrc_shift=0.0, lrc="other_song")
         self.assertEqual([len(c) for c in calls], [1])  # whole song, no windows
         self.assertEqual(result["timing"], "ai")
+
+    def test_lrc_the_vocals_cannot_confirm_is_used_when_the_placed_lines_do(self):
+        for lost in ((), (11, 12, 13)):
+            with self.subTest(lost=lost):
+                result, truth, texts, calls = self.run_align(lrc_shift=0.0, held=True, lost=lost)
+                self.assertEqual([len(c) for c in calls], [1, len(texts)])
+                self.assertEqual(result["timing"], "lrc_sync")
+                by_text = {s["text"]: s for s in result["segments"]}
+                for text in texts:
+                    self.assertAlmostEqual(by_text[text]["words"][0]["start"], truth[text][0][1], delta=0.1)
+
+    def test_whole_song_alignment_stays_when_the_windows_cannot_be_aligned(self):
+        result, truth, texts, _ = self.run_align(lrc_shift=0.0, held=True, fail_windows=True)
+        self.assertEqual(result["timing"], "ai")
+        self.assertEqual([s["text"] for s in result["segments"]], texts)
 
     def test_lyrics_without_lrc_are_recorded_as_ai_timing(self):
         result, _, _, calls = self.run_align(lrc_shift=0.0, lrc="none")
