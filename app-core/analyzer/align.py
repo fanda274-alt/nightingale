@@ -85,6 +85,8 @@ def align_lyrics(
 
     progress(56, "Detecting vocal regions...")
     vocal_start, vocal_end = detect_vocal_region(audio)
+    if unconfirmed:
+        vocal_start = _opening_start(vocal_start, unconfirmed[0][0], active)
 
     a_device = align_device_for(device)
     c_type = compute_type_for(device)
@@ -224,6 +226,27 @@ def align_lyrics(
         print(f"[nightingale:LOG] Last segment: '{segments[-1]['text'][:100]}'", flush=True)
 
     return _lyrics_result(language, segments, line_windows)
+
+
+# The first lines can be sung too quietly, or too briefly, to count as singing in
+# detect_vocal_region. They are there when a voice sounds for this long, within
+# this of where the LRC starts the first line.
+OPENING_VOICE_SECONDS = 1.0
+OPENING_LRC_SECONDS = 2.0
+
+
+def _opening_start(vocal_start: float, first_line: float, active) -> float:
+    """``vocal_start``, moved ahead to a first line sung before it.
+
+    Only the LRC tells such a line from an ad-lib or a hum that is not in the
+    lyrics, which would get the first line's words.
+    """
+    start = max(0.0, first_line - OPENING_LRC_SECONDS)
+    lo, hi = int(start / VOICE_HOP_SECONDS), int((first_line + OPENING_LRC_SECONDS) / VOICE_HOP_SECONDS)
+    if first_line >= vocal_start or active[lo:hi].sum() * VOICE_HOP_SECONDS < OPENING_VOICE_SECONDS:
+        return vocal_start
+    print(f"[nightingale:LOG] The first line is sung quietly: starting at {start:.1f}s", flush=True)
+    return start
 
 
 def _align_lyrics_wav2vec2(

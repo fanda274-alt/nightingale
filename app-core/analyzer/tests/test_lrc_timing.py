@@ -818,7 +818,7 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
     """
 
     def run_align(self, lrc_shift, fail_lines=(), lrc="windows", backend="whisperx", patches=None,
-                  held=False, lost=(), fail_windows=False):
+                  held=False, lost=(), fail_windows=False, quiet=0, adlib=None):
         import json
         import tempfile
 
@@ -828,6 +828,9 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
         duration += abs(lrc_shift) + 5
         # ``held``: the voice never pauses, so its activity can't confirm the LRC.
         audio = voice(duration, [(sung[0][0], sung[-1][1])] if held else sung)
+        audio[: int(sung[quiet][0] * SR)] *= 0.12  # the first ``quiet`` lines
+        if adlib:
+            audio += voice(duration, [adlib])[: len(audio)]
         truth = {}
         for text, (s, e) in zip(texts, sung):
             words = text.split()
@@ -921,6 +924,30 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
         result, truth, texts, _ = self.run_align(lrc_shift=0.0, held=True, fail_windows=True)
         self.assertEqual(result["timing"], "ai")
         self.assertEqual([s["text"] for s in result["segments"]], texts)
+
+    def whole_song_start(self, lrc_shift=0.0, **kwargs):
+        """Where the whole-song alignment starts when the LRC is rejected."""
+        rejected = {"_fit_lrc_windows": lambda lines, spans, *_: (lines, spans, None)}
+        _, truth, texts, calls = self.run_align(lrc_shift=lrc_shift, patches=rejected, **kwargs)
+        return calls[0][0]["start"], [truth[t][0][1] for t in texts]
+
+    def test_whole_song_alignment_hears_first_lines_sung_quietly(self):
+        # They used to be left out, and squeezed in with the first loud line.
+        start, sung = self.whole_song_start(quiet=2)
+        self.assertLessEqual(start, sung[0])
+        self.assertGreater(start, sung[0] - 4.0)
+
+    def test_a_sound_long_before_the_first_lrc_line_is_not_its_start(self):
+        # An ad-lib that is not in the lyrics would take the first line's words.
+        start, sung = self.whole_song_start(adlib=(3.0, 4.2))
+        self.assertGreater(start, 5.0)
+        self.assertLessEqual(start, sung[0])
+
+    def test_quiet_first_lines_are_not_looked_for_where_nobody_sings(self):
+        for lrc in ({"lrc_shift": 7.0}, {"lrc": "none"}):
+            with self.subTest(**lrc):
+                start, sung = self.whole_song_start(quiet=2, **lrc)
+                self.assertGreater(start, sung[1])
 
     def test_lyrics_without_lrc_are_recorded_as_ai_timing(self):
         result, _, _, calls = self.run_align(lrc_shift=0.0, lrc="none")
