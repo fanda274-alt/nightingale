@@ -14,8 +14,10 @@ export const aiModelButtons = ({ used, update, previous, progress }: AiModel): A
   ];
 };
 
+/** Whether to mark the tab. A version the user went back from is still on the
+ * disk and does not count. */
 export const offersUpdate = (models: readonly AiModel[] | undefined): boolean =>
-  models?.some(({ used, update }) => used && update !== null) ?? false;
+  models?.some(({ used, update }) => used && update !== null && update.bytes > 0) ?? false;
 
 /** The rows of the AI tab the remote can stop at: "check again" is the last. */
 export const aiModelRows = (models: readonly AiModel[] | undefined): AiModelRow[] => [

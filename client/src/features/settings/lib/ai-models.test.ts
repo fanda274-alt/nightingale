@@ -42,6 +42,12 @@ void test('a model this PC does not use is not offered for download', () => {
   assert.equal(offersUpdate(undefined), false);
 });
 
+void test('going back to the previous version takes the mark off the tab', () => {
+  const kept = { ...update, bytes: 0 };
+  assert.deepEqual(aiModelButtons(model({ update: kept })), ['update']);
+  assert.equal(offersUpdate([model({ update: kept })]), false);
+});
+
 void test('every button of the AI tab is one stop of the remote', () => {
   const rows = aiModelRows([
     model({ role: 'karaoke_separator' }),
