@@ -745,6 +745,11 @@ def _open_last_window(
 # about this long per sung syllable at most.
 MAX_SECONDS_PER_UNIT = 0.6
 EST_SECONDS_PER_UNIT = 0.3
+# A line placed this long after the singing starts in its LRC window was missed
+# there: on test songs that went for all such lines of wav2vec2 (52 of 703), and
+# for all of Qwen's with at least QWEN_LATE_ESTIMATED of the words estimated.
+LATE_LINE_SECONDS = 1.0
+QWEN_LATE_ESTIMATED = 0.5
 
 
 def _units(text: str) -> int:
@@ -807,6 +812,25 @@ def _spread_words(words: list[str], start: float, end: float) -> list[dict]:
         out.append({"word": w, "start": round(t, 3), "end": round(e, 3), "estimated": True})
         t = e
     return out
+
+
+def _start_late_lines(
+    segments: list[dict], line_windows: list[tuple[float, float]], active, min_estimated: float = 0.0,
+) -> None:
+    """Spread a line placed long after its LRC window opens over where that
+    window is sung, when at least ``min_estimated`` of its words are estimates.
+
+    An aligner that misses the start of a line crowds its words at the end of
+    the window. The LRC, which fits the lines around it, says when it starts.
+    """
+    for seg in segments:
+        words = seg["words"]
+        start, end = _estimated_span(*line_windows[seg["line"]], _units(seg["text"]), active)
+        if words[0]["start"] - start <= LATE_LINE_SECONDS:
+            continue
+        if sum(bool(w.get("estimated")) for w in words) >= min_estimated * len(words):
+            _respread_estimated(words, start, end)
+            seg["start"], seg["end"] = words[0]["start"], words[-1]["end"]
 
 
 def _fallback_line(line_text: str, window: tuple[float, float], active) -> list[dict]:
@@ -1344,6 +1368,8 @@ def _map_chars_to_lines_cjk(
             "line": index,
         })
 
+    if line_windows is not None:
+        _start_late_lines(segments, line_windows, active)
     _resolve_line_overlaps(segments)
 
     total_words = sum(len(s["words"]) for s in segments)
@@ -1846,6 +1872,8 @@ def _map_qwen_units_to_lines(
             "line": index,
         })
 
+    if line_windows is not None:
+        _start_late_lines(segments, line_windows, active, QWEN_LATE_ESTIMATED)
     _resolve_line_overlaps(segments)
 
     joiner = "" if cjk.is_cjk(language) else " "
@@ -2014,6 +2042,8 @@ def _map_words_to_lines(
             "line": index,
         })
 
+    if line_windows is not None:
+        _start_late_lines(segments, line_windows, active)
     _resolve_line_overlaps(segments)
 
     total_words = sum(len(s["words"]) for s in segments)

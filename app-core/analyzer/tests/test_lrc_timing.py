@@ -584,6 +584,62 @@ class OverlapTest(unittest.TestCase):
         self.assertTrue(all(w["end"] > w["start"] for w in segs[1]["words"]))
 
 
+class LateLineTest(unittest.TestCase):
+    """A line crowded at the end of its LRC window starts where the window does."""
+
+    LINES = ["하나 둘", "보고 싶은 너", "다섯"]
+    WINDOWS = [(1.0, 4.0), (4.0, 10.0), (10.0, 12.0)]
+
+    def words(self, start, estimated=()):
+        times = [("보고", start, start + 0.3), ("싶은", start + 0.4, start + 0.6), ("너", start + 0.7, start + 0.9)]
+        seg = out_seg("보고 싶은 너", times)
+        for i in estimated:
+            seg["words"][i]["estimated"] = True
+        return seg
+
+    def second_line(self, mapped, middle, sung=(1.0, 12.0)):
+        active = np.zeros(int(14 / HOP), dtype=bool)
+        active[int(sung[0] / HOP):int(sung[1] / HOP)] = True
+        result = {"segments": [
+            out_seg("하나 둘", [("하나", 1.0, 1.4), ("둘", 1.5, 1.8)]), middle, out_seg("다섯", [("다섯", 10.0, 10.5)]),
+        ]}
+        with mock.patch.object(align.cjk, "attach_reading"):
+            return mapped(result, self.LINES, [[], [], []], "ko", self.WINDOWS, active)[1]["words"]
+
+    def test_line_wav2vec2_heard_late_starts_with_its_window(self):
+        words = self.second_line(align._map_words_to_lines, self.words(8.5))
+        self.assertAlmostEqual(words[0]["start"], 4.0, delta=0.03)
+        # 5 syllables of at most 0.6 s.
+        self.assertAlmostEqual(words[-1]["end"], 7.0, delta=0.03)
+        self.assertTrue(all(w["estimated"] for w in words))
+
+    def test_line_heard_near_its_window_start_is_kept(self):
+        words = self.second_line(align._map_words_to_lines, self.words(4.8))
+        self.assertEqual([w["start"] for w in words], [4.8, 5.2, 5.5])
+
+    def test_line_sung_after_a_pause_is_kept(self):
+        words = self.second_line(align._map_words_to_lines, self.words(8.5), sung=(8.4, 12.0))
+        self.assertEqual(words[0]["start"], 8.5)
+
+    def test_line_qwen_mostly_guessed_late_starts_with_its_window(self):
+        words = self.second_line(align._map_qwen_units_to_lines, self.words(8.5, estimated=(1, 2)))
+        self.assertAlmostEqual(words[0]["start"], 4.0, delta=0.03)
+
+    def test_line_qwen_heard_late_is_kept(self):
+        words = self.second_line(align._map_qwen_units_to_lines, self.words(8.5, estimated=(2,)))
+        self.assertEqual(words[0]["start"], 8.5)
+
+    def test_late_chinese_line_starts_with_its_window(self):
+        chars = lambda text, t: out_seg(text, [(c, t + i * 0.2, t + i * 0.2 + 0.1) for i, c in enumerate(text)])  # noqa: E731
+        with mock.patch.object(align.cjk, "attach_reading"):
+            segs = align._map_chars_to_lines_cjk(
+                {"segments": [chars("你好", 1.0), chars("我想你", 8.5)]}, ["你好", "我想你"],
+                [[("你", "你"), ("好", "好")], [("我", "我"), ("想", "想"), ("你", "你")]], [[], []], "zh",
+                self.WINDOWS[:2], np.ones(int(14 / HOP), dtype=bool),
+            )
+        self.assertAlmostEqual(segs[1]["words"][0]["start"], 4.0, delta=0.03)
+
+
 class PlacedLinesTest(unittest.TestCase):
     """LRC times checked against where the whole-song alignment put the lines."""
 

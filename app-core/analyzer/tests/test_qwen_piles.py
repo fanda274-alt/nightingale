@@ -370,10 +370,10 @@ class QwenAlignerTest(unittest.TestCase):
         segments = self.run_with_line_times(self.LATE, wav2vec2_times=heard, audio=audio)
         self.assertEqual([s["start"] for s in segments], [2, 5.1, 22, 25, 28, 42, 64, 69])
 
-    def test_with_line_times_a_line_wav2vec2_stretches_over_a_pause_stays(self):
+    def test_with_line_times_a_line_wav2vec2_stretches_over_a_pause_starts_on_time(self):
         heard = [*self.LONG_TIMES[:2], (5.1, 6), (11, 11.5), *self.LONG_TIMES[4:]]
         segments = self.run_with_line_times(self.LATE, wav2vec2_times=heard)
-        self.assertEqual([s["start"] for s in segments], [2, 7.8, 22, 25, 28, 42, 64, 69])
+        self.assertEqual([s["start"] for s in segments], self.LONG_STARTS)
 
     def test_with_line_times_a_piled_line_never_runs_into_the_ones_around_it(self):
         for heard in ([(1.5, 5), (6, 8)], [(5.1, 7), (22.5, 24)]):
@@ -381,7 +381,7 @@ class QwenAlignerTest(unittest.TestCase):
                 self.calls.clear()
                 segments = self.run_with_line_times(
                     self.LATE, wav2vec2_times=[*self.LONG_TIMES[:2], *heard, *self.LONG_TIMES[4:]])
-                self.assertEqual([s["start"] for s in segments], [2, 7.8, 22, 25, 28, 42, 64, 69])
+                self.assertEqual([s["start"] for s in segments], self.LONG_STARTS)
 
     def test_with_line_times_qwen_is_enough_when_wav2vec2_fails(self):
         for error in (OSError("We couldn't connect to 'https://huggingface.co'"), MemoryError()):
