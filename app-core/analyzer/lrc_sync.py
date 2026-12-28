@@ -110,6 +110,9 @@ PLACED_TOLERANCE_SECONDS = 0.5
 PLACED_NEAR_LINES = 6
 MIN_PLACED_SHARE = 0.5
 MIN_PLACED_LINES = 10
+# Two misplaced lines can be off by the same time by chance; an offset moves
+# lines only when this many share it.
+MIN_ANCHOR_LINES = 3
 # An aligner starts a line late more often than early, and a window that opens
 # late cuts the line off: the lines move by the earlier of those offsets.
 PLACED_OFFSET_PERCENTILE = 25
@@ -456,9 +459,9 @@ def follow_placed_lines(
     """The LRC ``windows`` moved to where an alignment of the whole song put the lines.
 
     ``placed`` maps a line to the start the alignment gave it. A line that agrees
-    with the lines around it moves with them. One that doesn't (misplaced, or not
-    in ``placed``) moves with the nearest line that does, on its side of the
-    longest pause between two: another cut's extra time is an interlude's.
+    with enough lines around it moves with them. Any other (misplaced, or not in
+    ``placed``) moves with the nearest line that does, on its side of the longest
+    pause between two: another cut's extra time is an interlude's.
     ``None`` when too few lines agree: the LRC is not of this recording, or the
     alignment is no better.
     """
@@ -466,23 +469,26 @@ def follow_placed_lines(
     if len(lines) < MIN_PLACED_LINES:
         return None
     offs = np.array([placed[i] - windows[i][0] for i in lines])
-    agreed: dict[int, float] = {}
+    agreed = 0
+    anchors: dict[int, float] = {}
     for k, line in enumerate(lines):
         near = offs[max(0, k - PLACED_NEAR_LINES):k + PLACED_NEAR_LINES + 1]
         close = np.abs(near[:, None] - near) <= PLACED_TOLERANCE_SECONDS
         common = near[close[close.sum(axis=1).argmax()]]
         if abs(offs[k] - np.median(common)) <= PLACED_TOLERANCE_SECONDS:
-            agreed[line] = float(np.percentile(common, PLACED_OFFSET_PERCENTILE))
-    if len(agreed) < MIN_PLACED_SHARE * len(windows):
+            agreed += 1
+            if len(common) >= MIN_ANCHOR_LINES:
+                anchors[line] = float(np.percentile(common, PLACED_OFFSET_PERCENTILE))
+    if not anchors or agreed < MIN_PLACED_SHARE * len(windows):
         return None
 
-    known = sorted(agreed)
+    known = sorted(anchors)
     offsets = []
     for i in range(len(windows)):
         before = max((k for k in known if k <= i), default=known[0])
         after = min((k for k in known if k >= i), default=known[-1])
         split = max(range(before, after), key=lambda k: windows[k + 1][0] - windows[k][0], default=before)
-        offsets.append(agreed[before if i <= split else after])
+        offsets.append(anchors[before if i <= split else after])
     starts = [max(0.0, start + offset) for (start, _), offset in zip(windows, offsets)]
     starts = np.maximum.accumulate(starts).tolist()
     if starts[-1] >= duration - END_MARGIN_SECONDS:

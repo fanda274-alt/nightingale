@@ -615,6 +615,13 @@ class PlacedLinesTest(unittest.TestCase):
         for (start, _), sung in zip(fitted, self.starts):
             self.assertAlmostEqual(start, sung, delta=0.05)
 
+    def test_two_lost_lines_off_by_the_same_do_not_move_the_ending(self):
+        placed = dict(enumerate(self.starts))
+        for line, off in zip(range(28, 36), (-3.6, -5.8, -7.5, -29.6, -32.5, -32.8, -35.9, -37.8)):
+            placed[line] += off
+        for (start, _), sung in zip(self.follow(placed), self.starts):
+            self.assertAlmostEqual(start, sung, delta=0.05)
+
     def test_lrc_of_another_song_is_refused(self):
         for seed in range(4, 12):
             with self.subTest(seed=seed):
