@@ -9,6 +9,8 @@ import re
 import statistics
 import unicodedata
 
+import numpy as np
+
 import cjk
 import resources
 from audio import ALIGNMENT_SAMPLE_RATE, VOICE_HOP_SECONDS, detect_vocal_region, silent_gaps, vocal_activity
@@ -142,6 +144,10 @@ def align_lyrics(
             pre_align_cleanup, line_windows, active,
         )
 
+    if unconfirmed and _nobody_sings(audio) and unconfirmed[-1][0] < duration_secs:
+        print("[nightingale:LOG] No voice in the vocals: keeping the LRC line timings", flush=True)
+        return _lyrics_result(language, _lines_on_lrc(clean_lines, unconfirmed, active), unconfirmed)
+
     qwen_first = use_qwen and enough_memory and line_windows is not None
     segments = align_windows_with_qwen() if qwen_first else None
 
@@ -226,6 +232,31 @@ def align_lyrics(
         print(f"[nightingale:LOG] Last segment: '{segments[-1]['text'][:100]}'", flush=True)
 
     return _lyrics_result(language, segments, line_windows)
+
+
+# The loudest half second of a vocal stem with a singer is far above this (RMS);
+# without one (an MR), only what the separation let through is left.
+NOBODY_SINGS_RMS = 0.01
+
+
+def _nobody_sings(audio) -> bool:
+    """Whether the vocal stem holds no voice at any time."""
+    half = ALIGNMENT_SAMPLE_RATE // 2
+    usable = len(audio) // half * half
+    if not usable:
+        return True
+    power = np.mean(np.square(np.asarray(audio[:usable], dtype=np.float64)).reshape(-1, half), axis=1)
+    return float(np.sqrt(power.max())) < NOBODY_SINGS_RMS
+
+
+def _lines_on_lrc(lines: list[str], windows: list[tuple[float, float]], active) -> list[dict]:
+    """Lines at their LRC times, words spread evenly: there is no voice to align to."""
+    nothing = np.zeros_like(active)
+    segments = []
+    for text, window in zip(lines, windows):
+        words = _fallback_line(text, window, nothing)
+        segments.append({"text": text, "start": words[0]["start"], "end": words[-1]["end"], "words": words})
+    return segments
 
 
 # The first lines can be sung too quietly, or too briefly, to count as singing in
@@ -896,7 +927,8 @@ def _resolve_line_overlaps(segments: list[dict]) -> None:
             if anchor > prev_end:
                 cw[:run] = _respread(cw[:run], prev_end, anchor)
         if cw[0]["start"] < prev_end:
-            _move_misplaced_lead(pw, cw, prev_end)
+            following = segments[i + 1].get("words") if i + 1 < len(segments) else None
+            _move_misplaced_lead(pw, cw, prev_end, following[0]["start"] if following else math.inf)
         limit = cw[0]["start"]
         _fit_tail_before(pw, limit)
         for w in reversed(pw):
@@ -940,7 +972,7 @@ def _fit_tail_before(pw: list[dict], limit: float) -> None:
         w["estimated"] = True
 
 
-def _move_misplaced_lead(pw: list[dict], cw: list[dict], prev_end: float) -> None:
+def _move_misplaced_lead(pw: list[dict], cw: list[dict], prev_end: float, until: float) -> None:
     """Move the next line's leading words after the previous line when they
     reach back over most of it.
 
@@ -950,7 +982,9 @@ def _move_misplaced_lead(pw: list[dict], cw: list[dict], prev_end: float) -> Non
     window also holds the previous line's singing, and which the aligner put
     there -- cutting would squash the whole previous line to nothing and move
     it earlier than it is sung. The next line's words that start inside the
-    previous line are then spread after it instead, as estimates.
+    previous line are then spread after it instead, as estimates, up to the
+    line after it (``until``): past that, in a fast song, each line would push
+    the next one further, to the end of the song.
     """
     first = pw[0]["start"]
     if cw[0]["start"] >= first + 0.5 * (prev_end - first):
@@ -967,6 +1001,7 @@ def _move_misplaced_lead(pw: list[dict], cw: list[dict], prev_end: float) -> Non
     else:
         units = sum(_units(w["word"]) for w in cw)
         end = max(cw[-1]["end"], prev_end + units * EST_SECONDS_PER_UNIT)
+        end = max(min(end, until), prev_end + units * MIN_GAP_SECONDS_PER_UNIT)
     _respread(cw[:m], prev_end, end)
     for w in cw[:m]:
         w["estimated"] = True

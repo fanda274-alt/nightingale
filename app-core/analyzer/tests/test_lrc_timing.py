@@ -570,6 +570,21 @@ class OverlapTest(unittest.TestCase):
         self.assertTrue(first.get("estimated"))
         self.assertEqual(segs[1]["start"], 12.0)
 
+    def test_a_moved_rap_line_does_not_push_the_rest_of_the_song(self):
+        # Eight syllables a second without a pause: one line heard on the line
+        # before it took 0.3 s a syllable after it, over the next lines, which
+        # each went after the one before the same way, 24 s late at the end.
+        line = [("하나둘셋", 0.0, 0.5), ("넷다섯여섯", 0.5, 1.2)]
+        starts = [10.0 + 1.2 * n for n in range(20)]
+        starts[3] = starts[2] - 0.1
+        segs = [self.seg(*((w, s + at, e + at) for w, s, e in line)) for at in starts]
+        align._resolve_line_overlaps(segs)
+        late = [seg["words"][0]["start"] - (10.0 + 1.2 * n) for n, seg in enumerate(segs)]
+        self.assertLess(max(late), 0.7, late)
+        self.assertLess(max(late[6:]), 0.1, late)
+        words = [w for seg in segs for w in seg["words"]]
+        self.assertTrue(all(w["start"] <= w["end"] <= after["start"] + 0.002 for w, after in zip(words, words[1:])))
+
     def test_next_line_entirely_inside_the_previous_moves_after_it(self):
         segs = [
             self.seg(("a", 10.0, 11.0), ("b", 11.0, 12.0)),
@@ -835,7 +850,7 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
     """
 
     def run_align(self, lrc_shift, fail_lines=(), lrc="windows", backend="whisperx", patches=None,
-                  held=False, lost=(), fail_windows=False, quiet=0, adlib=None):
+                  held=False, lost=(), fail_windows=False, quiet=0, adlib=None, level=1.0):
         import json
         import tempfile
 
@@ -848,6 +863,7 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
         audio[: int(sung[quiet][0] * SR)] *= 0.12  # the first ``quiet`` lines
         if adlib:
             audio += voice(duration, [adlib])[: len(audio)]
+        audio *= level
         truth = {}
         for text, (s, e) in zip(texts, sung):
             words = text.split()
@@ -926,6 +942,21 @@ class AlignLyricsEndToEndTest(unittest.TestCase):
         result, _, texts, calls = self.run_align(lrc_shift=0.0, lrc="other_song")
         self.assertEqual([len(c) for c in calls], [1])  # whole song, no windows
         self.assertEqual(result["timing"], "ai")
+
+    def test_a_song_without_a_singer_keeps_the_lrc_times(self):
+        # An instrumental (MR): the vocal stem holds nothing, or what the separation let through.
+        for left in ({"level": 0.0}, {"level": 0.002, "held": True}):
+            with self.subTest(left=left):
+                result, truth, texts, calls = self.run_align(lrc_shift=0.0, **left)
+                self.assertEqual(calls, [])
+                self.assertEqual(result["timing"], "lrc_sync")
+                self.assertEqual([s["text"] for s in result["segments"]], texts)
+                for seg in result["segments"]:
+                    self.assertAlmostEqual(seg["words"][0]["start"], truth[seg["text"]][0][1], delta=1.0)
+
+    def test_a_quiet_singer_is_still_listened_to(self):
+        _, _, _, calls = self.run_align(lrc_shift=0.0, held=True, level=0.1)
+        self.assertGreater(len(calls), 0)
 
     def test_lrc_the_vocals_cannot_confirm_is_used_when_the_placed_lines_do(self):
         for lost in ((), (11, 12, 13)):
