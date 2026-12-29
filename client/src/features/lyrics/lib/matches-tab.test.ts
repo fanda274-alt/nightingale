@@ -21,7 +21,7 @@ void test('the online lyrics tab shows while searching and when there are matche
   assert.equal(matchesTab([], false, true, false).showMatchesTab, true);
   assert.equal(matchesTab([candidate], false, false, false).showMatchesTab, true);
   assert.equal(matchesTab([], false, false, false).showMatchesTab, false);
-  // An analyzed song already uses its one match.
+  // A song analyzed with lyrics already uses its one match.
   assert.equal(matchesTab([candidate], true, false, false).showMatchesTab, false);
 });
 

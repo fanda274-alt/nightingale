@@ -76,21 +76,39 @@ export function detectLrcLevel(text: string): LrcLevel {
   return 'none';
 }
 
-/** Strip all LRC/Enhanced LRC timestamp and metadata tags to plain lyric lines. */
+const ALL_LINE_TS = /\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g;
+
+/**
+ * Plain lyric lines of an LRC, in the order they are sung: a line with several
+ * timestamps (a chorus written once) appears at each of them.
+ */
 export function stripLrcToPlainLines(text: string): string[] {
-  return text
-    .split('\n')
-    .map((line) =>
-      line
-        // Metadata tags like [ar:...] / [ti:...] / [offset:...].
-        .replace(/\[[a-z]+:[^\]]*\]/gi, '')
-        // Line timestamps `[mm:ss.xx]` (possibly repeated).
-        .replace(/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/g, '')
-        // Word timestamps `<mm:ss.xx>`.
-        .replace(/<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g, '')
-        .trim(),
-    )
-    .filter((line) => line.length > 0);
+  const sung: { at: number; line: string }[] = [];
+  let last = 0;
+  for (const raw of text.split('\n')) {
+    const stamps = [...raw.matchAll(ALL_LINE_TS)].map(
+      ([, minutes, seconds]) => Number(minutes) * 60 + Number(seconds.replace(':', '.')),
+    );
+    const line = raw
+      // Metadata tags like [ar:...] / [ti:...] / [offset:...].
+      .replace(/\[[a-z]+:[^\]]*\]/gi, '')
+      .replace(ALL_LINE_TS, '')
+      // Word timestamps `<mm:ss.xx>`.
+      .replace(/<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g, '')
+      .trim();
+    if (line.length > 0) {
+      // A line without a timestamp stays after the one above it.
+      sung.push(...(stamps.length > 0 ? stamps : [last]).map((at) => ({ at, line })));
+    }
+    last = stamps.at(-1) ?? last;
+  }
+  return sung.toSorted((a, b) => a.at - b.at).map(({ line }) => line);
+}
+
+/** How many lyric lines `text` holds: tags and stamped rows without words are none. */
+export function lyricLineCount(text: string): number {
+  return (detectLrcLevel(text) === 'none' ? normalizeLines(text) : stripLrcToPlainLines(text))
+    .length;
 }
 
 export function linesFromTranscript(transcript: Transcript): string {

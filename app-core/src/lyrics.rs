@@ -580,6 +580,92 @@ fn ask_other_source(
     findings
 }
 
+/// A timed line, its letters alone, with its start in seconds.
+type TimedLetters = (f64, Vec<char>);
+
+/// The timed lines of a result, `None` when it has no usable ones.
+fn timed_letters(candidate: &LrclibCandidate) -> Option<Vec<TimedLetters>> {
+    let synced = candidate.synced_lyrics.as_deref()?;
+    let lines: Vec<TimedLetters> = lrc::parse_lrc(synced)
+        .ok()
+        .filter(|_| stamps_in_order(synced))?
+        .segments
+        .iter()
+        .map(|s| (s.start, s.text.chars().filter(|c| c.is_alphanumeric()).collect()))
+        .filter(|(_, letters): &TimedLetters| !letters.is_empty())
+        .collect();
+    (!lines.is_empty()).then_some(lines)
+}
+
+/// Copies of one song's lyrics stamp a line this close to each other (s).
+const COPY_STAMP_SECS: f64 = 3.0;
+/// Letters of the picked lyrics that a fuller copy must have at the same times.
+const COPY_SHARE: f64 = 0.9;
+/// Letters a fuller copy may have up to where the picked lyrics end, against
+/// theirs: more is a translation or romanization between the lines.
+const COPY_MOST_LETTERS: f64 = 1.2;
+/// A fuller copy goes on at least this long after the picked lyrics end (s).
+const COPY_LONGER_SECS: f64 = 20.0;
+
+/// The place in `matches` of a copy of the picked lyrics that goes on where
+/// they stop, else `pick`. Some LRCLIB entries end halfway: the song then has
+/// no lyrics after its first chorus, while the entry next to it, listed under
+/// a longer title or uploaded later, has the same lines and the rest.
+fn fuller_copy(matches: &[LrclibCandidate], pick: usize, song_secs: f64) -> usize {
+    let Some(picked) = matches.get(pick).and_then(timed_letters) else {
+        return pick;
+    };
+    let picked_letters: usize = picked.iter().map(|(_, l)| l.len()).sum();
+    let picked_end = picked.last().map_or(0.0, |(start, _)| *start);
+    let goes_on = |candidate: &LrclibCandidate| {
+        let Some(lines) = timed_letters(candidate) else {
+            return false;
+        };
+        let end = lines.last().map_or(0.0, |(start, _)| *start);
+        if end < picked_end + COPY_LONGER_SECS
+            || end >= song_secs
+            || !lyrics_search::windows_fit(candidate.duration_secs, song_secs)
+        {
+            return false;
+        }
+        // Every letter with the time it is sung at, evenly over its line.
+        let mut letters: Vec<(f64, char)> = Vec::new();
+        for (i, (start, line)) in lines.iter().enumerate() {
+            let next = lines.get(i + 1).map_or(start + LINE_SECS, |(next, _)| *next);
+            let each = (next - start).min(LINE_SECS) / line.len() as f64;
+            letters.extend(line.iter().enumerate().map(|(k, c)| (start + each * k as f64, *c)));
+        }
+        let before = letters
+            .iter()
+            .filter(|(time, _)| *time <= picked_end + LINE_SECS)
+            .count();
+        if before as f64 > picked_letters as f64 * COPY_MOST_LETTERS {
+            return false;
+        }
+        let same: usize = picked
+            .iter()
+            .filter(|(start, line)| {
+                letters.windows(line.len()).any(|at| {
+                    (at[0].0 - start).abs() <= COPY_STAMP_SECS
+                        && at.iter().map(|(_, c)| c).eq(line.iter())
+                })
+            })
+            .map(|(_, line)| line.len())
+            .sum();
+        same as f64 >= picked_letters as f64 * COPY_SHARE
+    };
+    match matches.iter().position(goes_on) {
+        Some(fuller) => {
+            info!("[lyrics] The best match ends at {picked_end:.0}s; taking a copy that goes on");
+            fuller
+        }
+        None => pick,
+    }
+}
+
+/// About how long a line is sung, where the next one starts much later (s).
+const LINE_SECS: f64 = 6.0;
+
 /// [`lrclib_results`] with `search` sending one LRCLIB search
 /// ([`lrclib_search_once`]), `other` the second lyrics site and
 /// `retry_pause` before the one repeat of a failed LRCLIB search.
@@ -673,6 +759,9 @@ fn lyrics_results_with(
     scored.sort_by_key(|(score, _, _)| *score);
     results.auto_pick = scored.iter().position(|(_, sure, _)| *sure);
     results.matches = scored.into_iter().map(|(_, _, c)| c).collect();
+    results.auto_pick = results
+        .auto_pick
+        .map(|pick| fuller_copy(&results.matches, pick, song.duration_secs));
     results.others = others;
     results
         .others
@@ -2063,3 +2152,55 @@ mod other_source_tests {
 #[cfg(test)]
 #[path = "lyrics_lookup_tests.rs"]
 mod lookup_tests;
+
+#[cfg(test)]
+mod fuller_copy_tests {
+    use super::{LrclibCandidate, fuller_copy, with_lines};
+
+    fn entry(title: &str, stamps: &[(u32, &str)]) -> LrclibCandidate {
+        let synced: Vec<String> = stamps
+            .iter()
+            .map(|(secs, line)| format!("[{:02}:{:02}.00]{line}", secs / 60, secs % 60))
+            .collect();
+        let candidate = serde_json::from_value(serde_json::json!({
+            "trackName": title, "artistName": "가수", "duration": 200,
+            "syncedLyrics": synced.join("\n"), "plainLyrics": "",
+        }))
+        .expect("entry");
+        with_lines(candidate).expect("lyrics")
+    }
+
+    const VERSE: [(u32, &str); 4] = [
+        (20, "하나 둘 셋"),
+        (23, "넷 다섯 여섯"),
+        (32, "일곱 여덟"),
+        (38, "아홉 그리고 열"),
+    ];
+
+    #[test]
+    fn lyrics_that_stop_halfway_give_way_to_the_copy_that_goes_on() {
+        let half = entry("숫자", &VERSE);
+        // The same lines run together, a little earlier, and the rest.
+        let whole = entry(
+            "가수 - 숫자",
+            &[(19, "하나 둘 셋 넷 다섯 여섯"), (31, "일곱 여덟"), (37, "아홉 그리고 열"), (120, "다시 하나 둘"), (126, "끝")],
+        );
+        assert_eq!(fuller_copy(&[half.clone(), whole.clone()], 0, 201.0), 1);
+        assert_eq!(fuller_copy(&[whole, half], 0, 201.0), 0);
+    }
+
+    #[test]
+    fn a_translated_an_other_or_a_shifted_text_is_not_a_copy() {
+        let half = entry("숫자", &VERSE);
+        let mut translated: Vec<(u32, &str)> = Vec::new();
+        for (secs, line) in VERSE {
+            translated.extend([(secs, line), (secs + 2, "one two three four five")]);
+        }
+        translated.push((120, "the end"));
+        let other = [(20, "전혀 다른 노래"), (30, "다른 가사"), (120, "끝")];
+        let shifted: Vec<(u32, &str)> = VERSE.iter().map(|(s, l)| (s + 12, *l)).chain([(120, "끝")]).collect();
+        for longer in [&translated[..], &other[..], &shifted[..]] {
+            assert_eq!(fuller_copy(&[half.clone(), entry("숫자", longer)], 0, 201.0), 0);
+        }
+    }
+}

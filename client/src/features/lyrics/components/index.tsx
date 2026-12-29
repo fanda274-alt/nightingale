@@ -15,6 +15,7 @@ import { useLrclibCandidates } from '@/features/lyrics/queries/use-lyrics';
 import {
   detectLrcLevel,
   isEditLyricsDialogMode,
+  lyricLineCount,
   stripLrcToPlainLines,
 } from '@/features/lyrics/utils/edit-lyrics';
 import { useDialog } from '@/features/menu/hooks/use-dialog';
@@ -51,6 +52,7 @@ const editSongState = (song: Song | null) => ({
   fileHash: song?.file_hash ?? null,
   isAnalyzed: song?.is_analyzed ?? false,
   noStems: song?.no_stems ?? false,
+  usesLyrics: song?.is_analyzed === true && song.transcript_source === 'Lyrics',
 });
 
 type NavigationStateInput = {
@@ -318,7 +320,7 @@ export const EditLyricsDialog = () => {
   const { mode, close } = useDialog();
   const song = editedSong(mode);
   const open = song !== null;
-  const { fileHash, isAnalyzed, noStems } = editSongState(song);
+  const { fileHash, isAnalyzed, noStems, usesLyrics } = editSongState(song);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -329,7 +331,7 @@ export const EditLyricsDialog = () => {
   const matchesLoading = candidatesQuery.isLoading;
   const { count: candidateCount, showMatchesTab } = matchesTab(
     candidates,
-    isAnalyzed,
+    usesLyrics,
     matchesLoading,
     candidatesQuery.isError,
   );
@@ -585,7 +587,7 @@ export const EditLyricsDialog = () => {
         onChange={editor.setText}
         disabled={editor.loadingInitial || saving}
         loadingInitial={editor.loadingInitial}
-        lineCount={editor.normalized.length}
+        lineCount={lyricLineCount(editor.text)}
         isDirty={editor.isDirty}
         focused={editorFocused}
         hasLrc={hasLrc}
