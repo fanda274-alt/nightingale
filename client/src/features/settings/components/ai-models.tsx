@@ -92,7 +92,11 @@ export function AiModelsTab({ ai, getFocusClassName }: AiModelsTabProps) {
         return (
           <Field key={model.role}>
             <Label>{t(ROLE_LABELS[model.role])}</Label>
-            <Hint>{t('settings.ai.inUse', { name: model.name, released: model.released })}</Hint>
+            <Hint>
+              {model.used
+                ? t('settings.ai.inUse', { name: model.name, released: model.released })
+                : `${model.name} (${model.released})`}
+            </Hint>
             {model.progress ? (
               <DownloadProgress {...model.progress} />
             ) : (

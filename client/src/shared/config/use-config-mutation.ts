@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { saveConfig } from '@/bridge/config';
 import { t } from '@/i18n';
 import { useConfig } from '@/shared/config/use-config';
-import { CONFIG } from '@/shared/query-keys';
+import { AI_MODELS, CONFIG } from '@/shared/query-keys';
 import type { AppConfig } from '@/types/AppConfig';
 
 export const useConfigMutation = (enabled = true) => {
@@ -19,6 +19,8 @@ export const useConfigMutation = (enabled = true) => {
     onSuccess: (savedConfig) => {
       queryClient.setQueryData(CONFIG, savedConfig);
       void queryClient.invalidateQueries({ queryKey: CONFIG });
+      // Which AI models count as used follows from the analysis settings.
+      void queryClient.invalidateQueries({ queryKey: AI_MODELS });
     },
     onError: (error: Error) => {
       toast.error(

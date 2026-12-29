@@ -103,7 +103,9 @@ export function PlaybackTransportProvider({
       }
       if (typeof event.error === 'string' && event.error !== '') {
         setStemsError(
-          t('playback.playbackTransportContext.stemConversionFailed', { value1: event.error }),
+          event.error.includes('No stems found')
+            ? t('playback.playbackTransportContext.stemsMissing')
+            : t('playback.playbackTransportContext.stemConversionFailed', { value1: event.error }),
         );
       } else {
         setStemsReady(true);

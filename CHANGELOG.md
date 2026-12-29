@@ -143,6 +143,15 @@ below.
 - A download cut off by a power cut carries on from the last good part; it could fail every time afterwards, or start over once it was complete.
 - “Stop” ends an AI update at once when the connection has gone silent, a full drive is reported as one instead of as an internet problem, and pressing “Update” twice no longer shows an error.
 - The AI tab no longer marks a Qwen update as useful on a PC with too little memory to use Qwen.
+- In fast songs, one misplaced line no longer pushes all lines after it later until the next pause.
+- A song without a singer (instrumental) keeps the times of its synced lyrics; they raced through in the first seconds.
+- The lyrics search takes the entry that goes on to the end of the song when the best match stops halfway and has the same lines.
+- “Run alignment” on synced lyrics keeps repeated choruses that are written once with several timestamps.
+- The AI tab follows a changed or restored analysis setting at once, and shows the built-in models again after the model cache was cleared.
+- Clearing the model cache ends a running AI update; it went on for nothing and then blamed the internet connection.
+- The lyrics editor counts lyric lines only, as the online lyrics tab does; tags and empty timestamped rows were counted too.
+- A song whose words were written down from the singing shows the online lyrics tab when there is a single match.
+- A song whose separated music and voice files are gone says what to do; unknown genres and the background video names follow the interface language.
 
 ## [1.4.1] - 2026-11-09
 

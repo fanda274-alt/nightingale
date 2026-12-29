@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 
 import { clearAll, clearModels, clearVideos } from '@/bridge/cache';
 import { t } from '@/i18n';
-import { CACHE_STATS } from '@/shared/query-keys';
+import { AI_MODELS, CACHE_STATS } from '@/shared/query-keys';
 
 export const useClearCache = () => {
   const queryClient = useQueryClient();
@@ -14,6 +14,7 @@ export const useClearCache = () => {
         await handler();
 
         void queryClient.invalidateQueries({ queryKey: CACHE_STATS });
+        void queryClient.invalidateQueries({ queryKey: AI_MODELS });
 
         toast.info(t('library.useClearCache.cacheWasSuccessfullyCleared'));
       } catch (error: unknown) {

@@ -11,7 +11,7 @@ use std::{
         Arc, LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -626,6 +626,15 @@ fn run_update(store: &Store, offer: &OfferedModel, stop: &AtomicBool) -> Option<
 pub fn stop_ai_model_update() {
     if let Some(update) = lock(&UPDATE).as_ref() {
         update.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Stops a running update and waits for it to let go of its files.
+pub(crate) fn end_ai_model_update() {
+    stop_ai_model_update();
+    let until = Instant::now() + Duration::from_secs(5);
+    while lock(&UPDATE).is_some() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

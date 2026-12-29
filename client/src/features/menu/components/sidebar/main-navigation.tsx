@@ -84,6 +84,7 @@ const MENU_ITEM_LABEL_KEYS: Partial<Record<string, TranslationKey>> = {
   videos: 'menu.sidebar.stats.videos',
   unknown_artist: 'profiles.leaderboards.unknownArtist',
   unknown_album: 'library.songDetails.unknownAlbum',
+  unknown_genre: 'menu.sidebar.mainNavigation.unknownGenre',
 };
 
 // Artists, albums, folders, and playlists carry their own data label from the backend.

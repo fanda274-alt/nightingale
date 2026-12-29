@@ -566,6 +566,7 @@ pub fn clear_models() {
     let dir = models_dir();
 
     if dir.is_dir() && !refuse_to_clear(&dir) {
+        crate::ai_models::end_ai_model_update();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
