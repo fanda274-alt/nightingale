@@ -4,7 +4,6 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -19,6 +18,7 @@ import {
   type PitchScoringSource,
 } from '@/features/playback/hooks/use-pitch-scoring';
 import { usePlaybackConfigPersist } from '@/features/playback/hooks/use-playback-config-persist';
+import { micNoticeKey, MicNotices } from '@/features/playback/lib/mic-notices';
 import { pitchPlayers, samePitchPlayers } from '@/features/playback/lib/pitch-players';
 import { DEFAULT_MIC_LATENCY_COMPENSATION_SEC } from '@/features/playback/lib/pitch/constants';
 import type { ScoreBreakdown } from '@/features/playback/lib/pitch/rhythm';
@@ -285,10 +285,20 @@ function useStable<T>(value: T, same: (previous: T, next: T) => boolean): T {
   return value;
 }
 
-function errorPrefix(multiplayer: boolean, index: number): string {
-  return multiplayer
-    ? t('playback.players.playerNumber', { number: index + 1 })
-    : t('settings.microphone.label');
+function showMicError(error: string, multiplayer: boolean, index: number): void {
+  const key = micNoticeKey(error);
+  if (key !== null && !multiplayer) {
+    toast.info(t(key));
+    return;
+  }
+  toast.error(
+    t('playback.playbackMicContext.message', {
+      value1: multiplayer
+        ? t('playback.players.playerNumber', { number: index + 1 })
+        : t('settings.microphone.label'),
+      value2: key === null ? error : t(key),
+    }),
+  );
 }
 
 type MicStateInput = {
@@ -398,29 +408,21 @@ export function PlaybackMicProvider({
     { captureId: slotFour.id, enabled: slotFour.micReady },
   ]);
 
-  const shownErrors = useRef(new Set<string>());
+  const [notices] = useState(() => new MicNotices());
   useEffect(() => {
     for (const [index, player] of namedPlayers.entries()) {
-      if (player.error === null) {
-        shownErrors.current.delete(player.id);
-        continue;
-      }
-      if (!shownErrors.current.has(player.id)) {
-        shownErrors.current.add(player.id);
-        toast.error(
-          t('playback.playbackMicContext.message', {
-            value1: errorPrefix(multiplayer, index),
-            value2: player.error,
-          }),
-        );
+      const error = notices.next(player);
+      if (error !== null) {
+        showMicError(error, multiplayer, index);
       }
     }
-  }, [multiplayer, namedPlayers]);
+  }, [multiplayer, namedPlayers, notices]);
 
   const handleToggleMic = useCallback(() => {
     if (multiplayer) {
       return;
     }
+    notices.forget();
     setMicUserEnabled((previous) => {
       const next = !previous;
       if (!next && micMonitorUserEnabled) {
@@ -431,7 +433,7 @@ export function PlaybackMicProvider({
       }
       return next;
     });
-  }, [micMonitorUserEnabled, multiplayer, persistConfig]);
+  }, [micMonitorUserEnabled, multiplayer, notices, persistConfig]);
 
   const selectMic = useCallback(
     (deviceId: string) => {
