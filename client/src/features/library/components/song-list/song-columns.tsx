@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { type TranslationKey } from '@/i18n';
 import { Stars } from '@/shared/components/shared/stars';
 import { formatSeconds } from '@/shared/utils/format-duration';
+import { tagName } from '@/shared/utils/tag-name';
 import type { QueuedStatus } from '@/types/QueuedStatus';
 import type { Song } from '@/types/Song';
 import type { SongSortColumn } from '@/types/SongSortColumn';
@@ -69,7 +70,7 @@ export const SONG_COLUMNS: SongColumn[] = [
     sortColumn: 'artist',
     thClassName: 'song-table-band px-2 py-2 font-medium',
     tdClassName: 'song-table-band px-2 py-2 text-muted-foreground',
-    cell: (song) => <span className="block truncate">{song.artist || '—'}</span>,
+    cell: (song) => <span className="block truncate">{tagName(song.artist) || '—'}</span>,
   },
   {
     id: 'album',
@@ -77,7 +78,7 @@ export const SONG_COLUMNS: SongColumn[] = [
     sortColumn: 'album',
     thClassName: 'song-table-album px-2 py-2 font-medium',
     tdClassName: 'song-table-album px-2 py-2 text-muted-foreground',
-    cell: (song) => <span className="block truncate">{song.album || '—'}</span>,
+    cell: (song) => <span className="block truncate">{tagName(song.album) || '—'}</span>,
   },
   {
     id: 'source',

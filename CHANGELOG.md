@@ -137,6 +137,9 @@ below.
 - “Change language” starts from the song’s own language instead of the one picked for the song before.
 - A song you start yourself while the next queued one is still being prepared is no longer cut off by it; the queued song stays in the queue.
 - A microphone unplugged during a song no longer keeps scoring its last note, and works again once it is plugged back in.
+- The phone remote's QR code shows again in the installed app, where its picture was blocked.
+- Searching the library finds titles with an apostrophe however it is typed, such as "It's Me" for "It’s Me".
+- Songs without an artist or album tag no longer show an English "Unknown Artist" or "Unknown Album" in other languages.
 
 ## [1.4.1] - 2026-11-09
 

@@ -4,6 +4,7 @@ import { t } from '@/i18n';
 import { Stars } from '@/shared/components/shared/stars';
 import { Button } from '@/shared/components/ui/button';
 import { formatSeconds } from '@/shared/utils/format-duration';
+import { tagName } from '@/shared/utils/tag-name';
 import type { QueuedStatus } from '@/types/QueuedStatus';
 import type { Song } from '@/types/Song';
 
@@ -50,10 +51,10 @@ export const SongDetailsHeader = ({
           {song.title}
         </h2>
         <p className="mt-1 truncate text-xs text-muted-foreground">
-          {song.artist || t('library.songDetails.unknownBand')}
+          {tagName(song.artist) || t('library.songDetails.unknownBand')}
         </p>
         <p className="mt-0.5 truncate text-xs text-muted-foreground">
-          {song.album || t('library.songDetails.unknownAlbum')}
+          {tagName(song.album) || t('library.songDetails.unknownAlbum')}
         </p>
         {bestScore === undefined ? null : <Stars score={bestScore} size="sm" className="mt-1" />}
       </div>

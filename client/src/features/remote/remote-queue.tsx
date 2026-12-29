@@ -36,6 +36,7 @@ import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
 import { Separator } from '@/shared/components/ui/separator';
 import { PLAYBACK_STATUS, SONGS } from '@/shared/query-keys';
+import { tagName } from '@/shared/utils/tag-name';
 import type { LibraryMenuFilters } from '@/types/LibraryMenuFilters';
 import type { LoadSongsParams } from '@/types/LoadSongsParams';
 
@@ -298,7 +299,9 @@ function RemoteSearch() {
                     <AlbumArt song={song} className="size-9 rounded-sm" displaySize={36} />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm">{song.title}</p>
-                      <p className="truncate text-xs text-muted-foreground">{song.artist}</p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {tagName(song.artist)}
+                      </p>
                     </div>
                   </button>
                 </li>

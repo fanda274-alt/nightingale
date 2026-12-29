@@ -5,6 +5,7 @@ import { Stars } from '@/shared/components/shared/stars';
 import { Checkbox } from '@/shared/components/ui/checkbox';
 import { cn } from '@/shared/utils/cn';
 import { formatSeconds } from '@/shared/utils/format-duration';
+import { tagName } from '@/shared/utils/tag-name';
 
 import { AlbumArt } from '../../song/album-art';
 import { LanguageBadge, NgeBadge } from '../../song/language-badge';
@@ -78,10 +79,10 @@ export const SongGridCard = memo(
             </div>
           </div>
           <p className="mt-1 truncate text-xs font-medium text-foreground/90">
-            {song.artist || '—'}
+            {tagName(song.artist) || '—'}
           </p>
           <p className="truncate text-[0.68rem] italic text-muted-foreground">
-            {song.album || '—'}
+            {tagName(song.album) || '—'}
           </p>
           <SourceLabel song={song} className="mt-1.5 text-[0.65rem] text-muted-foreground" />
           {bestScore === undefined ? null : <Stars score={bestScore} size="sm" className="mt-1" />}

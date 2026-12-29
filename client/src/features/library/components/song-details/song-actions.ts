@@ -16,6 +16,7 @@ import {
 
 import type { AnalysisReset } from '@/features/menu/hooks/use-dialog';
 import { t } from '@/i18n';
+import { tagName } from '@/shared/utils/tag-name';
 import type { Song } from '@/types/Song';
 
 import type { SongStatusInfo } from '../song/song-status';
@@ -95,9 +96,6 @@ function realignWithTjItems({
   ];
 }
 
-/** What an untagged file or a server without an artist is stored with. */
-const NO_ARTIST: ReadonlySet<string> = new Set(['', 'Unknown Artist']);
-
 function nameItems({
   song,
   supportsAnalysisActions,
@@ -123,7 +121,7 @@ function nameItems({
     });
   }
 
-  if (!NO_ARTIST.has(song.artist)) {
+  if (tagName(song.artist) !== '') {
     items.push({
       icon: ArrowLeftRightIcon,
       title: 'library.songDetails.songActions.swapNames',

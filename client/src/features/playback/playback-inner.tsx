@@ -49,6 +49,7 @@ import {
 import { usePlaybackStartupState } from '@/features/playback/providers/playback-startup-context';
 import { lineJumpTarget } from '@/features/playback/utils/lyrics-gap';
 import { t } from '@/i18n';
+import { tagName } from '@/shared/utils/tag-name';
 import type { AppConfig } from '@/types/AppConfig';
 import type { Song } from '@/types/Song';
 
@@ -234,7 +235,7 @@ function PlaybackLayout({
       <Background />
       <PlaybackHud
         title={song.title}
-        artist={song.artist}
+        artist={tagName(song.artist)}
         config={config}
         position={hudPosition}
         windowControls={sessionWindowControls}

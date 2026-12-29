@@ -21,6 +21,7 @@ import { AlbumArt } from '@/features/library/components/song/album-art';
 import { t } from '@/i18n';
 import { Button } from '@/shared/components/ui/button';
 import { cn } from '@/shared/utils/cn';
+import { tagName } from '@/shared/utils/tag-name';
 
 type QueueListProps = {
   entries: PlaybackQueueEntry[];
@@ -215,7 +216,9 @@ function QueueItem({
             </span>
           ) : null}
         </div>
-        <p className="truncate text-xs text-muted-foreground">{entry.song.artist || '—'}</p>
+        <p className="truncate text-xs text-muted-foreground">
+          {tagName(entry.song.artist) || '—'}
+        </p>
       </div>
       <Button
         variant="ghost"

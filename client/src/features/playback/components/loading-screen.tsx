@@ -2,6 +2,7 @@ import { memo } from 'react';
 
 import { AlbumArt } from '@/features/library/components/song/album-art';
 import { Spinner } from '@/shared/components/ui/spinner';
+import { tagName } from '@/shared/utils/tag-name';
 import type { Song } from '@/types/Song';
 
 type LoadingScreenProps = {
@@ -50,7 +51,7 @@ export const LoadingScreen = memo(function LoadingScreen({ song }: LoadingScreen
           <h1 className="text-xl font-semibold text-balance text-white sm:text-2xl">
             {song.title}
           </h1>
-          <p className="text-base text-white/70 sm:text-lg">{song.artist}</p>
+          <p className="text-base text-white/70 sm:text-lg">{tagName(song.artist)}</p>
         </div>
         <Spinner className="size-6 text-white/70" />
       </div>

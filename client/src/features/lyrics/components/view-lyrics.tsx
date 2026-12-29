@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/shared/components/ui/dialog';
+import { tagName } from '@/shared/utils/tag-name';
 import type { Song } from '@/types/Song';
 import type { Transcript } from '@/types/Transcript';
 
@@ -93,7 +94,7 @@ export const ViewLyricsDialog = () => {
         <DialogHeader>
           <DialogTitle>{t('lyrics.viewLyrics.lyrics')}</DialogTitle>
           <DialogDescription>
-            {song !== null ? `${song.title} — ${song.artist}` : ''}
+            {song !== null ? [song.title, tagName(song.artist)].filter(Boolean).join(' — ') : ''}
           </DialogDescription>
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-y-auto rounded-md border bg-muted/30 p-4">

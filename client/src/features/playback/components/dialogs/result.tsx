@@ -34,6 +34,7 @@ import {
 import { useLatestRef } from '@/shared/hooks/use-latest-ref';
 import { defaultPlayerColor, playerColorOption } from '@/shared/player-colors';
 import { cn } from '@/shared/utils/cn';
+import { tagName } from '@/shared/utils/tag-name';
 import type { ScoreRecord } from '@/types/ScoreRecord';
 import type { Song } from '@/types/Song';
 
@@ -495,7 +496,7 @@ export const ResultDialog = ({
         <div className="flex flex-col gap-4 p-7">
           <DialogHeader className="gap-1 text-center sm:text-center">
             <DialogTitle className="text-xl font-semibold">{song.title}</DialogTitle>
-            <DialogDescription className="text-sm">{song.artist}</DialogDescription>
+            <DialogDescription className="text-sm">{tagName(song.artist)}</DialogDescription>
           </DialogHeader>
 
           {!scored && (

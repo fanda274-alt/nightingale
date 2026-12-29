@@ -11,11 +11,17 @@ diesel::postfix_operator!(CastInteger, " AS INTEGER)", BigInt, backend: diesel::
 /// (Hangul syllables become jamo, so a syllable the IME is still composing,
 /// such as "좋은ㄴ" on the way to "좋은날", already matches), accents dropped,
 /// lower-cased and without whitespace, so "좋은 날" and "좋은날" find each
-/// other whichever way the tag or the query is spaced.
+/// other whichever way the tag or the query is spaced. Apostrophes are left
+/// out too: keyboards type "It's" where many titles say "It’s".
 pub(super) fn normalize_search(input: &str) -> String {
+    const APOSTROPHES: [char; 4] = ['\'', '\u{2018}', '\u{2019}', '`'];
     input
         .nfkd()
-        .filter(|character| !is_combining_mark(*character) && !character.is_whitespace())
+        .filter(|character| {
+            !is_combining_mark(*character)
+                && !character.is_whitespace()
+                && !APOSTROPHES.contains(character)
+        })
         .flat_map(char::to_lowercase)
         .collect()
 }
@@ -88,6 +94,13 @@ mod tests {
         assert!(found("좋은날", "좋은 날"));
         assert!(found("너의 의미", "너의의미"));
         assert!(found("Love Poem", "lovepoem"));
+    }
+
+    #[test]
+    fn apostrophes_match_however_they_are_typed() {
+        assert!(found("It\u{2019}s Me", "It's Me"));
+        assert!(found("It's Me", "It\u{2019}s Me"));
+        assert!(found("It\u{2019}s Me", "Its me"));
     }
 
     #[test]

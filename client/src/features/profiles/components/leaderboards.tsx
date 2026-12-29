@@ -26,6 +26,7 @@ import {
   TableRow,
 } from '@/shared/components/ui/table';
 import { cn } from '@/shared/utils/cn';
+import { tagName } from '@/shared/utils/tag-name';
 import type { ScoreRecord } from '@/types/ScoreRecord';
 import type { Song } from '@/types/Song';
 
@@ -97,7 +98,7 @@ function LeaderboardSongName({ song, loading, songHash }: LeaderboardSongNamePro
       <div className="min-w-0">
         <div className="truncate font-medium">{song.title || songHash}</div>
         <div className="truncate text-muted-foreground">
-          {song.artist || t('profiles.leaderboards.unknownArtist')}
+          {tagName(song.artist) || t('profiles.leaderboards.unknownArtist')}
         </div>
       </div>
     );
@@ -243,7 +244,7 @@ const displayedLeaderboard = (mode: LeaderboardMode) => ({
 const leaderboardSongCopy = (song: Song | undefined) => ({
   title: song?.title,
   artist:
-    song === undefined || song.artist === ''
+    song === undefined || tagName(song.artist) === ''
       ? t('profiles.leaderboards.unknownArtist')
       : song.artist,
 });
