@@ -326,7 +326,7 @@
   "menu.clearCache.fallbackTitle": "캐시를 지울까요?",
   "menu.clearCache.thisWillPermanentlyDeleteAllDescription": "저장된 배경 영상을 모두 지워요. 필요할 때 다시 받아요.",
   "menu.clearCache.thisWillPermanentlyDeleteEveryDescription": "곡, 영상, 모델 등 저장된 파일을 모두 지워요. 되돌릴 수 없어요.",
-  "menu.clearCache.thisWillPermanentlyDeleteTheDescription": "저장된 분석 모델을 지워요. 다음에 분석할 때 다시 받아요.",
+  "menu.clearCache.thisWillPermanentlyDeleteTheDescription": "저장된 분석 모델을 지워요. 다음에 분석할 때 다시 받아요. AI 탭에서 업데이트한 AI는 기본 AI로 돌아가요.",
   "menu.exit.areYouSureYouWantToQuit": "정말 종료할까요?",
   "menu.exit.exit": "종료",
   "menu.info.attributions": "크레디트",

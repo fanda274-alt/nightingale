@@ -326,7 +326,7 @@
   "menu.clearCache.fallbackTitle": "Clear cache?",
   "menu.clearCache.thisWillPermanentlyDeleteAllDescription": "This will permanently delete all cached background videos. They will be re-downloaded the next time they're needed.",
   "menu.clearCache.thisWillPermanentlyDeleteEveryDescription": "This will permanently delete every cached file (songs, videos, models, and anything else). This action cannot be undone.",
-  "menu.clearCache.thisWillPermanentlyDeleteTheDescription": "This will permanently delete the cached analysis models. They will be re-downloaded the next time analysis runs.",
+  "menu.clearCache.thisWillPermanentlyDeleteTheDescription": "This will permanently delete the cached analysis models. They will be re-downloaded the next time analysis runs. AI models updated in the AI tab go back to the built-in ones.",
   "menu.exit.areYouSureYouWantToQuit": "Are you sure you want to quit?",
   "menu.exit.exit": "Exit",
   "menu.info.attributions": "Attributions",

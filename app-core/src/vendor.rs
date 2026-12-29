@@ -548,22 +548,86 @@ fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
     Some((start, total))
 }
 
+/// Cuts off the zeros a power cut leaves at the end of a file that was being
+/// written: carried on behind them, the whole file had to be downloaded again.
+fn drop_zeros_at_the_end(part: &Path) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(part)?;
+    let len = file.metadata()?.len();
+    let mut end = len;
+    let mut block = vec![0u8; 1024 * 1024];
+    while end > 0 {
+        let start = end.saturating_sub(block.len() as u64);
+        let size = usize::try_from(end - start).unwrap_or(block.len());
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut block[..size])?;
+        if let Some(last) = block[..size].iter().rposition(|byte| *byte != 0) {
+            end = start + last as u64 + 1;
+            break;
+        }
+        end = start;
+    }
+    if end < len {
+        file.set_len(end)?;
+        file.sync_all()?;
+    }
+    Ok(())
+}
+
 fn header_str<'a>(resp: &'a ureq::http::Response<ureq::Body>, name: &str) -> Option<&'a str> {
     resp.headers().get(name).and_then(|v| v.to_str().ok())
 }
 
-/// Ends the copy when the user stops the download.
-struct Stoppable<'a, R> {
-    body: R,
-    stopped: &'a dyn Fn() -> bool,
-}
+/// How long a connection may stay silent before the download tries another.
+const SILENCE_BEFORE_RETRY: Duration = Duration::from_secs(30);
+const STOP_POLL: Duration = Duration::from_millis(200);
 
-impl<R: std::io::Read> std::io::Read for Stoppable<'_, R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if (self.stopped)() {
+/// Copies `body` to `file`. A read waits for as long as the connection stays
+/// silent, so it runs on its own thread and a stop or a new attempt does not
+/// wait for it.
+fn copy_body(
+    mut body: impl std::io::Read + Send + 'static,
+    file: &mut std::fs::File,
+    stopped: &dyn Fn() -> bool,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+
+    let (send, receive) = sync_channel::<std::io::Result<Vec<u8>>>(16);
+    std::thread::spawn(move || {
+        loop {
+            let mut block = vec![0u8; 64 * 1024];
+            let read = body.read(&mut block).map(|len| {
+                block.truncate(len);
+                block
+            });
+            let last = !read.as_ref().is_ok_and(|block| !block.is_empty());
+            if send.send(read).is_err() || last {
+                return;
+            }
+        }
+    });
+    let mut heard = std::time::Instant::now();
+    loop {
+        if stopped() {
             return Err(std::io::Error::other(DOWNLOAD_STOPPED));
         }
-        self.body.read(buf)
+        match receive.recv_timeout(STOP_POLL) {
+            Ok(block) => {
+                let block = block?;
+                if block.is_empty() {
+                    return Ok(());
+                }
+                file.write_all(&block)?;
+                heard = std::time::Instant::now();
+            }
+            Err(RecvTimeoutError::Timeout) if heard.elapsed() < SILENCE_BEFORE_RETRY => {}
+            Err(_) => return Err(std::io::ErrorKind::TimedOut.into()),
+        }
     }
 }
 
@@ -576,7 +640,11 @@ fn download_attempt(
     use std::io::Write;
 
     let validator_file = validator_path(part);
-    let validator = std::fs::read_to_string(&validator_file).ok();
+    // A power cut can leave zeros in a file this small; sent as a header they
+    // fail every attempt.
+    let validator = std::fs::read_to_string(&validator_file)
+        .ok()
+        .filter(|v| !v.trim().is_empty() && !v.trim().contains(char::is_control));
     let offset = match validator {
         Some(_) => file_len(part),
         // Without an ETag/Last-Modified we cannot tell whether the bytes on
@@ -635,7 +703,7 @@ fn download_attempt(
             header_str(&resp, "etag").or_else(|| header_str(&resp, "last-modified"));
         match new_validator {
             Some(v) => {
-                let _ = std::fs::write(&validator_file, v);
+                let _ = crate::config::write_atomic(&validator_file, v.as_bytes());
             }
             None => {
                 let _ = std::fs::remove_file(&validator_file);
@@ -651,16 +719,17 @@ fn download_attempt(
         .open(part)
         .map_err(|e| AttemptError::Fatal(format!("Cannot write {}: {e}", part.display())))?;
 
-    let mut body = resp.into_body();
-    let mut reader = Stoppable {
-        body: body.as_reader(),
-        stopped,
-    };
-    let copied = std::io::copy(&mut reader, &mut file);
+    let copied = copy_body(resp.into_body().into_reader(), &mut file, stopped);
     let flushed = file.flush().and_then(|()| file.sync_all());
     drop(file);
     if let Err(e) = copied {
-        return Err(AttemptError::Retry(e.to_string()));
+        // Trying again fills the drive up; what is there goes, or the drive
+        // stays full for everything else.
+        return Err(if e.kind() == std::io::ErrorKind::StorageFull {
+            AttemptError::Fatal(format!("{DRIVE_FULL}: {}", part.display()))
+        } else {
+            AttemptError::Retry(e.to_string())
+        });
     }
     flushed.map_err(|e| AttemptError::Fatal(format!("Cannot write {}: {e}", part.display())))?;
 
@@ -683,6 +752,7 @@ fn download_to_file(url: &str, dest: &Path) -> Result<(), String> {
 }
 
 pub(crate) const DOWNLOAD_STOPPED: &str = "the download was stopped";
+pub(crate) const DRIVE_FULL: &str = "the drive is full";
 
 /// Downloads `url` to `dest`. When `stopped` says so it fails with
 /// [`DOWNLOAD_STOPPED`] and keeps what it has, so the next one carries on.
@@ -711,6 +781,7 @@ fn download_to_file_with(
         std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create {parent:?}: {e}"))?;
     }
     let part = partial_path(dest);
+    let _ = drop_zeros_at_the_end(&part);
     let mut stalled = 0u32;
     loop {
         if stopped() {
@@ -741,7 +812,11 @@ fn download_to_file_with(
                         "Download failed after {stalled} attempts without progress ({url}): {e}"
                     ));
                 }
-                std::thread::sleep(base_backoff * 2u32.saturating_pow(stalled.min(4)));
+                let again =
+                    std::time::Instant::now() + base_backoff * 2u32.saturating_pow(stalled.min(4));
+                while std::time::Instant::now() < again && !stopped() {
+                    std::thread::sleep(STOP_POLL.min(base_backoff));
+                }
             }
         }
     }
@@ -1854,6 +1929,110 @@ mod tests {
         assert_eq!(std::fs::read(&dest).expect("read"), data);
         let seen = seen.lock().expect("lock");
         assert!(seen[1].contains(&format!("range: bytes={kept}-")));
+    }
+
+    /// Leaves the first `kept` bytes of `served` and then `zeros` zeros as a
+    /// power cut would, and answers one request with what it asks for.
+    fn download_after_a_power_cut(
+        served: Vec<u8>,
+        kept: usize,
+        zeros: usize,
+        validator: &str,
+    ) -> (Vec<u8>, String) {
+        let dir = tempdir();
+        let dest = dir.join("file.bin");
+        let part = partial_path(&dest);
+        std::fs::write(&part, [&served[..kept], &vec![0; zeros][..]].concat()).expect("part");
+        std::fs::write(validator_path(&part), validator).expect("validator");
+        let (url, seen) = serve(
+            1,
+            Box::new(move |_, head| {
+                let total = served.len();
+                let from = head
+                    .split("range: bytes=")
+                    .nth(1)
+                    .and_then(|rest| rest.split('-').next())
+                    .and_then(|from| from.parse::<usize>().ok());
+                match from {
+                    Some(from) => response(
+                        "206 Partial Content",
+                        &[
+                            format!("Content-Length: {}", total - from),
+                            format!("Content-Range: bytes {from}-{}/{total}", total - 1),
+                        ],
+                        &served[from..],
+                    ),
+                    None => response("200 OK", &[format!("Content-Length: {total}")], &served),
+                }
+            }),
+        );
+        quick_download(&url, &dest).expect("download");
+        let head = seen.lock().expect("lock")[0].clone();
+        (std::fs::read(&dest).expect("read"), head)
+    }
+
+    #[test]
+    fn zeros_a_power_cut_left_are_not_carried_on() {
+        let data = payload(1000, 7);
+        let (got, head) = download_after_a_power_cut(data.clone(), 400, 300, "\"v1\"");
+        assert!(got == data, "the zeros stayed in the file");
+        assert!(head.contains("range: bytes=400-"), "{head}");
+    }
+
+    #[test]
+    fn a_validator_damaged_by_a_power_cut_is_not_sent() {
+        let data = payload(1000, 7);
+        let (got, head) = download_after_a_power_cut(data.clone(), 400, 0, "\0\0\0\0");
+        assert!(got == data);
+        assert!(!head.contains("range:"), "{head}");
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_for_a_silent_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/file.bin", listener.local_addr().expect("addr"));
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let head = ["Content-Length: 1000".into(), "ETag: \"v1\"".into()];
+            let _ = stream.write_all(&response("200 OK", &head, &payload(400, 7)));
+            std::thread::sleep(Duration::from_secs(10));
+        });
+        let dir = tempdir();
+        let dest = dir.join("file.bin");
+        let part = partial_path(&dest);
+        let begin = std::time::Instant::now();
+
+        let result = download_to_file_with(
+            &download_agent(),
+            &url,
+            &dest,
+            Duration::from_millis(1),
+            &|| begin.elapsed() > Duration::from_secs(1),
+        );
+
+        assert_eq!(result, Err(DOWNLOAD_STOPPED.to_string()));
+        assert!(begin.elapsed() < Duration::from_secs(5));
+        assert_eq!(file_len(&part), 400);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_drive_ends_the_download_at_once() {
+        let data = payload(1000, 7);
+        let (url, seen) = serve(
+            2,
+            Box::new(move |_, _| response("200 OK", &["Content-Length: 1000".into()], &data)),
+        );
+        let dir = tempdir();
+        let dest = dir.join("file.bin");
+        let part = partial_path(&dest);
+        std::os::unix::fs::symlink("/dev/full", &part).expect("symlink");
+
+        let err = quick_download(&url, &dest).expect_err("nothing can be written");
+
+        assert!(err.contains(DRIVE_FULL), "{err}");
+        assert!(part.symlink_metadata().is_err(), "the part takes no room");
+        assert_eq!(seen.lock().expect("lock").len(), 1);
     }
 
     #[test]

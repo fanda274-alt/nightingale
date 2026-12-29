@@ -326,7 +326,7 @@
   "menu.clearCache.fallbackTitle": "Cache leeren?",
   "menu.clearCache.thisWillPermanentlyDeleteAllDescription": "Alle zwischengespeicherten Hintergrundvideos werden dauerhaft gelöscht. Sie werden beim nächsten Bedarf erneut heruntergeladen.",
   "menu.clearCache.thisWillPermanentlyDeleteEveryDescription": "Jede zwischengespeicherte Datei (Lieder, Videos, Modelle und alles andere) wird dauerhaft gelöscht. Diese Aktion kann nicht rückgängig gemacht werden.",
-  "menu.clearCache.thisWillPermanentlyDeleteTheDescription": "Die zwischengespeicherten Analysemodelle werden dauerhaft gelöscht. Sie werden beim nächsten Analyse-Lauf erneut heruntergeladen.",
+  "menu.clearCache.thisWillPermanentlyDeleteTheDescription": "Die zwischengespeicherten Analysemodelle werden dauerhaft gelöscht. Sie werden beim nächsten Analyse-Lauf erneut heruntergeladen. Im KI-Tab aktualisierte KI-Modelle fallen auf die mitgelieferten zurück.",
   "menu.exit.areYouSureYouWantToQuit": "Möchtest du wirklich beenden?",
   "menu.exit.exit": "Beenden",
   "menu.info.attributions": "Quellenangaben",

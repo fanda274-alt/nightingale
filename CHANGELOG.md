@@ -140,6 +140,9 @@ below.
 - The phone remote's QR code shows again in the installed app, where its picture was blocked.
 - Searching the library finds titles with an apostrophe however it is typed, such as "It's Me" for "It’s Me".
 - Songs without an artist or album tag no longer show an English "Unknown Artist" or "Unknown Album" in other languages.
+- A download cut off by a power cut carries on from the last good part; it could fail every time afterwards, or start over once it was complete.
+- “Stop” ends an AI update at once when the connection has gone silent, a full drive is reported as one instead of as an internet problem, and pressing “Update” twice no longer shows an error.
+- The AI tab no longer marks a Qwen update as useful on a PC with too little memory to use Qwen.
 
 ## [1.4.1] - 2026-11-09
 

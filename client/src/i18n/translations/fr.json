@@ -326,7 +326,7 @@
   "menu.clearCache.fallbackTitle": "Vider le cache ?",
   "menu.clearCache.thisWillPermanentlyDeleteAllDescription": "Toutes les vidéos d’arrière-plan en cache seront définitivement supprimées. Elles seront téléchargées à nouveau si nécessaire.",
   "menu.clearCache.thisWillPermanentlyDeleteEveryDescription": "Cela supprimera définitivement tous les fichiers mis en cache (chansons, vidéos, modèles et tout le reste). Cette action ne peut pas être annulée.",
-  "menu.clearCache.thisWillPermanentlyDeleteTheDescription": "Cela supprimera définitivement les modèles d'analyse mis en cache. Ils seront retéléchargés lors de la prochaine analyse.",
+  "menu.clearCache.thisWillPermanentlyDeleteTheDescription": "Cela supprimera définitivement les modèles d'analyse mis en cache. Ils seront retéléchargés lors de la prochaine analyse. Les modèles d'IA mis à jour dans l'onglet IA reviennent à ceux d'origine.",
   "menu.exit.areYouSureYouWantToQuit": "Êtes-vous sûr de vouloir arrêter ?",
   "menu.exit.exit": "Quitter",
   "menu.info.attributions": "Attributions",

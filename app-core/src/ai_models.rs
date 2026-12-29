@@ -8,7 +8,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -22,7 +22,8 @@ use ts_rs::TS;
 use crate::cache::models_dir;
 use crate::config::{AppConfig, write_atomic};
 use crate::vendor::{
-    DOWNLOAD_STOPPED, download_until_stopped, file_len, free_bytes, partial_path, python_path,
+    DOWNLOAD_STOPPED, DRIVE_FULL, download_until_stopped, file_len, free_bytes,
+    has_gpu_acceleration, partial_path, python_path, total_memory_gib,
 };
 
 const BUILT_IN_LIST: &str = include_str!("../ai-models.json");
@@ -32,6 +33,16 @@ const LIST_URL: &str = "https://raw.githubusercontent.com/fanda274-alt/nightinga
 const KNOWN_FORMAT: u32 = 1;
 /// Left free on the drive after a download.
 const SPARE_BYTES: u64 = 500 * 1024 * 1024;
+
+/// The analyzer's `LOW_TOTAL_GB`: below it a PC without a GPU leaves out Qwen.
+const LOW_MEMORY_GIB: f64 = 15.0;
+
+fn low_memory() -> bool {
+    static LOW: LazyLock<bool> = LazyLock::new(|| {
+        !has_gpu_acceleration() && total_memory_gib().is_none_or(|gib| gib < LOW_MEMORY_GIB)
+    });
+    *LOW
+}
 
 /// What a model is for. Its name is the folder the model is kept in and the
 /// key the analyzer looks it up by.
@@ -77,11 +88,12 @@ impl AiRole {
     }
 
     /// Whether songs are analyzed with it under these settings.
-    fn used(self, config: &AppConfig) -> bool {
+    fn used(self, config: &AppConfig, low_memory: bool) -> bool {
         let whisper = config.asr_engine() == "whisper";
         match self {
             Self::KaraokeSeparator => config.separator() == "karaoke",
-            Self::QwenAligner => config.align_backend() == "qwen",
+            // Without the memory for it the analyzer aligns with wav2vec2.
+            Self::QwenAligner => config.align_backend() == "qwen" && !low_memory,
             Self::KoreanAligner => true,
             Self::WhisperLarge => whisper && config.whisper_model() == "large-v3",
             Self::WhisperTurbo => whisper && config.whisper_model() == "large-v3-turbo",
@@ -387,7 +399,7 @@ impl Store {
             role,
             name: name.to_string(),
             released: released.to_string(),
-            used: role.used(config),
+            used: role.used(config, low_memory()),
             update,
             previous,
             progress: None,
@@ -412,10 +424,15 @@ impl Store {
                 match tries {
                     0 => {}
                     // A power cut can leave zeros in the part that was carried on.
-                    1 => warn!(
-                        "[ai-models] {} is damaged; getting it again",
-                        dest.display()
-                    ),
+                    // Left there, the damaged file counts as downloaded and
+                    // the drive has to hold it twice.
+                    1 => {
+                        warn!(
+                            "[ai-models] {} is damaged; getting it again",
+                            dest.display()
+                        );
+                        let _ = std::fs::remove_file(&dest);
+                    }
                     _ => {
                         let _ = std::fs::remove_file(&dest);
                         return Err(format!("{} is not the file it should be", file.url));
@@ -549,8 +566,13 @@ pub fn update_ai_model(role: AiRole) -> Result<(), String> {
     let stop = Arc::new(AtomicBool::new(false));
     {
         let mut update = lock(&UPDATE);
-        if update.is_some() {
-            return Err("another AI model is being updated".into());
+        if let Some(running) = update.as_ref() {
+            // The button was pressed twice.
+            return if running.offer.role == role {
+                Ok(())
+            } else {
+                Err("another AI model is being updated".into())
+            };
         }
         *update = Some(Update {
             offer: offer.clone(),
@@ -592,7 +614,11 @@ fn run_update(store: &Store, offer: &OfferedModel, stop: &AtomicBool) -> Option<
         }
         Err(e) => {
             warn!("[ai-models] could not get {}: {e}", offer.name);
-            Some(AiModelError::Failed)
+            Some(if e.contains(DRIVE_FULL) {
+                AiModelError::NoSpace
+            } else {
+                AiModelError::Failed
+            })
         }
     }
 }
@@ -795,7 +821,10 @@ mod tests {
         let store = store();
         let site = Site::new(1);
         store
-            .install(&offered("new"), &|url, dest| site.get(url, dest))
+            .install(&offered("new"), &|url, dest| {
+                assert!(!dest.exists(), "the drive would have to hold it twice");
+                site.get(url, dest)
+            })
             .expect("the second try is good");
         assert_eq!(
             *site.asked.borrow(),
@@ -901,20 +930,23 @@ mod tests {
 
     #[test]
     fn the_models_this_pc_uses_follow_its_settings() {
-        let used = |config: serde_json::Value| -> Vec<&'static str> {
+        let used = |config: serde_json::Value, low_memory: bool| -> Vec<&'static str> {
             let config: AppConfig = serde_json::from_value(config).expect("config");
             AiRole::ALL
                 .into_iter()
-                .filter(|role| role.used(&config))
+                .filter(|role| role.used(&config, low_memory))
                 .map(AiRole::key)
                 .collect()
         };
         assert_eq!(
-            used(serde_json::json!({
-                "separator": "karaoke",
-                "align_backend": "qwen",
-                "whisper_model": "large-v3-turbo",
-            })),
+            used(
+                serde_json::json!({
+                    "separator": "karaoke",
+                    "align_backend": "qwen",
+                    "whisper_model": "large-v3-turbo",
+                }),
+                false
+            ),
             [
                 "karaoke_separator",
                 "qwen_aligner",
@@ -923,12 +955,17 @@ mod tests {
             ]
         );
         assert_eq!(
-            used(serde_json::json!({
-                "separator": "demucs",
-                "align_backend": "whisperx",
-                "asr_engine": "parakeet",
-            })),
+            used(
+                serde_json::json!({
+                    "separator": "demucs",
+                    "align_backend": "whisperx",
+                    "asr_engine": "parakeet",
+                }),
+                false
+            ),
             ["korean_aligner"]
         );
+        let qwen = serde_json::json!({ "align_backend": "qwen" });
+        assert!(!used(qwen, true).contains(&"qwen_aligner"));
     }
 }
