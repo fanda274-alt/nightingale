@@ -18,6 +18,7 @@ import {
   usePlaybackTransportActions,
   usePlaybackTransportState,
 } from '@/features/playback/providers';
+import { scoresToSave } from '@/features/playback/utils/result';
 import { useProfiles } from '@/features/profiles/queries/use-profiles';
 import { t } from '@/i18n';
 import { useLatestRef } from '@/shared/hooks/use-latest-ref';
@@ -131,14 +132,9 @@ export function usePlaybackResult(
 
     void (async () => {
       try {
-        await Promise.all(
-          finalResults.flatMap((result) =>
-            !scored || result.profile === null
-              ? []
-              : [addScore(fileHash, result.score, result.profile)],
-          ),
-        );
-        if (scored && finalResults.some((result) => result.profile !== null)) {
+        const toSave = scored ? scoresToSave(finalResults) : [];
+        await Promise.all(toSave.map((result) => addScore(fileHash, result.score, result.profile)));
+        if (toSave.length > 0) {
           await queryClient.invalidateQueries({ queryKey: PROFILES });
         }
       } catch (error) {

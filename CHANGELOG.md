@@ -153,6 +153,7 @@ below.
 - A song whose words were written down from the singing shows the online lyrics tab when there is a single match.
 - A song whose separated music and voice files are gone says what to do; unknown genres and the background video names follow the interface language.
 - On a computer without a microphone, an error that was partly in English came up for every song and again after every pause. Nightingale now says once, in the interface language, that songs play without a score, and it says so plainly when the microphone you chose is not connected.
+- A reserved song that nobody sang no longer leaves a score of 0 in the song list and the leaderboard.
 
 ## [1.4.1] - 2026-11-09
 

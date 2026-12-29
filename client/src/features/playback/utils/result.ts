@@ -4,6 +4,15 @@ export function halfStarUnits(score: number): number {
   return Math.min(10, Math.round(score / 100));
 }
 
+/** Reserved songs play on without a singer: 0 is no score to keep for one. */
+export function scoresToSave<T extends { profile: string | null; score: number }>(
+  results: readonly T[],
+): (T & { profile: string })[] {
+  return results.filter(
+    (result): result is T & { profile: string } => result.profile !== null && result.score > 0,
+  );
+}
+
 export function topScoresForSong(
   records: ScoreRecord[],
   songHash: string,
