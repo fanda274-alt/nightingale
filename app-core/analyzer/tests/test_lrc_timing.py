@@ -597,14 +597,14 @@ class LateLineTest(unittest.TestCase):
             seg["words"][i]["estimated"] = True
         return seg
 
-    def second_line(self, mapped, middle, sung=(1.0, 12.0)):
+    def second_line(self, mapped, middle, sung=(1.0, 12.0), windows=WINDOWS):
         active = np.zeros(int(14 / HOP), dtype=bool)
         active[int(sung[0] / HOP):int(sung[1] / HOP)] = True
         result = {"segments": [
             out_seg("하나 둘", [("하나", 1.0, 1.4), ("둘", 1.5, 1.8)]), middle, out_seg("다섯", [("다섯", 10.0, 10.5)]),
         ]}
         with mock.patch.object(align.cjk, "attach_reading"):
-            return mapped(result, self.LINES, [[], [], []], "ko", self.WINDOWS, active)[1]["words"]
+            return mapped(result, self.LINES, [[], [], []], "ko", windows, active)[1]["words"]
 
     def test_line_wav2vec2_heard_late_starts_with_its_window(self):
         words = self.second_line(align._map_words_to_lines, self.words(8.5))
@@ -628,6 +628,23 @@ class LateLineTest(unittest.TestCase):
     def test_line_qwen_heard_late_is_kept(self):
         words = self.second_line(align._map_qwen_units_to_lines, self.words(8.5, estimated=(2,)))
         self.assertEqual(words[0]["start"], 8.5)
+
+    def test_line_qwen_heard_in_the_next_line_starts_with_its_window(self):
+        words = self.second_line(align._map_qwen_units_to_lines, self.words(9.8))
+        self.assertAlmostEqual(words[0]["start"], 4.0, delta=0.03)
+        self.assertTrue(all(w["estimated"] for w in words))
+
+    def test_short_line_heard_in_the_next_line_starts_with_its_window(self):
+        windows = [(1.0, 4.0), (4.0, 4.7), (4.7, 12.0)]
+        for mapped in (align._map_words_to_lines, align._map_qwen_units_to_lines):
+            with self.subTest(mapped.__name__):
+                words = self.second_line(mapped, self.words(4.6), windows=windows)
+                self.assertAlmostEqual(words[0]["start"], 4.0, delta=0.03)
+
+    def test_line_heard_on_time_past_its_window_is_kept(self):
+        windows = [(1.0, 4.0), (4.0, 4.3), (4.3, 12.0)]
+        words = self.second_line(align._map_qwen_units_to_lines, self.words(4.1), windows=windows)
+        self.assertEqual([w["start"] for w in words], [4.1, 4.5, 4.8])
 
     def test_late_chinese_line_starts_with_its_window(self):
         chars = lambda text, t: out_seg(text, [(c, t + i * 0.2, t + i * 0.2 + 0.1) for i, c in enumerate(text)])  # noqa: E731

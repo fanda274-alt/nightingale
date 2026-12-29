@@ -773,6 +773,11 @@ EST_SECONDS_PER_UNIT = 0.3
 # for all of Qwen's with at least QWEN_LATE_ESTIMATED of the words estimated.
 LATE_LINE_SECONDS = 1.0
 QWEN_LATE_ESTIMATED = 0.5
+# A line with most of its time after its window was heard where the next one is
+# sung: on test songs that went for all such lines of Qwen and all but one of
+# wav2vec2's.
+NEXT_LINE_SHARE = 0.5
+NEXT_LINE_LATE_SECONDS = 0.3
 
 
 def _units(text: str) -> int:
@@ -841,17 +846,22 @@ def _start_late_lines(
     segments: list[dict], line_windows: list[tuple[float, float]], active, min_estimated: float = 0.0,
 ) -> None:
     """Spread a line placed long after its LRC window opens over where that
-    window is sung, when at least ``min_estimated`` of its words are estimates.
+    window is sung, when at least ``min_estimated`` of its words are estimates
+    or most of the line lies after the window.
 
     An aligner that misses the start of a line crowds its words at the end of
-    the window. The LRC, which fits the lines around it, says when it starts.
+    the window, or takes the same words of the next line, which the padded
+    window holds. The LRC, which fits the lines around it, says when it starts.
     """
     for seg in segments:
         words = seg["words"]
-        start, end = _estimated_span(*line_windows[seg["line"]], _units(seg["text"]), active)
-        if words[0]["start"] - start <= LATE_LINE_SECONDS:
-            continue
-        if sum(bool(w.get("estimated")) for w in words) >= min_estimated * len(words):
+        window = line_windows[seg["line"]]
+        start, end = _estimated_span(*window, _units(seg["text"]), active)
+        placed, placed_end = words[0]["start"], words[-1]["end"]
+        late = placed - start
+        guessed = sum(bool(w.get("estimated")) for w in words) >= min_estimated * len(words)
+        past = placed_end - max(placed, window[1]) > NEXT_LINE_SHARE * (placed_end - placed)
+        if late > LATE_LINE_SECONDS and guessed or late > NEXT_LINE_LATE_SECONDS and past:
             _respread_estimated(words, start, end)
             seg["start"], seg["end"] = words[0]["start"], words[-1]["end"]
 
