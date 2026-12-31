@@ -589,7 +589,7 @@ const STOP_POLL: Duration = Duration::from_millis(200);
 /// Copies `body` to `file`. A read waits for as long as the connection stays
 /// silent, so it runs on its own thread and a stop or a new attempt does not
 /// wait for it.
-fn copy_body(
+pub(crate) fn copy_body(
     mut body: impl std::io::Read + Send + 'static,
     file: &mut std::fs::File,
     stopped: &dyn Fn() -> bool,

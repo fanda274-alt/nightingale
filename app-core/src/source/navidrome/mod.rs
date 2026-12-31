@@ -314,6 +314,7 @@ impl MediaSource for NavidromeSource {
         // by zero. The final reconciliation below corrects for any albums
         // that failed to fetch.
         let mut song_count_target: usize = 0;
+        let mut all_albums_read = true;
 
         loop {
             if !library_db::scan_generation_is_current(ctx.generation) {
@@ -343,6 +344,7 @@ impl MediaSource for NavidromeSource {
                     Ok(a) => a,
                     Err(e) => {
                         tracing::warn!("[navidrome] skipping album {}: {e}", album_summary.id);
+                        all_albums_read = false;
                         continue;
                     }
                 };
@@ -397,11 +399,14 @@ impl MediaSource for NavidromeSource {
         info!("[navidrome] Sync done — saw {} songs", seen_ids.len());
 
         let _ = library_db::update_source_scan_meta(&self.id, &folder_label, seen_ids.len());
-        let _ = library_db::remote::delete_remote_songs_not_in_item_ids(
-            &self.id,
-            ORIGIN_KIND,
-            &seen_ids,
-        );
+        // The songs of an album that could not be read are still on the server.
+        if all_albums_read {
+            let _ = library_db::remote::delete_remote_songs_not_in_item_ids(
+                &self.id,
+                ORIGIN_KIND,
+                &seen_ids,
+            );
+        }
 
         match self.fetch_playlists() {
             Ok(playlists) => {

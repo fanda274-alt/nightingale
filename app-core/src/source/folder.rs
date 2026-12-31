@@ -139,6 +139,17 @@ impl MediaSource for FolderSource {
     }
 }
 
+/// A damaged file can make a tag reader panic, which ended the scan there: no
+/// file after it was ever added.
+fn read_media_file(
+    path: &Path,
+    kind: MediaKind,
+    cache: &CacheDir,
+) -> Result<Song, NightingaleError> {
+    std::panic::catch_unwind(|| read_media(path, kind, cache))
+        .unwrap_or_else(|_| Err(NightingaleError::Other("the file is damaged".into())))
+}
+
 /// The library row for one file the walk found.
 ///
 /// A zero-byte file is a copy that is still running or was cut off (the car
@@ -146,11 +157,7 @@ impl MediaSource for FolderSource {
 /// song with no duration under the hash of empty content, shared by every
 /// such file, and as its path then counted as scanned it was never read
 /// again once the copy finished. It is skipped until it has content.
-fn read_media_file(
-    path: &Path,
-    kind: MediaKind,
-    cache: &CacheDir,
-) -> Result<Song, NightingaleError> {
+fn read_media(path: &Path, kind: MediaKind, cache: &CacheDir) -> Result<Song, NightingaleError> {
     if std::fs::metadata(path)?.len() == 0 {
         return Err(NightingaleError::Other(
             "the file is empty; it is added once it has content".into(),
@@ -430,6 +437,26 @@ mod tests {
         assert_eq!(sibling_key(&named_video, true), sibling_key(video, true));
         // Case matters elsewhere.
         assert_ne!(sibling_key(named, false), sibling_key(walked, false));
+    }
+
+    #[test]
+    fn a_file_the_tag_reader_panics_on_does_not_end_the_scan() {
+        // An Opus file whose channel count was damaged to 0.
+        let damaged: &[u8] =
+            b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+              \x02(\xb5r\x01\x13OpusHead\x01\x008\x01\x80\xbb\x00\x00\x00\x00\x00OggS\x00\
+              \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00I\x95\
+              \xbeT\x01.OpusTags\x06\x00\x00\x00ffmpeg\x01\x00\x00\x00\x14\x00\x00\x00enco\
+              der=Lavc libopusOggS\x00\x04\xf8\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+              \x02\x00\x00\x00\xdbZs\xd5\x02\x07\x06\x08\x0b\xe6;#\xab`\x08\x08\xac\xb3\
+              \x0e\xc6";
+        let dir = std::env::temp_dir().join(format!("nightingale-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("song.opus");
+        std::fs::write(&path, damaged).expect("write");
+        let cache = CacheDir { path: dir.clone() };
+        assert!(read_media_file(&path, MediaKind::Audio, &cache).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

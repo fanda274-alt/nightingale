@@ -154,6 +154,9 @@ below.
 - A song whose separated music and voice files are gone says what to do; unknown genres and the background video names follow the interface language.
 - On a computer without a microphone, an error that was partly in English came up for every song and again after every pause. Nightingale now says once, in the interface language, that songs play without a score, and it says so plainly when the microphone you chose is not connected.
 - A reserved song that nobody sang no longer leaves a score of 0 in the song list and the leaderboard.
+- A phone that scanned the QR code stays connected after its browser was closed.
+- One damaged song file no longer keeps the songs after it out of the library.
+- A Navidrome album that fails to load during a scan no longer takes its songs out of the library, and a Navidrome, Jellyfin or Plex download that goes silent no longer holds up the analysis of the other songs.
 
 ## [1.4.1] - 2026-11-09
 

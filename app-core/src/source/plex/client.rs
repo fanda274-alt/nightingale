@@ -173,10 +173,10 @@ impl PlexClient {
             .map_err(|error| NightingaleError::plex(stage, error))?;
         let temporary = dest.with_extension("part");
         {
-            let mut body = response.into_body();
-            let mut reader = body.as_reader();
+            // A connection that went silent (the hotspot dropped) would hold up
+            // the analysis of every song.
             let mut file = std::fs::File::create(&temporary)?;
-            std::io::copy(&mut reader, &mut file)?;
+            crate::vendor::copy_body(response.into_body().into_reader(), &mut file, &|| false)?;
             file.flush()?;
         }
         std::fs::rename(&temporary, dest)?;

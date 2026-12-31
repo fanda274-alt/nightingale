@@ -11,6 +11,10 @@ use crate::state::AppState;
 /// WebSocket handshake are authorised without repeating the token in URLs.
 pub(crate) const COOKIE: &str = "nightingale_remote";
 
+/// The longest that browsers keep a cookie. A cookie without an age is gone
+/// once the phone's browser closes, and the code had to be scanned again.
+const COOKIE_MAX_AGE_SECS: u32 = 400 * 24 * 60 * 60;
+
 /// Commands the phone surface may dispatch. Everything else in `app-api` stays
 /// host-only: the desktop adapter mounts this router without `/api/cmd` for any
 /// other command, and the self-hosted server rejects them outright here.
@@ -65,14 +69,19 @@ pub(crate) async fn require_token(
     let mut response = next.run(request).await;
 
     if from_query.is_some() {
-        if let Ok(value) =
-            HeaderValue::from_str(&format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax"))
-        {
+        if let Some(value) = pairing_cookie(&token) {
             response.headers_mut().append(header::SET_COOKIE, value);
         }
     }
 
     response
+}
+
+fn pairing_cookie(token: &str) -> Option<HeaderValue> {
+    HeaderValue::from_str(&format!(
+        "{COOKIE}={token}; Path=/; Max-Age={COOKIE_MAX_AGE_SECS}; HttpOnly; SameSite=Lax"
+    ))
+    .ok()
 }
 
 fn header_token(headers: &header::HeaderMap) -> Option<&str> {
@@ -109,4 +118,23 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
         .zip(right)
         .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
         == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_stays_paired_after_its_browser_was_closed() {
+        let cookie = pairing_cookie("abc").expect("cookie");
+        let cookie = cookie.to_str().expect("text");
+        assert!(cookie.starts_with("nightingale_remote=abc; "), "{cookie}");
+        // Without an age the browser drops the cookie when it closes.
+        let age = cookie
+            .split("; ")
+            .find_map(|part| part.strip_prefix("Max-Age="))
+            .and_then(|age| age.parse::<u64>().ok());
+        assert!(age.is_some_and(|age| age >= 30 * 24 * 60 * 60), "{cookie}");
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax"));
+    }
 }
