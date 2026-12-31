@@ -159,11 +159,13 @@ const watchForOtherPlayback = (): (() => boolean) => {
 /**
  * Takes the first entry that can still be played out of the queue. Entries
  * before it whose song was replaced, removed or lost its analysis are dropped;
- * left in place, the first of them would keep every song behind it waiting.
+ * left in place, the first of them would keep every song behind it waiting. So
+ * would one whose key or tempo cannot be changed: it plays as it is.
  */
 async function takeNextSong(
   entries: PlaybackQueueEntry[],
   onSkipped: (entry: PlaybackQueueEntry, rest: PlaybackQueueEntry[]) => void,
+  onUnchanged: (song: Song) => void,
   startedElsewhere: () => boolean = watchForOtherPlayback(),
 ): Promise<NextSong> {
   const entry = entries.at(0);
@@ -171,9 +173,14 @@ async function takeNextSong(
     return { kind: 'empty' };
   }
   const current = await loadPlayableSong(entry.song);
-  const song =
+  const adjusted =
     current &&
-    (await preparePlayback({ song: current, tempo: entry.tempo, keyOffset: entry.keyOffset }));
+    (await preparePlayback({
+      song: current,
+      tempo: entry.tempo,
+      keyOffset: entry.keyOffset,
+    }).catch(() => null));
+  const song = adjusted ?? current;
   // A key change takes a while, long enough to start another song by hand:
   // that one must not be cut off. The entry stays in the queue.
   if (startedElsewhere()) {
@@ -188,7 +195,10 @@ async function takeNextSong(
   }
   if (song === null) {
     onSkipped(entry, rest);
-    return takeNextSong(rest, onSkipped, startedElsewhere);
+    return takeNextSong(rest, onSkipped, onUnchanged, startedElsewhere);
+  }
+  if (adjusted === null) {
+    onUnchanged(song);
   }
   return { kind: 'start', id: entry.id, song, entries: rest };
 }
@@ -198,12 +208,17 @@ export function useStartNextPlaybackQueueSong(entries: PlaybackQueueEntry[]) {
   const { launch, reserveTarget } = usePlaybackLauncher();
   const { mutate, isLoading } = useMutation({
     mutationFn: ({ entries: waiting }: StartInput) =>
-      takeNextSong(waiting, (entry, rest) => {
-        queryClient.setQueryData(PLAYBACK_QUEUE, rest);
-        toast.error(
-          t('playbackQueue.usePlaybackQueue.skippedUnavailableSong', { title: entry.song.title }),
-        );
-      }),
+      takeNextSong(
+        waiting,
+        (entry, rest) => {
+          queryClient.setQueryData(PLAYBACK_QUEUE, rest);
+          toast.error(
+            t('playbackQueue.usePlaybackQueue.skippedUnavailableSong', { title: entry.song.title }),
+          );
+        },
+        ({ title }) =>
+          toast.error(t('playbackQueue.usePlaybackQueue.keyTempoNotChanged', { title })),
+      ),
     onSuccess: (next, { target, players }) => {
       // The reserved tab is not closed: both starts reserve the same named
       // tab, which the start that took the entry is playing in.

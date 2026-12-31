@@ -16,3 +16,8 @@ void test('scores are saved for the singers who have a profile', () => {
     [sung],
   );
 });
+
+void test('the few points a microphone earns from the speakers are no score', () => {
+  const least = { profile: 'A', score: 50 };
+  assert.deepEqual(scoresToSave([{ profile: 'A', score: 49 }, least]), [least]);
+});

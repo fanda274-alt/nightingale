@@ -509,6 +509,7 @@
   "playbackQueue.usePlaybackQueue.couldNotRemoveSongFromQueue": "예약을 빼지 못했어요: {{value1}}",
   "playbackQueue.usePlaybackQueue.couldNotReorderQueue": "예약 순서를 바꾸지 못했어요: {{value1}}",
   "playbackQueue.usePlaybackQueue.couldNotStartQueuedSong": "예약곡을 시작하지 못했어요: {{value1}}",
+  "playbackQueue.usePlaybackQueue.keyTempoNotChanged": "「{{title}}」 곡의 키나 템포를 바꾸지 못해서 바꾸지 않고 재생해요.",
   "playbackQueue.usePlaybackQueue.skippedUnavailableSong": "「{{title}}」 곡은 지워졌거나 아직 분석되지 않아서 건너뛰었어요.",
   "profiles.create.create": "만들기",
   "profiles.create.createProfile": "프로필 만들기",

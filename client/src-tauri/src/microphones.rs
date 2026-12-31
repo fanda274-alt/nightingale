@@ -1,7 +1,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use tauri::ipc::Channel;
@@ -14,6 +14,8 @@ const SAMPLE_CHUNK: usize = 512;
 const AUDIO_QUEUE_CAP: usize = 24_000;
 const PCM_QUEUE_CAP: usize = 24_000;
 const MONITOR_START_BUFFER: usize = 512;
+/// Four times the energy is 6 dB.
+const CLEARLY_LOUDER: f32 = 4.0;
 const DEFAULT_MONITOR_GAIN: f32 = 0.65;
 const MAX_MONITOR_GAIN: f32 = 2.0;
 
@@ -185,7 +187,10 @@ where
     push(&floats);
 }
 
-fn strongest_input_channel(data: &[f32], channels: usize) -> usize {
+/// The channel to listen to: the one in use until another is clearly louder.
+/// Two capsules of one microphone are about equally loud, and changing between
+/// them at every callback cuts the voice into pieces no pitch is found in.
+fn active_input_channel(data: &[f32], channels: usize, current: usize) -> usize {
     let mut energy = vec![0.0; channels];
     for frame in data.chunks(channels) {
         for (channel, sample) in frame.iter().enumerate() {
@@ -193,11 +198,23 @@ fn strongest_input_channel(data: &[f32], channels: usize) -> usize {
         }
     }
 
-    energy
+    let strongest = energy
         .iter()
         .enumerate()
-        .max_by(|(_, left), (_, right)| left.total_cmp(right))
-        .map_or(0, |(channel, _)| channel)
+        .max_by(|(_, left), (_, right)| left.total_cmp(right));
+    match (strongest, energy.get(current)) {
+        (Some((_, loudest)), Some(used)) if *loudest < used * CLEARLY_LOUDER => current,
+        (Some((channel, _)), _) => channel,
+        (None, _) => 0,
+    }
+}
+
+/// Drops what piled up while the monitor output was opening or stuck. Played
+/// after all, it kept the singer's own voice late for the rest of the song.
+fn drop_late_samples(queue: &mut VecDeque<f32>, most: usize, keep: usize) {
+    if queue.len() > most {
+        queue.drain(..queue.len() - keep);
+    }
 }
 
 fn write_output_frames<T, F>(
@@ -499,8 +516,11 @@ fn try_build_stream(
     let push_samples: SampleSink = {
         let targets_cb = Arc::clone(&targets);
         let audio_cb = Arc::clone(&audio_shared);
+        let channel_in_use = AtomicUsize::new(0);
         Arc::new(move |data: &[f32]| {
-            let active_channel = strongest_input_channel(data, ch);
+            let active_channel =
+                active_input_channel(data, ch, channel_in_use.load(Ordering::Relaxed));
+            channel_in_use.store(active_channel, Ordering::Relaxed);
             let mut monitored_channels = Vec::new();
             let Ok(mut targets) = targets_cb.try_lock() else {
                 return;
@@ -613,6 +633,9 @@ fn try_build_output_stream(
     };
     let ch = config.channels as usize;
     let sample_rate_ratio = f64::from(input_sample_rate) / f64::from(config.sample_rate);
+    // Only more than 100 ms counts as piled up: a block of any device is shorter.
+    let monitor_keep = (input_sample_rate as usize * 3 / 100).max(MONITOR_START_BUFFER);
+    let monitor_most = (input_sample_rate as usize / 10).max(monitor_keep);
 
     let next_sample: SampleSource = {
         let audio_shared = Arc::clone(&audio_shared);
@@ -633,6 +656,7 @@ fn try_build_output_stream(
                 if queue.len() < MONITOR_START_BUFFER {
                     return 0.0;
                 }
+                drop_late_samples(&mut queue, monitor_keep, monitor_keep);
                 buffered.extend(queue.drain(..));
                 current = buffered.pop_front().unwrap_or(0.0);
                 next = buffered.pop_front().unwrap_or(0.0);
@@ -645,6 +669,7 @@ fn try_build_output_stream(
                 current = next;
                 if buffered.is_empty() {
                     if let Ok(mut queue) = audio_shared.try_lock() {
+                        drop_late_samples(&mut queue, monitor_most, monitor_keep);
                         buffered.extend(queue.drain(..));
                     }
                 }
@@ -886,4 +911,38 @@ pub(crate) fn set_mic_monitoring(capture_id: String, enabled: bool) {
 pub(crate) fn stop_mic_capture(capture_id: String) {
     let _guard = MIC_OP_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     stop_internal(&capture_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stereo(left: f32, right: f32) -> Vec<f32> {
+        [left, right].repeat(480)
+    }
+
+    #[test]
+    fn two_equally_loud_capsules_do_not_take_turns() {
+        assert_eq!(active_input_channel(&stereo(0.20, 0.21), 2, 0), 0);
+        assert_eq!(active_input_channel(&stereo(0.21, 0.20), 2, 1), 1);
+    }
+
+    #[test]
+    fn samples_that_piled_up_are_dropped_but_not_an_ordinary_block() {
+        let queue_of = |len: u16| (0..len).map(f32::from).collect::<VecDeque<_>>();
+        let mut late = queue_of(9600);
+        drop_late_samples(&mut late, 4800, 1440);
+        assert_eq!((late.len(), late.back()), (1440, Some(&9599.0)));
+
+        let mut block = queue_of(2400);
+        drop_late_samples(&mut block, 4800, 1440);
+        assert_eq!(block.len(), 2400);
+    }
+
+    #[test]
+    fn a_clearly_louder_channel_is_listened_to() {
+        assert_eq!(active_input_channel(&stereo(0.0, 0.2), 2, 0), 1);
+        assert_eq!(active_input_channel(&stereo(0.5, 0.1), 2, 1), 0);
+        assert_eq!(active_input_channel(&[0.1; 480], 1, 3), 0);
+    }
 }

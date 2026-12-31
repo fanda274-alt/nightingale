@@ -220,7 +220,22 @@ export class PitchScoring {
   }
 }
 
-export function analyzeReferencePitches(vocals: AudioBuffer): ReferencePitchTrack {
+type Vocals = Pick<AudioBuffer, 'getChannelData' | 'numberOfChannels' | 'sampleRate'>;
+
+const knownReferences = new WeakMap<Vocals, ReferencePitchTrack>();
+
+/** Goes through the vocals once for all singers: the page stands still meanwhile. */
+export function analyzeReferencePitches(vocals: Vocals): ReferencePitchTrack {
+  const known = knownReferences.get(vocals);
+  if (known) {
+    return known;
+  }
+  const track = trackReferencePitches(vocals);
+  knownReferences.set(vocals, track);
+  return track;
+}
+
+function trackReferencePitches(vocals: Vocals): ReferencePitchTrack {
   const sr = vocals.sampleRate;
   const ch = vocals.numberOfChannels > 0 ? vocals.getChannelData(0) : null;
   const hop = PITCH_WINDOW_SAMPLES / 2;

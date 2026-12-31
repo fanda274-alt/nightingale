@@ -4,12 +4,16 @@ export function halfStarUnits(score: number): number {
   return Math.min(10, Math.round(score / 100));
 }
 
-/** Reserved songs play on without a singer: 0 is no score to keep for one. */
+/**
+ * Reserved songs play on without a singer. A microphone that hears the speakers
+ * earns a few points then: less than half a star is no score to keep.
+ */
 export function scoresToSave<T extends { profile: string | null; score: number }>(
   results: readonly T[],
 ): (T & { profile: string })[] {
   return results.filter(
-    (result): result is T & { profile: string } => result.profile !== null && result.score > 0,
+    (result): result is T & { profile: string } =>
+      result.profile !== null && halfStarUnits(result.score) > 0,
   );
 }
 

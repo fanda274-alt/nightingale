@@ -509,6 +509,7 @@
   "playbackQueue.usePlaybackQueue.couldNotRemoveSongFromQueue": "Impossible de supprimer la chanson de la file d'attente : {{value1}}",
   "playbackQueue.usePlaybackQueue.couldNotReorderQueue": "Impossible de réorganiser la file d'attente : {{value1}}",
   "playbackQueue.usePlaybackQueue.couldNotStartQueuedSong": "Impossible de démarrer la chanson en file d'attente : {{value1}}",
+  "playbackQueue.usePlaybackQueue.keyTempoNotChanged": "La tonalité ou le tempo de « {{title}} » n'a pas pu être modifié : la chanson est lue telle quelle.",
   "playbackQueue.usePlaybackQueue.skippedUnavailableSong": "« {{title}} » ignorée : elle a été supprimée ou n'est pas analysée.",
   "profiles.create.create": "Créer",
   "profiles.create.createProfile": "Créer un profil",

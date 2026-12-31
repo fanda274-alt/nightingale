@@ -157,6 +157,11 @@ below.
 - A phone that scanned the QR code stays connected after its browser was closed.
 - One damaged song file no longer keeps the songs after it out of the library.
 - A Navidrome album that fails to load during a scan no longer takes its songs out of the library, and a Navidrome, Jellyfin or Plex download that goes silent no longer holds up the analysis of the other songs.
+- A reserved song whose key or tempo can't be changed plays unchanged and says so. It stopped the queue, with every song behind it waiting.
+- A song with several singers no longer freezes the screen for some seconds before it starts.
+- The few points a microphone picks up from the speakers while nobody sings, less than half a star, are no longer saved as a score.
+- A stereo microphone that hears the voice about equally on both sides no longer switches between them all the time, which cost most of the points.
+- Hearing your own voice no longer stays late for the whole song when the speakers were slow to open or got stuck for a moment.
 
 ## [1.4.1] - 2026-11-09
 

@@ -509,6 +509,7 @@
   "playbackQueue.usePlaybackQueue.couldNotRemoveSongFromQueue": "无法从队列中移除歌曲：{{value1}}",
   "playbackQueue.usePlaybackQueue.couldNotReorderQueue": "无法重新排序队列：{{value1}}",
   "playbackQueue.usePlaybackQueue.couldNotStartQueuedSong": "无法开始播放队列中的歌曲：{{value1}}",
+  "playbackQueue.usePlaybackQueue.keyTempoNotChanged": "无法更改「{{title}}」的音调或速度，将按原样播放。",
   "playbackQueue.usePlaybackQueue.skippedUnavailableSong": "已跳过「{{title}}」：歌曲已被删除或尚未分析。",
   "profiles.create.create": "创建",
   "profiles.create.createProfile": "创建档案",

@@ -509,6 +509,7 @@
   "playbackQueue.usePlaybackQueue.couldNotRemoveSongFromQueue": "Lied konnte nicht aus der Warteschlange entfernt werden: {{value1}}",
   "playbackQueue.usePlaybackQueue.couldNotReorderQueue": "Warteschlange konnte nicht umsortiert werden: {{value1}}",
   "playbackQueue.usePlaybackQueue.couldNotStartQueuedSong": "Eingereihtes Lied konnte nicht gestartet werden: {{value1}}",
+  "playbackQueue.usePlaybackQueue.keyTempoNotChanged": "Tonart oder Tempo von „{{title}}“ ließ sich nicht ändern, das Lied läuft daher unverändert.",
   "playbackQueue.usePlaybackQueue.skippedUnavailableSong": "„{{title}}“ übersprungen: Das Lied wurde gelöscht oder ist nicht analysiert.",
   "profiles.create.create": "Erstellen",
   "profiles.create.createProfile": "Profil erstellen",
