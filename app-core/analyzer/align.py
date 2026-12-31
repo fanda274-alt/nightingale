@@ -927,8 +927,7 @@ def _resolve_line_overlaps(segments: list[dict]) -> None:
             if anchor > prev_end:
                 cw[:run] = _respread(cw[:run], prev_end, anchor)
         if cw[0]["start"] < prev_end:
-            following = segments[i + 1].get("words") if i + 1 < len(segments) else None
-            _move_misplaced_lead(pw, cw, prev_end, following[0]["start"] if following else math.inf)
+            _move_misplaced_lead(pw, cw, prev_end, _room_until(segments, i, prev_end))
         limit = cw[0]["start"]
         _fit_tail_before(pw, limit)
         for w in reversed(pw):
@@ -940,6 +939,20 @@ def _resolve_line_overlaps(segments: list[dict]) -> None:
         for seg in (prev, cur):
             seg["start"] = seg["words"][0]["start"]
             seg["end"] = max(seg["start"], seg["words"][-1]["end"])
+
+
+def _room_until(segments: list[dict], i: int, prev_end: float) -> float:
+    """Where line ``i``, moved after ``prev_end``, has to end: the lines placed
+    before ``prev_end`` like it share the time up to the next line that is not."""
+    units = []
+    for seg in segments[i:]:
+        words = seg.get("words")
+        if not words:
+            continue
+        if units and words[0]["start"] >= prev_end:
+            return prev_end + (words[0]["start"] - prev_end) * units[0] / sum(units)
+        units.append(sum(_units(w["word"]) for w in words))
+    return math.inf
 
 
 def _fit_tail_before(pw: list[dict], limit: float) -> None:

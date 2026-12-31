@@ -631,6 +631,31 @@ pub(crate) fn copy_body(
     }
 }
 
+/// Sends `req` on its own thread, like [`copy_body`]: on a network that is
+/// there but answers nothing, finding the server, connecting and waiting for
+/// its answer take up to two minutes, and a stop does not wait for them.
+fn call_until_stopped(
+    req: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+    stopped: &dyn Fn() -> bool,
+) -> Result<ureq::http::Response<ureq::Body>, AttemptError> {
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+
+    let (send, receive) = sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = send.send(req.call());
+    });
+    loop {
+        if stopped() {
+            return Err(AttemptError::Retry(DOWNLOAD_STOPPED.to_string()));
+        }
+        match receive.recv_timeout(STOP_POLL) {
+            Ok(answer) => return answer.map_err(|e| AttemptError::Retry(e.to_string())),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(e) => return Err(AttemptError::Retry(e.to_string())),
+        }
+    }
+}
+
 fn download_attempt(
     agent: &ureq::Agent,
     url: &str,
@@ -660,7 +685,7 @@ fn download_attempt(
             .header("Range", format!("bytes={offset}-"))
             .header("If-Range", v.trim());
     }
-    let resp = req.call().map_err(|e| AttemptError::Retry(e.to_string()))?;
+    let resp = call_until_stopped(req, stopped)?;
 
     let status = resp.status().as_u16();
     let (append, expected_total) = match status {
@@ -1985,6 +2010,28 @@ mod tests {
         let (got, head) = download_after_a_power_cut(data.clone(), 400, 0, "\0\0\0\0");
         assert!(got == data);
         assert!(!head.contains("range:"), "{head}");
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_for_a_server_that_never_answers() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/file.bin", listener.local_addr().expect("addr"));
+        std::thread::spawn(move || {
+            let _stream = listener.accept().expect("accept");
+            std::thread::sleep(Duration::from_secs(10));
+        });
+        let begin = std::time::Instant::now();
+
+        let result = download_to_file_with(
+            &download_agent(),
+            &url,
+            &tempdir().join("file.bin"),
+            Duration::from_millis(1),
+            &|| begin.elapsed() > Duration::from_secs(1),
+        );
+
+        assert_eq!(result, Err(DOWNLOAD_STOPPED.to_string()));
+        assert!(begin.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

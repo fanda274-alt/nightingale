@@ -585,6 +585,17 @@ class OverlapTest(unittest.TestCase):
         words = [w for seg in segs for w in seg["words"]]
         self.assertTrue(all(w["start"] <= w["end"] <= after["start"] + 0.002 for w, after in zip(words, words[1:])))
 
+    def test_lines_moved_together_share_the_time_up_to_the_next_good_line(self):
+        # Three lines heard on the line before them: the first took no more than
+        # the start of the second left it, so all three rushed by in a second.
+        line = [("하나둘셋", 0.0, 1.0), ("넷다섯여섯", 1.0, 2.2)]
+        starts = [10.0 + 2.7 * n for n in range(10)]
+        heard = [starts[3] + 0.1 * (n - 3) if n in (4, 5, 6) else at for n, at in enumerate(starts)]
+        segs = [self.seg(*((w, s + at, e + at) for w, s, e in line)) for at in heard]
+        align._resolve_line_overlaps(segs)
+        off = [seg["words"][0]["start"] - at for seg, at in zip(segs, starts)]
+        self.assertLess(max(map(abs, off)), 1.0, off)
+
     def test_next_line_entirely_inside_the_previous_moves_after_it(self):
         segs = [
             self.seg(("a", 10.0, 11.0), ("b", 11.0, 12.0)),

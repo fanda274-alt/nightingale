@@ -926,11 +926,14 @@ fn import_song(
         .ok_or_else(|| invalid("song has no media"))?;
 
     std::fs::create_dir_all(&folder.path)?;
-    let destination = available_media_path(&folder.path, song, entry_extension(media))?;
-    // The same name at every try: one a power cut left behind is written over.
-    let temporary = folder.path.join(format!("{}.part", song.file_hash));
-    extract_entry(archive, song, media, &temporary, &destination)?;
-    created.push(destination.clone());
+    let in_library = |path: &Path| library_db::song_path_exists(&path.to_string_lossy());
+    let destination = available_media_path(&folder.path, song, media, in_library)?;
+    if !destination.is_file() {
+        // The same name at every try: one a power cut left behind is written over.
+        let temporary = folder.path.join(format!("{}.part", song.file_hash));
+        extract_entry(archive, song, media, &temporary, &destination)?;
+        created.push(destination.clone());
+    }
 
     let mut built = match classify_media_file(&destination) {
         Some(MediaKind::Nge) => build_nge_song(&destination, cache)?,
@@ -1026,11 +1029,16 @@ fn clean_name_part(value: &str) -> String {
         .to_string()
 }
 
+/// Where the media file of `song` goes. It is already there when an import was
+/// cut off before the library had the song; with a second copy beside it, the
+/// next scan put the song into the library twice.
 fn available_media_path(
     folder: &Path,
     song: &PackSong,
-    extension: &str,
+    media: &PackEntry,
+    in_library: impl Fn(&Path) -> Result<bool, NightingaleError>,
 ) -> Result<PathBuf, NightingaleError> {
+    let extension = entry_extension(media);
     let original = song
         .media_name
         .rsplit(['/', '\\'])
@@ -1051,11 +1059,17 @@ fn available_media_path(
     let taken = |candidate: &Path| -> Result<bool, NightingaleError> {
         Ok(candidate.exists()
             || PathBuf::from(format!("{}.part", candidate.display())).exists()
-            || library_db::song_path_exists(&candidate.to_string_lossy())?)
+            || in_library(candidate)?)
     };
     let mut candidate = folder.join(format!("{stem}.{extension}"));
     let mut counter = 2;
     while taken(&candidate)? {
+        if crate::vendor::file_len(&candidate) == media.length
+            && !in_library(&candidate)?
+            && compute_file_hash(&candidate).is_ok_and(|hash| hash == song.file_hash)
+        {
+            return Ok(candidate);
+        }
         candidate = folder.join(format!("{stem} ({counter}).{extension}"));
         counter += 1;
     }
@@ -1065,8 +1079,8 @@ fn available_media_path(
 #[cfg(test)]
 mod tests {
     use super::{
-        PackEntry, PackEntryKind, PackSong, avoid_reserved_name, extract_cache_entries,
-        keep_swapped_names, sanitize_file_stem,
+        PackEntry, PackEntryKind, PackSong, available_media_path, avoid_reserved_name,
+        extract_cache_entries, keep_swapped_names, sanitize_file_stem,
     };
     use crate::cache::CacheDir;
     use crate::song::Song;
@@ -1099,6 +1113,38 @@ mod tests {
         assert!(swapped.names_swapped);
         assert!(!imported("배치기", "반갑습니다").names_swapped);
         assert!(!imported("반갑습니다", "다른 가수").names_swapped);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_media_file_an_import_cut_off_left_behind_is_used_again() {
+        let dir = std::env::temp_dir().join(format!("ngepack-again-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let left = dir.join("배치기.mp4");
+        std::fs::write(&left, b"video").unwrap();
+        let song = |hash: String| PackSong {
+            file_hash: hash,
+            title: "배치기".into(),
+            artist: String::new(),
+            media_name: "배치기.mp4".into(),
+            entries: Vec::new(),
+        };
+        let media = PackEntry {
+            kind: PackEntryKind::Media,
+            name: "media.mp4".into(),
+            length: 5,
+            blake3: String::new(),
+        };
+        let same = song(crate::song::compute_file_hash(&left).unwrap());
+        let path = |song: &PackSong, listed: &[&std::path::Path]| {
+            available_media_path(&dir, song, &media, |path| Ok(listed.contains(&path))).unwrap()
+        };
+
+        let second = dir.join("배치기 (2).mp4");
+        assert_eq!(path(&same, &[]), left);
+        assert_eq!(path(&same, &[&left]), second);
+        assert_eq!(path(&song("other".into()), &[]), second);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

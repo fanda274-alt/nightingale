@@ -162,6 +162,9 @@ below.
 - The few points a microphone picks up from the speakers while nobody sings, less than half a star, are no longer saved as a score.
 - A stereo microphone that hears the voice about equally on both sides no longer switches between them all the time, which cost most of the points.
 - Hearing your own voice no longer stays late for the whole song when the speakers were slow to open or got stuck for a moment.
+- Importing a song pack again after a power cut no longer puts songs into the library twice.
+- Stopping an AI update works at once on a network that is there but answers nothing, such as a hotspot without internet. It took up to a minute.
+- Several lyric lines in a row that were heard too early no longer rush by within a second; they share the time up to the next line.
 
 ## [1.4.1] - 2026-11-09
 
